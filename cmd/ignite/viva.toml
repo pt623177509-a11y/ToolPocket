@@ -1,0 +1,13 @@
+[app]
+name = "Ignite"
+id = "io.toolpocket.ignite"
+version = "0.1.0"
+executable = "ignite"
+package = "."
+icon = "../../assets/icons/ignite.png"
+
+[build]
+out = "../../build"
+
+[mac]
+category = "public.app-category.developer-tools"

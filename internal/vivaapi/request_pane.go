@@ -1,0 +1,890 @@
+package vivaapi
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/codeeditor"
+	"github.com/vivaui/viva/window"
+
+	"toolpocket/internal/httpclient"
+	"toolpocket/internal/store"
+)
+
+func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
+	selectedCase := m.activeCaseFor(item)
+	req := item.Request
+	if selectedCase != nil {
+		req = &selectedCase.Request
+	}
+	if req == nil {
+		return
+	}
+	ui.Column().Fill().Children(func() {
+		if selectedCase != nil {
+			ui.Row().FillWidth().PadSides(8, 12, 4, 12).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text("当前用例").FontSize(11).Muted()
+				ui.Row().PadSides(1, 6, 1, 6).Radius(4).Background(m.accentSoft(0.14)).Children(func() {
+					ui.Text(selectedCase.Name).FontSize(11).Bold().Color(m.accentText())
+				})
+				ui.Text("修改会保存到用例；点击「发送」手动调用，接口本身不变").FontSize(11).Muted().Grow(1).Ellipsis()
+				if ui.Button("打开接口标签").XSmall().Ghost().Tooltip("切换到该接口自身的请求标签").Clicked() {
+					m.openRequest(item.ID)
+				}
+			})
+		}
+		// URL row.
+		ui.Row().FillWidth().PadSides(10, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
+			methods := httpclient.Methods()
+			if req.Method != "" && !containsString(methods, req.Method) {
+				methods = append(append([]string{}, methods...), req.Method)
+			}
+			if req.Method == "" {
+				req.Method = "GET"
+			}
+			ui.Select(&req.Method, methods, nil).Width(104).Label("请求方法")
+			urlField := ui.TextField(&req.URL, "URL", "输入请求 URL，或粘贴 cURL 命令").Grow(1).Mono()
+			if urlField.Changed() {
+				trimmed := strings.TrimSpace(req.URL)
+				if strings.HasPrefix(strings.ToLower(trimmed), "curl ") {
+					if !m.pasteCurlInto(item, trimmed) {
+						m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
+						store.ParseURLIntoParams(req)
+						m.persist()
+					}
+				} else {
+					store.ParseURLIntoParams(req)
+					m.persist()
+				}
+			}
+			if urlField.Submitted() {
+				m.send(item)
+			}
+			run := m.runs[m.activeTabKey()]
+			if run != nil && run.sending {
+				label := "取消"
+				if run.canceling {
+					label = "取消中"
+				}
+				if ui.Button(label).Danger().Width(88).Tooltip("取消请求 (Esc)").Clicked() {
+					m.cancelRequest(item.ID)
+				}
+			} else {
+				if ui.Button("发送").Primary().Width(88).Tooltip("发送 (⌘↵)").Clicked() {
+					m.send(item)
+				}
+			}
+		})
+		// Sub tabs.
+		ui.Row().PadX(8).Children(func() {
+			reqTabBefore := m.reqTab
+			ui.Tabs(&m.reqTab, []string{"参数", "请求头", "请求体", "认证", "前置操作", "后置操作"}, nil).Line().FontSize(12).PadY(0).Gap(2)
+			if m.reqTab != reqTabBefore {
+				m.persist()
+			}
+		})
+		ui.Divider()
+		ui.Column().Grow(1).FillWidth().Children(func() {
+			switch m.reqTab {
+			case "请求头":
+				m.headersTab(theme, req)
+			case "请求体":
+				m.bodyTab(theme, item, req)
+			case "认证":
+				m.authTab(theme, item, req)
+			case "前置操作":
+				m.preOpsTab(theme, req)
+			case "后置操作":
+				m.postOpsTab(theme, req)
+			default:
+				m.paramsTab(theme, req)
+			}
+		})
+	})
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) paramsTab(theme gfx.Theme, req *store.Request) {
+	ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Children(func() {
+		m.kvEditor(theme, &req.Params, kvOpts{
+			prefix:           "参数",
+			keyPlaceholder:   "参数名",
+			valuePlaceholder: "参数值",
+			addLabel:         "＋ 添加参数",
+			showType:         true,
+			onChange: func() {
+				store.BuildURLFromParams(req)
+				m.persist()
+			},
+		})
+	})
+}
+
+func (m *model) headersTab(theme gfx.Theme, req *store.Request) {
+	ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Children(func() {
+		m.kvEditor(theme, &req.Headers, kvOpts{
+			prefix:           "请求头",
+			keyPlaceholder:   "Header 名称",
+			valuePlaceholder: "Header 值",
+			addLabel:         "＋ 添加请求头",
+			showType:         true,
+			onChange:         func() { m.persist() },
+		})
+	})
+}
+
+type kvOpts struct {
+	prefix           string
+	keyPlaceholder   string
+	valuePlaceholder string
+	addLabel         string
+	onChange         func()
+	allowFile        bool
+	requestID        string
+	showType         bool
+}
+
+var paramTypes = []string{store.ParamString, store.ParamInteger, store.ParamNumber, store.ParamBoolean, store.ParamObject, store.ParamArray}
+
+func paramTypeLabel(t string) string {
+	switch t {
+	case store.ParamInteger:
+		return "整数"
+	case store.ParamNumber:
+		return "数字"
+	case store.ParamBoolean:
+		return "布尔"
+	case store.ParamObject:
+		return "对象"
+	case store.ParamArray:
+		return "数组"
+	default:
+		return "字符串"
+	}
+}
+
+func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
+	ui.Column().Gap(2).Children(func() {
+		// Column headings, aligned with the data rows below.
+		muted := theme.MutedForeground
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 8, 6, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(4).Children(func() {
+			ui.Text("启用").FontSize(10).Color(muted).Width(26).TextCenter()
+			if opts.showType {
+				ui.Text("类型").FontSize(11).Color(muted).Width(96)
+			}
+			ui.Text(opts.prefix + "名").FontSize(11).Color(muted).Grow(1)
+			ui.Text(opts.prefix + "值").FontSize(11).Color(muted).Grow(1)
+			ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
+			if opts.allowFile {
+				ui.Text("文件").FontSize(11).Color(muted).Width(38).TextCenter()
+			}
+			ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
+		})
+		if len(*kvs) == 0 {
+			ui.Row().FillWidth().PadSides(10, 8, 10, 8).Children(func() {
+				ui.Text("暂无条目，点击下方按钮添加").FontSize(12).Muted()
+			})
+		}
+		for i := 0; i < len(*kvs); i++ {
+			kv := &(*kvs)[i]
+			ui.Key(kv.ID)
+			kvID := kv.ID
+			kvKey := kv.Key
+			rowBg := gfx.Color{}
+			if i%2 == 1 {
+				rowBg = theme.Muted.WithAlpha(0.28)
+			}
+			ui.Row().FillWidth().Height(40).Gap(8).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(6).Background(rowBg).Children(func() {
+				changed := false
+				ui.Row().Width(26).Justify(ui.Center).Children(func() {
+					if toggleCheck(theme, kv.Enabled, opts.prefix+"启用").Tooltip("启用这一行").Clicked() {
+						kv.Enabled = !kv.Enabled
+						changed = true
+					}
+				})
+				if opts.showType {
+					if kv.Type == "" {
+						kv.Type = store.ParamString
+					}
+					typeSel := ui.Select(&kv.Type, paramTypes, paramTypeLabel).Width(96).Label(opts.prefix + "类型")
+					if typeSel.Changed() {
+						if kv.Type == store.ParamBoolean && kv.Value != "true" && kv.Value != "false" {
+							kv.Value = "true"
+						}
+						changed = true
+					}
+				}
+				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Grow(1).Mono().Small()
+				valueChanged := false
+				ui.Row().Grow(1).Gap(4).Items(ui.Center).Children(func() {
+					if opts.showType && kv.Type == store.ParamBoolean {
+						valSel := ui.Select(&kv.Value, []string{"true", "false"}, nil).Width(110).Label(opts.prefix + "值")
+						valueChanged = valSel.Changed()
+					} else {
+						placeholder := opts.valuePlaceholder
+						if opts.showType {
+							switch kv.Type {
+							case store.ParamInteger:
+								placeholder = "整数，例如 1"
+							case store.ParamNumber:
+								placeholder = "数字，例如 1.5"
+							case store.ParamObject:
+								placeholder = `JSON 对象，例如 {"a":1}`
+							case store.ParamArray:
+								placeholder = "JSON 数组，例如 [1,2]"
+							}
+						}
+						valueField := ui.TextField(&kv.Value, opts.prefix+"值", placeholder).Grow(1).Mono().Small()
+						if kv.Secret {
+							valueField = valueField.Secure()
+						}
+						if valueField.Changed() {
+							valueChanged = true
+						}
+						if opts.allowFile && kv.IsFile {
+							if ui.Button("选择文件").XSmall().Outline().Tooltip("选择要上传的文件").Clicked() {
+								m.pickUploadFile(opts.requestID, kvID)
+							}
+						}
+					}
+				})
+				if keyField.Changed() || valueChanged {
+					changed = true
+				}
+				if toggleChip(theme, kv.Secret, opts.prefix+"保密", "保密").Tooltip("值存入系统钥匙串，不写入工作区文件").Clicked() {
+					kv.Secret = !kv.Secret
+					changed = true
+				}
+				if opts.allowFile {
+					if toggleChip(theme, kv.IsFile, opts.prefix+"文件", "文件").Tooltip("把这一行的值作为上传文件路径").Clicked() {
+						kv.IsFile = !kv.IsFile
+						changed = true
+					}
+				}
+				if ui.Button("删除").XSmall().Ghost().Tooltip("删除这一行").Clicked() {
+					id := kvID
+					label := kvKey
+					if label == "" {
+						label = opts.prefix
+					}
+					m.askConfirm("删除"+opts.prefix+"「"+label+"」？", "删除后无法恢复。", "删除", func() {
+						removeKVByID(kvs, id)
+						if opts.onChange != nil {
+							opts.onChange()
+						}
+						m.persist()
+					})
+				}
+				if changed {
+					if opts.onChange != nil {
+						opts.onChange()
+					}
+					m.persist()
+				}
+			})
+		}
+		ui.Row().PadSides(6, 4, 0, 4).Children(func() {
+			if ui.Button(opts.addLabel).Small().Ghost().Clicked() {
+				*kvs = append(*kvs, store.KV{ID: store.NewID("kv"), Enabled: true})
+				if opts.onChange != nil {
+					opts.onChange()
+				}
+				m.persist()
+			}
+		})
+	})
+}
+
+var bodyTypes = []string{
+	store.BodyNone, store.BodyJSON, store.BodyText, store.BodyXML,
+	store.BodyHTML, store.BodyForm, store.BodyMultipart, store.BodyBinary,
+}
+
+func bodyTypeLabel(t string) string {
+	switch t {
+	case store.BodyNone:
+		return "无"
+	case store.BodyJSON:
+		return "JSON"
+	case store.BodyText:
+		return "文本 (text/plain)"
+	case store.BodyXML:
+		return "XML"
+	case store.BodyHTML:
+		return "HTML"
+	case store.BodyForm:
+		return "表单 (x-www-form-urlencoded)"
+	case store.BodyMultipart:
+		return "表单 (form-data)"
+	case store.BodyBinary:
+		return "二进制文件"
+	default:
+		return t
+	}
+}
+
+func (m *model) bodyTab(theme gfx.Theme, item *store.Item, req *store.Request) {
+	if req.Body.Type == "" {
+		req.Body.Type = store.BodyNone
+	}
+	ui.Column().Grow(1).FillWidth().PadSides(8, 12, 10, 12).Gap(8).Children(func() {
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text("类型").Muted().FontSize(12)
+			if ui.Select(&req.Body.Type, bodyTypes, bodyTypeLabel).Width(230).Label("请求体类型").Changed() {
+				m.bodyKey = ""
+				m.persist()
+			}
+			switch req.Body.Type {
+			case store.BodyJSON:
+				jsonViewBefore := m.jsonView
+				ui.Choice(&m.jsonView, []string{"源码", "结构"}, nil).Label("JSON 视图")
+				if m.jsonView != jsonViewBefore {
+					m.persist()
+				}
+				if m.jsonView == "源码" {
+					if ui.Button("格式化 JSON").Small().Ghost().Tooltip("格式化请求体中的 JSON").Clicked() {
+						if out, ok := httpclient.PrettyJSON([]byte(req.Body.Raw)); ok {
+							req.Body.Raw = string(out)
+							m.bodyKey = ""
+							m.persist()
+						} else {
+							m.toaster.Show("JSON 格式错误", "无法格式化，请检查请求体", ui.ToastWarning)
+						}
+					}
+				}
+			case store.BodyBinary:
+				pathText := req.Body.File
+				if pathText == "" {
+					pathText = "未选择文件"
+				}
+				ui.Text(pathText).FontSize(12).Muted().Grow(1).Ellipsis()
+				if ui.Button("选择文件").Small().Outline().Clicked() {
+					m.pickBinaryFile(item.ID)
+				}
+			}
+		})
+		switch req.Body.Type {
+		case store.BodyNone:
+			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Text("该请求没有请求体").Muted()
+			})
+		case store.BodyJSON:
+			if m.jsonView == "结构" {
+				m.jsonStructureView(theme, item, req)
+			} else {
+				m.bodyEditorView(req, item, theme)
+			}
+		case store.BodyText, store.BodyXML, store.BodyHTML:
+			m.bodyEditorView(req, item, theme)
+		case store.BodyForm:
+			ui.Scroll().Grow(1).Children(func() {
+				m.kvEditor(theme, &req.Body.Form, kvOpts{
+					prefix:           "表单",
+					keyPlaceholder:   "字段名",
+					valuePlaceholder: "字段值",
+					addLabel:         "＋ 添加字段",
+					onChange:         func() { m.persist() },
+				})
+			})
+		case store.BodyMultipart:
+			ui.Scroll().Grow(1).Children(func() {
+				m.kvEditor(theme, &req.Body.Form, kvOpts{
+					prefix:           "表单",
+					keyPlaceholder:   "字段名",
+					valuePlaceholder: "字段值或文件路径",
+					addLabel:         "＋ 添加字段",
+					allowFile:        true,
+					requestID:        item.ID,
+					onChange:         func() { m.persist() },
+				})
+			})
+		case store.BodyBinary:
+			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+				if req.Body.File == "" {
+					ui.Text("点击上方「选择文件」选择要上传的二进制文件").Muted()
+				} else {
+					ui.Text("将以 application/octet-stream 上传：" + req.Body.File).Muted()
+				}
+			})
+		}
+	})
+}
+
+func bodyLanguage(t string) string {
+	switch t {
+	case store.BodyJSON:
+		return "json"
+	case store.BodyXML:
+		return "xml"
+	case store.BodyHTML:
+		return "html"
+	default:
+		return "text"
+	}
+}
+
+// bodyEditorView keeps one code editor alive for the active request and body
+// type, recreating its document when the raw text was changed from outside
+// (formatting, cURL paste, switching requests).
+func (m *model) bodyEditorView(req *store.Request, item *store.Item, theme gfx.Theme) {
+	raw := req.Body.Raw
+	key := item.ID + "|" + req.Body.Type
+	if m.bodyEditor == nil || m.bodyKey != key || m.bodySynced != raw {
+		doc := text.NewEditor(raw)
+		lang := bodyLanguage(req.Body.Type)
+		indentAfter := "{["
+		if lang == "xml" || lang == "html" {
+			indentAfter = "<{"
+		}
+		doc.SetCode(text.CodeOptions{TabWidth: 2, HardTabs: false, AutoIndent: true, AutoClose: true, IndentAfter: indentAfter, LineComment: "//"})
+		ed := codeeditor.New(doc)
+		ed.Snapshot.LineNumbers = true
+		ed.Snapshot.ShowCaret = true
+		ed.Snapshot.Wrap = true
+		ed.Snapshot.Placeholder = "输入请求体…"
+		m.bodyEditor = ed
+		m.bodyDoc = doc
+		// Own the native text events so Enter can run the JSON/auto-indent
+		// newline instead of the text model's plain line break.
+		m.bodyInput.Editor = nil
+		m.bodyInput.OnEvent = m.bodyTextEvent
+		m.bodyInput.State = bodyTextState(doc)
+		ed.Text = func(window.TextInputContext) *window.TextInput {
+			m.bodyInput.State = bodyTextState(doc)
+			return &m.bodyInput
+		}
+		ed.Key = m.bodyKeyHandler
+		m.bodyKey = key
+		m.bodyType = req.Body.Type
+		m.bodyReqID = item.ID
+		m.bodySynced = raw
+	}
+	lang := bodyLanguage(req.Body.Type)
+	m.bodyEditor.Snapshot.Language = lang
+	m.bodyEditor.Snapshot.Highlight = m.highlighterFor(lang)
+	// Viva 0.7.1's ui.Control declares a default text hit before the code editor
+	// paints its own (transparent, self-placed) hit; the text service reads the
+	// first one, drawing a second copy of the JSON and limiting pointer placement
+	// to one native line. Share the control's identity and make that first hit a
+	// presentational group so only the editor's painted hit owns text input.
+	ui.Part("editor")
+	editorID := ui.ID()
+	ui.Part("editor")
+	editorView := codeeditor.View("请求体编辑器", m.bodyEditor).
+		HitWith(editorID, "请求体编辑器", gfx.HitOptions{Role: gfx.RoleGroup, Cursor: gfx.PointerCursorText, Presentational: true})
+	editorView.Grow(1).FillWidth()
+	if m.bodyDoc != nil {
+		cur := m.bodyDoc.String()
+		if cur != req.Body.Raw {
+			req.Body.Raw = cur
+			m.bodySynced = cur
+			m.persist()
+		}
+	}
+}
+
+func bodyTextState(doc *text.Editor) window.TextState {
+	if doc == nil {
+		return window.TextState{}
+	}
+	sel := doc.Selection()
+	comp, composing := doc.Composition()
+	return window.TextState{
+		Value:                doc.String(),
+		Selection:            window.TextRange{Start: sel.Start, End: sel.End},
+		SelectionReversed:    sel.Start != sel.End && doc.Caret() == sel.Start,
+		Composition:          window.TextRange{Start: comp.Start, End: comp.End},
+		Composing:            composing,
+		TentativeComposition: doc.TentativeCompositionEnabled(),
+		CompositionIdentity:  doc.TentativeCompositionIdentity(),
+	}
+}
+
+// bodyTextEvent applies native text-service events to the body document. Enter
+// (and Shift+Enter) gets the code-aware newline with JSON indentation.
+func (m *model) bodyTextEvent(event window.TextEvent) (window.TextState, error) {
+	doc := m.bodyDoc
+	if doc == nil {
+		return window.TextState{}, fmt.Errorf("请求体编辑器未就绪")
+	}
+	if event.Kind == window.TextCommandEvent && event.CompositionPhase == 0 &&
+		(event.Command == window.TextInsertNewline || event.Command == window.TextInsertLineBreak) {
+		if m.bodyType == store.BodyJSON {
+			jsonNewline(doc)
+		} else {
+			options, _ := doc.Code()
+			doc.InsertNewlineCode(options)
+		}
+		return bodyTextState(doc), nil
+	}
+	event.Apply(doc)
+	return bodyTextState(doc), nil
+}
+
+func (m *model) bodyKeyHandler(event gfx.KeyEvent) gfx.EventResult {
+	doc := m.bodyDoc
+	if doc == nil || m.bodyEditor == nil {
+		return gfx.EventResult{}
+	}
+	if command, ok := components.CodeEditorCommandForKey(event); ok && command.Apply(doc) {
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	// Enter inserts a newline with auto-indent; the native text path does not
+	// know how to indent a code document. JSON bodies indent by nesting depth so
+	// one-line objects broken with Enter line up too.
+	if event.Key == gfx.KeyEnter && event.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 {
+		if m.bodyType == store.BodyJSON {
+			jsonNewline(doc)
+		} else {
+			options, _ := doc.Code()
+			doc.InsertNewlineCode(options)
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	movement, extend := components.TextareaMovementForKey(event.Key, event.Modifiers)
+	if movement == components.TextareaMoveNone {
+		return gfx.EventResult{}
+	}
+	value := doc.String()
+	to := m.bodyEditor.Code.Move(value, doc.ByteOffset(doc.Caret()), movement)
+	doc.MoveTo(utf8.RuneCountInString(value[:to]), extend)
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+var moduleAuthTypes = []string{store.AuthNone, store.AuthBearer, store.AuthBasic, store.AuthAPIKey}
+var folderAuthTypes = []string{store.AuthInherit, store.AuthNone, store.AuthBearer, store.AuthBasic, store.AuthAPIKey}
+var requestAuthTypes = []string{store.AuthInherit, store.AuthNone, store.AuthBearer, store.AuthBasic, store.AuthAPIKey}
+
+func authTypeLabel(t string) string {
+	switch t {
+	case store.AuthInherit:
+		return "继承上级"
+	case store.AuthBearer:
+		return "Bearer Token"
+	case store.AuthBasic:
+		return "Basic Auth"
+	case store.AuthAPIKey:
+		return "API Key"
+	default:
+		return "无认证"
+	}
+}
+
+func authIsConfigured(a store.Auth) bool {
+	return a.Type == store.AuthBearer || a.Type == store.AuthBasic || a.Type == store.AuthAPIKey
+}
+
+func authValueDisplay(v string, secret bool) string {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return "（空）"
+	}
+	if secret {
+		if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") {
+			return trimmed
+		}
+		return "••••••"
+	}
+	return v
+}
+
+// authTag is the small badge shown on modules and folders that have explicit auth.
+func (m *model) authTag() ui.Box {
+	return ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(6).Background(m.accentSoft(0.14)).Children(func() {
+		ui.Text("认证").FontSize(9).Bold().Color(m.accentText())
+	})
+}
+
+func (m *model) authSummary(theme gfx.Theme, eff store.Auth) {
+	line := func(label, value string) {
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(label).FontSize(12).Color(theme.MutedForeground).Width(64)
+			ui.Text(value).FontSize(12).Mono().Grow(1)
+		})
+	}
+	ui.Column().Gap(6).Pad(10).Radius(8).Background(theme.Muted.WithAlpha(0.5)).Children(func() {
+		switch eff.Type {
+		case store.AuthBearer:
+			line("类型", "Bearer Token")
+			line("Token", authValueDisplay(eff.Token, eff.TokenSecret))
+		case store.AuthBasic:
+			line("类型", "Basic Auth")
+			line("用户名", authValueDisplay(eff.Username, false))
+			line("密码", authValueDisplay(eff.Password, eff.PasswordSecret))
+		case store.AuthAPIKey:
+			line("类型", "API Key")
+			line("Key 名称", authValueDisplay(eff.Key, false))
+			line("Key 值", authValueDisplay(eff.Value, eff.ValueSecret))
+			in := eff.In
+			if in == "" {
+				in = "header"
+			}
+			if in == "query" {
+				line("位置", "查询参数 (Query)")
+			} else {
+				line("位置", "请求头 (Header)")
+			}
+		default:
+			ui.Text("该请求发送时不携带认证信息").FontSize(12).Muted()
+		}
+	})
+}
+
+func (m *model) authTab(theme gfx.Theme, item *store.Item, req *store.Request) {
+	if req.Auth.Type == "" {
+		req.Auth.Type = store.AuthInherit
+	}
+	ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Children(func() {
+		ui.Column().Gap(12).Children(func() {
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("认证类型").Muted().FontSize(12)
+				if ui.Select(&req.Auth.Type, requestAuthTypes, authTypeLabel).Width(260).Label("认证类型").Changed() {
+					m.persist()
+				}
+			})
+			switch req.Auth.Type {
+			case store.AuthInherit:
+				mod, cur := m.ws.FindItem(item.ID)
+				if mod == nil || cur == nil {
+					ui.Text("无法解析上级认证").Muted()
+					return
+				}
+				eff, source := mod.EffectiveAuth(cur)
+				ui.Column().Gap(8).Children(func() {
+					ui.Row().Gap(8).Items(ui.Center).Children(func() {
+						ui.Row().PadSides(1, 6, 1, 6).Radius(6).Background(m.accentSoft(0.14)).Children(func() {
+							ui.Text("继承").FontSize(10).Bold().Color(m.accentText())
+						})
+						if source == "未配置" {
+							ui.Text("上级未配置认证").FontSize(13).Bold()
+						} else {
+							ui.Text("继承自" + source).FontSize(13).Bold()
+						}
+					})
+					m.authSummary(theme, eff)
+					ui.Text("在文件夹或模块的右键菜单 →「认证设置…」中修改上级认证；或在上方选择其他认证类型覆盖。").FontSize(12).Muted()
+				})
+			case store.AuthNone:
+				ui.Text("该请求不使用认证（覆盖上级配置）").Muted()
+			default:
+				m.authFields(theme, &req.Auth, "req", func() { m.persist() })
+			}
+		})
+	})
+}
+
+// authFields declares the inputs for an explicit auth type. The variable
+// button on each field inserts an environment or global variable.
+func (m *model) authFields(theme gfx.Theme, auth *store.Auth, keyPrefix string, onChange func()) {
+	switch auth.Type {
+	case store.AuthBearer:
+		m.authField(theme, keyPrefix+":token", "Token", "输入 Bearer Token，或选择环境变量", &auth.Token, &auth.TokenSecret, onChange)
+	case store.AuthBasic:
+		m.authField(theme, keyPrefix+":user", "用户名", "输入用户名，或选择环境变量", &auth.Username, nil, onChange)
+		m.authField(theme, keyPrefix+":pass", "密码", "输入密码，或选择环境变量", &auth.Password, &auth.PasswordSecret, onChange)
+	case store.AuthAPIKey:
+		m.authField(theme, keyPrefix+":key", "Key 名称", "例如 X-API-Key", &auth.Key, nil, onChange)
+		m.authField(theme, keyPrefix+":value", "Key 值", "输入 API Key，或选择环境变量", &auth.Value, &auth.ValueSecret, onChange)
+		ui.Column().Gap(4).Children(func() {
+			ui.Text("添加到").Muted().FontSize(12)
+			if auth.In == "" {
+				auth.In = "header"
+			}
+			if ui.Select(&auth.In, []string{"header", "query"}, func(s string) string {
+				if s == "query" {
+					return "查询参数 (Query)"
+				}
+				return "请求头 (Header)"
+			}).Width(220).Label("API Key 位置").Changed() {
+				if onChange != nil {
+					onChange()
+				}
+			}
+		})
+	}
+}
+
+func (m *model) authVarOpenPtr(key string) *bool {
+	if m.authVarMenus == nil {
+		m.authVarMenus = map[string]*bool{}
+	}
+	if p, ok := m.authVarMenus[key]; ok {
+		return p
+	}
+	p := new(bool)
+	m.authVarMenus[key] = p
+	return p
+}
+
+func (m *model) authField(theme gfx.Theme, key, label, placeholder string, value *string, secret *bool, onChange func()) {
+	ui.Column().Gap(4).Children(func() {
+		ui.Text(label).Muted().FontSize(12)
+		ui.Row().Gap(6).Items(ui.Center).Children(func() {
+			box := ui.TextField(value, label, placeholder).Grow(1).Mono()
+			if secret != nil && *secret {
+				box = box.Secure()
+			}
+			changed := box.Changed()
+			ptr := m.authVarOpenPtr(key)
+			varBtn := ui.Button("变量").XSmall().Ghost().Tooltip("选择环境变量填入（{{变量}}）")
+			if varBtn.Clicked() {
+				*ptr = !*ptr
+			}
+			ui.Menu(varBtn, ptr, func(menu *ui.MenuItems) {
+				m.authVarMenu(menu, key, value, onChange)
+			})
+			if secret != nil {
+				if toggleChip(theme, *secret, key+"保密", "保密").Tooltip("值存入系统钥匙串，不写入工作区文件").Clicked() {
+					*secret = !*secret
+					changed = true
+				}
+			}
+			if changed && onChange != nil {
+				onChange()
+			}
+		})
+	})
+}
+
+func (m *model) authVarMenu(menu *ui.MenuItems, key string, value *string, onChange func()) {
+	ptr := m.authVarOpenPtr(key)
+	selectVar := func(name string) {
+		*value = "{{" + name + "}}"
+		*ptr = false
+		if onChange != nil {
+			onChange()
+		}
+	}
+	added := false
+	if env := m.ws.ActiveEnvironment(); env != nil {
+		labeled := false
+		for i := range env.Vars {
+			v := env.Vars[i]
+			if !v.Enabled || v.Key == "" {
+				continue
+			}
+			if !labeled {
+				menu.Label("环境变量 · " + env.Name)
+				labeled = true
+			}
+			name := v.Key
+			if menu.Item("{{" + name + "}}").Clicked() {
+				selectVar(name)
+			}
+			added = true
+		}
+	}
+	labeledGlobals := false
+	for i := range m.ws.Globals {
+		v := m.ws.Globals[i]
+		if !v.Enabled || v.Key == "" {
+			continue
+		}
+		if !labeledGlobals {
+			menu.Label("全局变量")
+			labeledGlobals = true
+		}
+		name := v.Key
+		if menu.Item("{{" + name + "}}").Clicked() {
+			selectVar(name)
+		}
+		added = true
+	}
+	menu.Separator()
+	menu.Label("动态变量")
+	for _, name := range []string{"$timestamp", "$uuid", "$randomInt"} {
+		n := name
+		if menu.Item("{{" + n + "}}").Clicked() {
+			selectVar(n)
+		}
+		added = true
+	}
+	if !added {
+		menu.Label("暂无可用变量")
+	}
+}
+
+// jsonNewline inserts a newline indented by the JSON nesting depth at the
+// caret. When the caret sits right after an opener it delegates to the editor's
+// InsertNewlineCode so an auto-inserted closing bracket moves to its own line.
+func jsonNewline(doc *text.Editor) {
+	options, _ := doc.Code()
+	runes := []rune(doc.String())
+	sel := doc.Selection()
+	if sel.Start > len(runes) {
+		sel.Start = len(runes)
+	}
+	if sel.End > len(runes) {
+		sel.End = len(runes)
+	}
+	before := runes[:sel.Start]
+	lastNonSpace := rune(0)
+	for i := len(before) - 1; i >= 0; i-- {
+		if before[i] != ' ' && before[i] != '\t' && before[i] != '\r' && before[i] != '\n' {
+			lastNonSpace = before[i]
+			break
+		}
+	}
+	if lastNonSpace == '{' || lastNonSpace == '[' {
+		doc.InsertNewlineCode(options)
+		return
+	}
+	depth := jsonBraceDepth(before)
+	nextNonSpace := rune(0)
+	for i := sel.End; i < len(runes); i++ {
+		if runes[i] != ' ' && runes[i] != '\t' && runes[i] != '\r' && runes[i] != '\n' {
+			nextNonSpace = runes[i]
+			break
+		}
+	}
+	if (nextNonSpace == '}' || nextNonSpace == ']') && depth > 0 {
+		depth--
+	}
+	doc.Insert("\n" + strings.Repeat(" ", depth*2))
+}
+
+func jsonBraceDepth(runes []rune) int {
+	depth := 0
+	inString := false
+	escaped := false
+	for _, r := range runes {
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if r == '\\' {
+				escaped = true
+				continue
+			}
+			if r == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch r {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return depth
+}

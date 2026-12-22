@@ -1,0 +1,13 @@
+[app]
+name = "Pdma"
+id = "io.toolpocket.pdma"
+version = "0.1.0"
+executable = "pdma"
+package = "."
+icon = "../../assets/icons/pdma.png"
+
+[build]
+out = "../../build"
+
+[mac]
+category = "public.app-category.developer-tools"

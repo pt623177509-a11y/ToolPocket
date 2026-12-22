@@ -1,0 +1,382 @@
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const indexCacheVersion = 2
+
+type cacheEntry struct {
+	Size    int64       `json:"size"`
+	ModTime int64       `json:"modTime"`
+	Meta    SessionMeta `json:"meta"`
+}
+
+type indexCache struct {
+	Version int                   `json:"version"`
+	Entries map[string]cacheEntry `json:"entries"`
+}
+
+func loadIndexCache(path string) *indexCache {
+	c := &indexCache{Version: indexCacheVersion, Entries: map[string]cacheEntry{}}
+	if path == "" {
+		return c
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return c
+	}
+	var loaded indexCache
+	if json.Unmarshal(raw, &loaded) != nil || loaded.Version != indexCacheVersion || loaded.Entries == nil {
+		return c
+	}
+	return &loaded
+}
+
+func saveIndexCache(path string, c *indexCache) {
+	if path == "" || c == nil {
+		return
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
+}
+
+type scanJob struct {
+	project string
+	path    string
+}
+
+type scanOut struct {
+	meta SessionMeta
+	ce   cacheEntry
+}
+
+// Scan reads every project directory under root and returns the session list.
+// Files whose size and modification time match the cache are not re-read.
+func Scan(root, cachePath string) ([]Project, *indexCache, error) {
+	dirs, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, loadIndexCache(cachePath), nil
+	}
+	if err != nil {
+		return nil, loadIndexCache(cachePath), err
+	}
+	cache := loadIndexCache(cachePath)
+	var jobs []scanJob
+	projectPaths := map[string]string{}
+	for _, d := range dirs {
+		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		pdir := filepath.Join(root, d.Name())
+		files, err := os.ReadDir(pdir)
+		if err != nil {
+			continue
+		}
+		projectPaths[d.Name()] = pdir
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") || strings.HasPrefix(f.Name(), ".") {
+				continue
+			}
+			jobs = append(jobs, scanJob{project: d.Name(), path: filepath.Join(pdir, f.Name())})
+		}
+	}
+	results := make([]scanOut, len(jobs))
+	var mu sync.Mutex
+	next := 0
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				if next >= len(jobs) {
+					mu.Unlock()
+					return
+				}
+				i := next
+				next++
+				mu.Unlock()
+				j := jobs[i]
+				out, ok := scanOne(j.project, j.path, cache)
+				if ok {
+					results[i] = out
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	newCache := &indexCache{Version: indexCacheVersion, Entries: make(map[string]cacheEntry, len(jobs))}
+	byProject := map[string][]SessionMeta{}
+	for i, j := range jobs {
+		out := results[i]
+		if out.meta.Path == "" {
+			continue
+		}
+		newCache.Entries[j.path] = out.ce
+		byProject[j.project] = append(byProject[j.project], out.meta)
+	}
+	saveIndexCache(cachePath, newCache)
+
+	var projects []Project
+	for dir, sessions := range byProject {
+		sort.Slice(sessions, func(i, j int) bool {
+			ti, tj := sessions[i].Ended, sessions[j].Ended
+			if ti.IsZero() {
+				ti = sessions[i].ModTime
+			}
+			if tj.IsZero() {
+				tj = sessions[j].ModTime
+			}
+			if ti.Equal(tj) {
+				return sessions[i].ID > sessions[j].ID
+			}
+			return ti.After(tj)
+		})
+		cwd := ""
+		for _, s := range sessions {
+			if s.CWD != "" {
+				cwd = s.CWD
+				break
+			}
+		}
+		path := cwd
+		if path == "" {
+			path = decodeProjectDir(dir)
+		}
+		name := filepath.Base(path)
+		if name == "." || name == "/" || name == "" {
+			name = dir
+		}
+		projects = append(projects, Project{Dir: dir, Path: path, Name: name, Sessions: sessions})
+	}
+	sort.Slice(projects, func(i, j int) bool {
+		return latestOf(projects[i]).After(latestOf(projects[j]))
+	})
+	return projects, newCache, nil
+}
+
+func latestOf(p Project) time.Time {
+	if len(p.Sessions) == 0 {
+		return time.Time{}
+	}
+	s := p.Sessions[0]
+	if !s.Ended.IsZero() {
+		return s.Ended
+	}
+	return s.ModTime
+}
+
+func decodeProjectDir(dir string) string {
+	if strings.HasPrefix(dir, "-") {
+		return strings.ReplaceAll(dir, "-", "/")
+	}
+	return dir
+}
+
+func scanOne(projectDir, path string, cache *indexCache) (scanOut, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return scanOut{}, false
+	}
+	if ce, ok := cache.Entries[path]; ok && ce.Size == st.Size() && ce.ModTime == st.ModTime().UnixNano() {
+		ce.Meta.ProjectDir = projectDir
+		ce.Meta.Path = path
+		return scanOut{meta: ce.Meta, ce: ce}, true
+	}
+	meta := parseIndex(projectDir, path, st)
+	return scanOut{meta: meta, ce: cacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Meta: meta}}, true
+}
+
+type indexMessage struct {
+	ID      string          `json:"id"`
+	Role    string          `json:"role"`
+	Model   string          `json:"model"`
+	Content json.RawMessage `json:"content"`
+	Usage   *rawUsage       `json:"usage"`
+}
+
+type indexLine struct {
+	Type        string        `json:"type"`
+	Subtype     string        `json:"subtype"`
+	UUID        string        `json:"uuid"`
+	Timestamp   string        `json:"timestamp"`
+	CWD         string        `json:"cwd"`
+	IsMeta      bool          `json:"isMeta"`
+	IsSidechain bool          `json:"isSidechain"`
+	AITitle     string        `json:"aiTitle"`
+	Summary     string        `json:"summary"`
+	Message     *indexMessage `json:"message"`
+}
+
+// promptText reports the user prompt text of a content field, and false when
+// the content only carries tool results.
+func promptText(raw json.RawMessage) (string, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 {
+		return "", false
+	}
+	if t[0] == '"' {
+		var s string
+		if json.Unmarshal(t, &s) == nil && strings.TrimSpace(s) != "" {
+			return s, true
+		}
+		return "", false
+	}
+	if t[0] != '[' {
+		return "", false
+	}
+	// Tool results dominate large user lines; skip decoding those.
+	if len(t) > 128*1024 && bytes.HasPrefix(t, []byte(`[{"type":"tool_result"`)) && !bytes.Contains(t[:512], []byte(`"type":"text"`)) {
+		return "", false
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(t, &blocks) != nil {
+		return "", false
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "\n"), true
+}
+
+func parseIndex(projectDir, path string, st os.FileInfo) SessionMeta {
+	meta := SessionMeta{
+		ID:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		ProjectDir: projectDir,
+		Path:       path,
+		ModTime:    st.ModTime(),
+		Size:       st.Size(),
+	}
+	assistantIDs := map[string]bool{}
+	models := map[string]bool{}
+	firstPrompt := ""
+	err := readLines(path, func(line []byte) error {
+		var l indexLine
+		if json.Unmarshal(line, &l) != nil {
+			return nil
+		}
+		if t := decodeTime(l.Timestamp); !t.IsZero() {
+			if meta.Started.IsZero() || t.Before(meta.Started) {
+				meta.Started = t
+			}
+			if t.After(meta.Ended) {
+				meta.Ended = t
+			}
+		}
+		switch l.Type {
+		case "ai-title":
+			if s := strings.TrimSpace(l.AITitle); s != "" {
+				meta.Title = s
+			}
+		case "summary":
+			if meta.Title == "" {
+				meta.Title = strings.TrimSpace(l.Summary)
+			}
+		case "user":
+			if l.IsMeta || l.IsSidechain || l.Message == nil {
+				return nil
+			}
+			if meta.CWD == "" && l.CWD != "" {
+				meta.CWD = l.CWD
+			}
+			if text, ok := promptText(l.Message.Content); ok {
+				meta.UserCount++
+				if firstPrompt == "" {
+					firstPrompt = text
+				}
+			}
+		case "assistant":
+			if l.IsSidechain || l.Message == nil {
+				return nil
+			}
+			if meta.CWD == "" && l.CWD != "" {
+				meta.CWD = l.CWD
+			}
+			key := l.Message.ID
+			if key == "" {
+				key = l.UUID
+			}
+			if key == "" || assistantIDs[key] {
+				return nil
+			}
+			assistantIDs[key] = true
+			meta.AssistantCount++
+			if u := l.Message.Usage.tokenUsage(); u.Total() > 0 {
+				meta.Usage.Add(u)
+			}
+			if m := l.Message.Model; m != "" && m != "<synthetic>" && !models[m] {
+				models[m] = true
+				meta.Models = append(meta.Models, m)
+			}
+		}
+		return nil
+	})
+	if err != nil && meta.AssistantCount == 0 && meta.UserCount == 0 {
+		return SessionMeta{}
+	}
+	sort.Strings(meta.Models)
+	if firstPrompt != "" {
+		meta.Prompt = firstLine(firstPrompt, 200)
+	}
+	if meta.Title == "" {
+		meta.Title = meta.DisplayTitle()
+	}
+	scanSubagentUsage(&meta, path)
+	return meta
+}
+
+func scanSubagentUsage(meta *SessionMeta, sessionPath string) {
+	dir := subagentsDir(sessionPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		meta.Subagents++
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil {
+			sub := parseIndex("", p, st)
+			meta.SubagentUsage.Add(sub.Usage)
+		}
+	}
+}

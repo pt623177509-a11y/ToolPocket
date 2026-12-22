@@ -1,0 +1,1099 @@
+package pdmaner
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+const pdRevealSlot uint8 = 76
+
+var pdRevealMotion = gfx.Motion{Duration: 220 * time.Millisecond, Easing: gfx.EaseInOut}
+
+func blendOver(base, top gfx.Color) gfx.Color {
+	a := top.Alpha
+	return gfx.Color{
+		Red:   base.Red*(1-a) + top.Red*a,
+		Green: base.Green*(1-a) + top.Green*a,
+		Blue:  base.Blue*(1-a) + top.Blue*a,
+		Alpha: 1,
+	}
+}
+
+func mixColor(a, b gfx.Color, t float32) gfx.Color {
+	return gfx.Color{
+		Red:   a.Red + (b.Red-a.Red)*t,
+		Green: a.Green + (b.Green-a.Green)*t,
+		Blue:  a.Blue + (b.Blue-a.Blue)*t,
+		Alpha: 1,
+	}
+}
+
+// revealRowLabel continues a truncated single-line name over the pane on
+// hover, easing out and drawing back on pointer leave (the same inline reveal
+// used by the VivaAPI sidebar).
+func (m *Model) revealRowLabel(theme gfx.Theme, owner gfx.ID, rowRect *gfx.Rect, normalBg, hoverBg gfx.Color, text string, size, weight float32, color gfx.Color) func(*ui.DrawContext) {
+	return func(d *ui.DrawContext) {
+		r := d.Rect
+		if r.Width <= 0 {
+			return
+		}
+		style := gfx.TextStyle{Size: size, Weight: weight, Color: color}
+		fullW := d.Canvas.TextWidthStyle(text, style)
+		if fullW <= r.Width+0.5 {
+			d.Canvas.Animate(owner, pdRevealSlot, 0, pdRevealMotion)
+			return
+		}
+		show := !owner.IsZero() && d.Canvas.Hovered() == owner && d.Canvas.Pressed().IsZero() &&
+			d.Canvas.WindowActive() && !d.Canvas.HoverFromLayout()
+		target := float32(0)
+		if show {
+			target = 1
+		}
+		progress := d.Canvas.Animate(owner, pdRevealSlot, target, pdRevealMotion)
+		if progress <= 0.001 {
+			return
+		}
+		rr := *rowRect
+		if rr.Width <= 0 || rr.Height <= 0 {
+			rr = r
+		}
+		bandColor := mixColor(blendOver(theme.Card, normalBg), blendOver(theme.Card, hoverBg), progress)
+		extra := fullW - r.Width + 8
+		if extra < 0 {
+			extra = 0
+		}
+		right := r.X + r.Width + extra*progress
+		if maxRight := d.Frame.Bounds().Right() - 8; right > maxRight {
+			right = maxRight
+		}
+		if right <= r.X+1 {
+			return
+		}
+		band := gfx.Rect{X: r.X, Y: rr.Y + 1, Width: right - r.X, Height: rr.Height - 2}
+		if band.Height < 18 {
+			band = gfx.Rect{X: r.X, Y: rr.Y, Width: right - r.X, Height: rr.Height}
+		}
+		d.Canvas.PushLayer(uint16(ui.LayerPaneChrome))
+		defer d.Canvas.PopLayer()
+		d.Canvas.PushOverlayClip(band)
+		defer d.Canvas.PopOverlayClip()
+		d.Canvas.Rounded(band, 8, bandColor)
+		d.Canvas.Label(text, gfx.Rect{X: r.X, Y: r.Y, Width: fullW, Height: r.Height}, style)
+	}
+}
+
+// View paints the PDManer document viewer/editor (three panes: files on the
+// left, model categories in the middle, open tabs on the right).
+func (m *Model) View() {
+	if ui.Shortcut(ui.Primary, "z") {
+		ui.After(func() { m.undo() })
+	}
+	t := *ui.PageTheme()
+	ui.Column().Grow(1).FillWidth().Background(t.Background).Pad(8).Gap(8).Children(func() {
+		m.header(t)
+		ui.Row().Grow(1).FillWidth().Children(func() {
+			m.filesPane(t)
+			m.navPane(t)
+			m.midSplitter(t)
+			m.tabsPane(t)
+		})
+	})
+	m.confirmDialog(t)
+}
+
+func (m *Model) confirmDialog(t gfx.Theme) {
+	if !m.confirmOpen {
+		return
+	}
+	ui.Modal(&m.confirmOpen, m.confirmTitle, ui.ModalSpec{Width: 460, Description: m.confirmText}, nil, func() {
+		ui.Row().Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button("取消").Outline().Clicked() {
+				m.confirmOpen = false
+				m.confirmAction = nil
+			}
+			label := m.confirmLabel
+			if label == "" {
+				label = "确认删除"
+			}
+			if ui.Button(label).Danger().Clicked() {
+				action := m.confirmAction
+				m.confirmOpen = false
+				m.confirmAction = nil
+				if action != nil {
+					ui.After(action)
+				}
+			}
+		})
+	})
+	if !m.confirmOpen {
+		m.confirmAction = nil
+	}
+}
+
+func islandCard(t gfx.Theme) ui.Box {
+	return ui.Column().Radius(14).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).Clip()
+}
+
+func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
+	return t.Primary.WithAlpha(alpha)
+}
+
+func (m *Model) midSplitter(t gfx.Theme) {
+	// The divider is an invisible drag strip in the gap between the islands:
+	// no vertical line is drawn at rest, on hover or while dragging.
+	ui.Splitter(&m.midSplit).SplitterThickness(1).Mins(170, 420).Label("调整中间栏宽度").
+		MarginX(3.5).DrawOver(func(d *ui.DrawContext) {
+		r := d.Rect
+		d.Canvas.Fill(ui.Rect{X: r.X - 4, Y: r.Y, Width: r.Width + 8, Height: r.Height}, t.Background)
+	})
+}
+
+func (m *Model) header(t gfx.Theme) {
+	ui.Column().FillWidth().Radius(12).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).
+		PadSides(6, 10, 6, 12).Gap(4).Children(func() {
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text("Pdma").FontSize(14).Bold().Color(t.Foreground)
+			if ui.TextField(&m.pathInput, "文件路径", ".pdma.json 文件路径").Grow(1).Submitted() {
+				m.openFromInput()
+			}
+			if ui.Button("打开").Primary().Clicked() {
+				m.openFromInput()
+			}
+			if ui.Button("打开文件…").Outline().Clicked() {
+				ui.After(func() { m.pickFile() })
+			}
+			if ui.Button("新建").Outline().Clicked() {
+				ui.After(func() { m.newProject() })
+			}
+			if m.proj != nil {
+				if ui.Button("撤回").Outline().Disabled(!m.canUndo()).Tooltip("撤回上一操作 (⌘Z)").Clicked() {
+					ui.After(func() { m.undo() })
+				}
+				if ui.Button("保存").Primary().Disabled(!m.dirty && m.path != "").Clicked() {
+					ui.After(func() { m.save() })
+				}
+				if ui.Button("另存为…").Outline().Clicked() {
+					ui.After(func() { m.saveAs() })
+				}
+			}
+		})
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			if m.proj == nil {
+				ui.Text("未打开文件").FontSize(11).Muted()
+			} else {
+				name := m.proj.Name
+				if name == "" {
+					name = "未命名模型"
+				}
+				ui.Text(name).FontSize(11).Muted().Ellipsis()
+				if m.dirty {
+					ui.Text("未保存").FontSize(11).Color(t.Warning)
+				} else {
+					ui.Text("已保存").FontSize(11).Muted()
+				}
+			}
+			if m.errMsg != "" {
+				ui.Text(m.errMsg).FontSize(11).Color(t.Danger).Ellipsis().Grow(1)
+			} else if m.status != "" {
+				ui.Text(m.status).FontSize(11).Muted().Ellipsis().Grow(1)
+			}
+		})
+	})
+}
+
+func (m *Model) filesPane(t gfx.Theme) {
+	islandCard(t).Width(152).Shrink(0).FillHeight().MarginRight(8).Children(func() {
+		ui.Row().FillWidth().PadSides(10, 8, 6, 12).Gap(6).Items(ui.Center).Children(func() {
+			ui.Text("文件").FontSize(12).Bold().Color(t.Foreground)
+			ui.Spacer()
+			ui.Text(fmt.Sprintf("%d", len(m.fileList))).FontSize(10).Muted()
+		})
+		m.fileTargets = map[gfx.ID]string{}
+		ui.Scroll().Grow(1).FillWidth().PadSides(6, 6, 8, 6).Gap(1).Scrollbars().Children(func() {
+			if m.proj != nil && m.path == "" {
+				m.fileRow(t, "", "未命名模型", true)
+			}
+			for _, fp := range m.fileList {
+				fp := fp
+				active := m.proj != nil && m.path == fp
+				m.fileRow(t, fp, displayFileName(fp), active)
+			}
+			if len(m.fileList) == 0 && !(m.proj != nil && m.path == "") {
+				ui.Column().Pad(8).Gap(4).Children(func() {
+					ui.Text("还没有最近文件").FontSize(11).Muted()
+					ui.Wrap("点顶部「打开文件…」或在路径框输入路径后点「打开」").FontSize(10).Muted()
+				})
+			}
+		})
+	})
+}
+
+func displayFileName(path string) string {
+	base := filepath.Base(path)
+	for _, ext := range []string{".pdma.json", ".chnr.json", ".chr.json", ".json"} {
+		if strings.HasSuffix(strings.ToLower(base), ext) {
+			base = base[:len(base)-len(ext)]
+			break
+		}
+	}
+	return base
+}
+
+func (m *Model) fileRow(t gfx.Theme, path, name string, active bool) {
+	bg := gfx.Color{}
+	hoverBg := t.Hover
+	fg := t.Foreground
+	weight := float32(gfx.WeightRegular)
+	if active {
+		bg = accentSoft(t, 0.12)
+		hoverBg = accentSoft(t, 0.19)
+		fg = t.Primary
+		weight = 600
+	}
+	key := path
+	if key == "" {
+		key = "__new__"
+	}
+	ui.Key("pdfile:" + key)
+	hit := ui.ID()
+	label := "打开文件 " + name
+	if path == "" {
+		label = "当前未保存文件"
+	}
+	var rowRect gfx.Rect
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
+		Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).Hit(hit, label).Children(func() {
+		n := ui.Text(name).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
+		n.DrawOver(m.revealRowLabel(t, hit, &rowRect, bg, hoverBg, name, 13, weight, fg))
+	})
+	row.Draw(func(d *ui.DrawContext) { rowRect = d.Rect })
+	if path != "" {
+		row = row.DragSource(&m.drag).DropTarget(&m.drag, m.canDropFile, m.dropFile)
+		m.fileTargets[hit] = path
+		if m.drag.Dragging() && m.drag.Target() == hit {
+			row = row.Ring(2, t.Primary)
+		}
+	}
+	if row.Clicked() && path != "" {
+		m.pathInput = path
+		m.openFromInput()
+	}
+}
+
+func (m *Model) navPane(t gfx.Theme) {
+	islandCard(t).Width(m.midSplit.Pos).Shrink(0).FillHeight().Children(func() {
+		if m.proj != nil {
+			ui.Column().FillWidth().PadSides(10, 8, 4, 12).Gap(4).Children(func() {
+				ui.TextField(&m.tableQuery, "搜索表名", "模糊查询表名…").Small().FillWidth()
+				ui.TextField(&m.fieldQuery, "搜索字段", "模糊查询字段…").Small().FillWidth()
+			})
+			ui.Divider()
+		}
+		ui.Scroll().Grow(1).FillWidth().PadSides(6, 4, 8, 6).Gap(2).AlwaysScrollbars().Children(func() {
+			if m.proj == nil {
+				ui.Column().Pad(10).Gap(4).Children(func() {
+					ui.Wrap("数据表 / 逻辑实体 / 多表透视 / 关系图 / 数据字典").FontSize(11).Muted()
+				})
+				return
+			}
+			filtering := strings.TrimSpace(m.tableQuery) != "" || strings.TrimSpace(m.fieldQuery) != ""
+			matches := m.filteredEntities()
+			m.catHeader(t, "entities", "数据表", len(m.proj.Entities), "新建表", func() { m.addEntity() })
+			if !m.collapsed["entities"] || filtering {
+				ui.Row().FillWidth().PadSides(4, 6, 2, 6).Children(func() {
+					ui.Checkbox(&m.groupMode, "主题域模式").Small()
+				})
+				if filtering {
+					ui.Text(fmt.Sprintf("匹配 %d 张表", len(matches))).FontSize(10).Muted().PadSides(8, 2, 2, 8)
+				}
+				m.entityNavList(t, matches, filtering)
+			}
+
+			m.catHeader(t, "logic", "逻辑实体", len(m.logic), "", nil)
+			if !m.collapsed["logic"] {
+				for _, x := range m.logic {
+					x := x
+					sub := fmt.Sprintf("%d 字段", len(x.Fields))
+					m.itemRow(t, selLogic, x.ID, titleOf(x.DefName, x.DefKey), sub, func() { m.openTab(selLogic, x.ID) })
+				}
+			}
+
+			m.catHeader(t, "views", "多表透视", len(m.views), "", nil)
+			if !m.collapsed["views"] {
+				for _, v := range m.views {
+					v := v
+					m.itemRow(t, selView, v.ID, titleOf(v.DefName, v.DefKey), fmt.Sprintf("%d 字段", len(v.Fields)), func() { m.openTab(selView, v.ID) })
+				}
+			}
+
+			m.catHeader(t, "diagrams", "关系图", len(m.diagrams), "", nil)
+			if !m.collapsed["diagrams"] {
+				for _, dg := range m.diagrams {
+					dg := dg
+					m.itemRow(t, selDiagram, dg.ID, titleOf(dg.DefName, dg.DefKey), fmt.Sprintf("%d 节点", len(dg.Canvas.Cells)), func() { m.openTab(selDiagram, dg.ID) })
+				}
+			}
+
+			m.catHeader(t, "dicts", "数据字典", len(m.proj.Dicts), "新建字典", func() { m.addDict() })
+			if !m.collapsed["dicts"] {
+				for _, d := range m.proj.Dicts {
+					d := d
+					sub := fmt.Sprintf("%d 项", len(d.Items))
+					m.itemRow(t, selDict, d.ID, d.DefName, sub, func() { m.openTab(selDict, d.ID) })
+				}
+			}
+
+			m.catHeader(t, "domains", "域", len(m.proj.Domains), "", nil)
+			if !m.collapsed["domains"] {
+				m.itemRow(t, selDomains, "domains", "域定义", fmt.Sprintf("%d 个域", len(m.proj.Domains)), func() {
+					m.openTab(selDomains, "domains")
+				})
+			}
+		})
+	})
+}
+
+func (m *Model) entityNavList(t gfx.Theme, matches []*Entity, filtering bool) {
+	item := func(e *Entity) {
+		m.itemRow(t, selEntity, e.ID, entityTitle(e), fmt.Sprintf("%d 字段", len(e.Fields)), func() { m.openTab(selEntity, e.ID) })
+	}
+	if filtering {
+		if len(matches) == 0 {
+			ui.Text("没有匹配的表").FontSize(11).Muted().PadSides(10, 6, 6, 6)
+			return
+		}
+		for _, e := range matches {
+			item(e)
+		}
+		return
+	}
+	if !m.groupMode || len(m.groups) == 0 {
+		for _, e := range m.proj.Entities {
+			item(e)
+		}
+		if m.groupMode && len(m.groups) == 0 {
+			ui.Text("暂无主题域数据").FontSize(10).Muted().PadSides(10, 6, 6, 6)
+		}
+		return
+	}
+	covered := map[string]bool{}
+	for _, g := range m.groups {
+		g := g
+		key := "group:" + g.ID
+		m.groupHeader(t, key, titleOf(g.DefName, g.DefKey), len(g.RefEntities))
+		for _, id := range g.RefEntities {
+			covered[id] = true
+		}
+		if m.collapsed[key] {
+			continue
+		}
+		for _, id := range g.RefEntities {
+			if e := m.entityByID(id); e != nil {
+				item(e)
+			}
+		}
+	}
+	var rest []*Entity
+	for _, e := range m.proj.Entities {
+		if !covered[e.ID] {
+			rest = append(rest, e)
+		}
+	}
+	if len(rest) > 0 {
+		m.groupHeader(t, "group:__none__", "未分组", len(rest))
+		if !m.collapsed["group:__none__"] {
+			for _, e := range rest {
+				item(e)
+			}
+		}
+	}
+}
+
+func (m *Model) groupHeader(t gfx.Theme, key, title string, count int) {
+	collapsed := m.collapsed[key]
+	ui.Key("pdgrp:" + key)
+	hit := ui.ID()
+	row := ui.Row().FillWidth().PadSides(12, 4, 4, 10).Gap(4).Items(ui.Center).Radius(4).
+		Hover(ui.Look{}.Background(t.Hover)).Hit(hit, "主题域 "+title).Children(func() {
+		caret := "▾"
+		if collapsed {
+			caret = "▸"
+		}
+		ui.Text(caret).FontSize(9).Muted()
+		ui.Text(title).FontSize(11).Bold().Color(t.MutedForeground).Grow(1).Ellipsis()
+		ui.Text(fmt.Sprintf("%d", count)).FontSize(10).Muted()
+	})
+	if row.Clicked() {
+		m.collapsed[key] = !collapsed
+	}
+}
+
+func (m *Model) catHeader(t gfx.Theme, key, title string, count int, addLabel string, add func()) {
+	collapsed := m.collapsed[key]
+	hit := ui.ID()
+	ui.Row().FillWidth().PadSides(6, 4, 4, 6).Gap(4).Items(ui.Center).Children(func() {
+		lbl := ui.Row().Grow(1).Gap(4).Items(ui.Center).Hit(hit, "展开/收起 "+title).Children(func() {
+			caret := "▾"
+			if collapsed {
+				caret = "▸"
+			}
+			ui.Text(caret).FontSize(9).Muted()
+			ui.Text(title).FontSize(11).Bold().Color(t.MutedForeground)
+			ui.Text(fmt.Sprintf("%d", count)).FontSize(10).Muted()
+		})
+		if lbl.Clicked() {
+			m.collapsed[key] = !collapsed
+		}
+		if add != nil && addLabel != "" {
+			if ui.Button(addLabel).XSmall().Ghost().Clicked() {
+				ui.After(add)
+			}
+		}
+	})
+}
+
+func (m *Model) itemRow(t gfx.Theme, kind, id, title, sub string, onClick func()) {
+	if title == "" {
+		title = "（未命名）"
+	}
+	tab := m.activeTabRef()
+	active := tab.Kind == kind && tab.ID == id
+	bg := gfx.Color{}
+	hoverBg := t.Hover
+	fg := t.Foreground
+	weight := float32(gfx.WeightRegular)
+	if active {
+		bg = accentSoft(t, 0.12)
+		hoverBg = accentSoft(t, 0.19)
+		fg = t.Primary
+		weight = 600
+	}
+	ui.Key("pdnav:" + kind + ":" + id)
+	hit := ui.ID()
+	var rowRect gfx.Rect
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
+		Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).Hit(hit, "选择 "+title).Children(func() {
+		name := ui.Text(title).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
+		name.DrawOver(m.revealRowLabel(t, hit, &rowRect, bg, hoverBg, title, 13, weight, fg))
+		if sub != "" {
+			ui.Text(sub).FontSize(10).Muted().Shrink(0).Width(46).TextEnd()
+		}
+	})
+	row.Draw(func(d *ui.DrawContext) { rowRect = d.Rect })
+	if row.Clicked() {
+		onClick()
+	}
+}
+
+func (m *Model) tabTitle(tab tabRef) string {
+	switch tab.Kind {
+	case selEntity:
+		if e := m.entityByID(tab.ID); e != nil {
+			return entityTitle(e)
+		}
+	case selDict:
+		if d := m.dictByID(tab.ID); d != nil {
+			return titleOf(d.DefName, d.DefKey)
+		}
+	case selView:
+		for _, v := range m.views {
+			if v.ID == tab.ID {
+				return titleOf(v.DefName, v.DefKey)
+			}
+		}
+	case selLogic:
+		for _, x := range m.logic {
+			if x.ID == tab.ID {
+				return titleOf(x.DefName, x.DefKey)
+			}
+		}
+	case selDiagram:
+		for _, dg := range m.diagrams {
+			if dg.ID == tab.ID {
+				return titleOf(dg.DefName, dg.DefKey)
+			}
+		}
+	case selDomains:
+		return "域定义"
+	}
+	return "项目概览"
+}
+
+func (m *Model) tabBadge(t gfx.Theme, kind string) ui.Box {
+	label := "概览"
+	color := t.MutedForeground
+	switch kind {
+	case selEntity:
+		label, color = "表", t.Chart[0]
+	case selLogic:
+		label, color = "逻辑", t.Chart[1]
+	case selView:
+		label, color = "透视", t.Chart[2]
+	case selDiagram:
+		label, color = "关系", t.Chart[3]
+	case selDict:
+		label, color = "字典", t.Chart[4]
+	case selDomains:
+		label, color = "域", t.MutedForeground
+	}
+	return ui.Row().Width(32).Height(14).Shrink(0).Radius(4).Justify(ui.Center).Items(ui.Center).
+		Background(color.WithAlpha(0.14)).Children(func() {
+		ui.Text(label).FontSize(9).Bold().Color(color)
+	})
+}
+
+func (m *Model) tabChip(t gfx.Theme, i int, tab tabRef) {
+	title := m.tabTitle(tab)
+	active := i == m.activeTab
+	bg := t.Muted.WithAlpha(0.5)
+	hoverBg := t.Hover
+	border := t.Border
+	fg := t.Foreground
+	if active {
+		bg = t.Primary.WithAlpha(0.14)
+		hoverBg = t.Primary.WithAlpha(0.2)
+		border = t.Primary.WithAlpha(0.35)
+		fg = t.Primary
+	}
+	ui.Key("pdtab:" + tab.Kind + ":" + tab.ID)
+	closeClicked := false
+	chip := ui.Row().PadSides(2, 6, 2, 6).Radius(6).Gap(3).Items(ui.Center).Shrink(0).Background(bg).
+		Border(1, border).Hover(ui.Look{}.Background(hoverBg)).Hit(ui.ID(), "切换到 "+title).Tooltip(title).Children(func() {
+		m.tabBadge(t, tab.Kind)
+		if active {
+			ui.Text(title).FontSize(10).MaxWidth(170).Ellipsis().Shrink(0).Color(fg).Weight(600)
+		} else {
+			ui.Text(title).FontSize(10).MaxWidth(170).Ellipsis().Shrink(0).Color(fg)
+		}
+		if tab.Pinned {
+			ui.Row().PadSides(0, 3, 0, 3).Height(13).Radius(3).Items(ui.Center).Justify(ui.Center).
+				Background(t.Primary.WithAlpha(0.16)).Children(func() {
+				ui.Text("固定").FontSize(8).Bold().Color(t.Primary)
+			})
+		} else if tab.Kind != selOverview {
+			closeBtn := ui.Column().Size(16, 16).Radius(3).Items(ui.Center).Justify(ui.Center).
+				Hit(ui.ID(), "关闭 "+title).Hover(ui.Look{}.Background(t.Border)).Tooltip("关闭标签").Children(func() {
+				ui.Text("×").FontSize(9).Color(t.MutedForeground)
+			})
+			if closeBtn.Clicked() {
+				closeClicked = true
+			}
+		}
+	})
+	if closeClicked {
+		ui.After(func() { m.closeTab(i) })
+	} else if chip.Clicked() {
+		m.activateTab(i)
+	}
+	ref := tab
+	ui.ContextMenu(chip, func(menu *ui.MenuItems) {
+		if ref.Kind != selOverview {
+			if ref.Pinned {
+				if menu.Item("取消固定标签").Clicked() {
+					ui.After(func() { m.setTabPinned(ref, false) })
+				}
+			} else {
+				if menu.Item("固定标签").Clicked() {
+					ui.After(func() { m.setTabPinned(ref, true) })
+				}
+			}
+			menu.Separator()
+		}
+		if menu.Item("关闭").Disabled(ref.Pinned || ref.Kind == selOverview).Clicked() {
+			ui.After(func() { m.closeTabRef(ref) })
+		}
+		if menu.Item("关闭其他").Clicked() {
+			ui.After(func() { m.closeOtherTabs(ref) })
+		}
+		if menu.Item("关闭左侧").Clicked() {
+			ui.After(func() { m.closeTabsLeft(ref) })
+		}
+		if menu.Item("关闭右侧").Clicked() {
+			ui.After(func() { m.closeTabsRight(ref) })
+		}
+		menu.Separator()
+		if menu.Item("关闭所有").Clicked() {
+			ui.After(func() { m.closeAllTabs() })
+		}
+	})
+}
+
+func titleOf(name, fallback string) string {
+	if strings.TrimSpace(name) != "" {
+		return name
+	}
+	if strings.TrimSpace(fallback) != "" {
+		return fallback
+	}
+	return "（未命名）"
+}
+
+func (m *Model) tabsPane(t gfx.Theme) {
+	islandCard(t).Grow(1).Shrink(1).FillHeight().Children(func() {
+		if m.proj == nil {
+			ui.Column().Grow(1).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
+				ui.Text("从左侧文件列表选择文件，或点顶部「打开文件…」").FontSize(13).Bold()
+				ui.Text("支持 PDManer 4.x 的 .pdma.json：数据表、逻辑实体、多表透视、关系图、数据字典、域").FontSize(12).Muted()
+			})
+			return
+		}
+		ui.Row().FillWidth().Margin(6).MarginBottom(6).Radius(10).Border(1, t.Border).Background(t.Card).
+			PadSides(5, 8, 5, 8).Items(ui.Start).Children(func() {
+			ui.Flow().Grow(1).Shrink(1).Gap(4).LineGap(4).Children(func() {
+				for i, tab := range m.tabs {
+					m.tabChip(t, i, tab)
+				}
+			})
+		})
+		ui.Divider()
+		ui.Scroll().Grow(1).PadSides(16, 8, 12, 8).Gap(12).Sideways().Scrollbars().Children(func() {
+			m.tabDetail(t)
+		})
+	})
+}
+
+func (m *Model) tabDetail(t gfx.Theme) {
+	tab := m.activeTabRef()
+	switch tab.Kind {
+	case selEntity:
+		if e := m.entityByID(tab.ID); e != nil {
+			m.entityDetail(t, e)
+			return
+		}
+	case selDict:
+		if d := m.dictByID(tab.ID); d != nil {
+			m.dictDetail(t, d)
+			return
+		}
+	case selView:
+		for i := range m.views {
+			if m.views[i].ID == tab.ID {
+				m.viewDetail(t, m.views[i])
+				return
+			}
+		}
+	case selLogic:
+		for i := range m.logic {
+			if m.logic[i].ID == tab.ID {
+				m.logicDetail(t, m.logic[i])
+				return
+			}
+		}
+	case selDomains:
+		m.domainsDetail(t)
+		return
+	case selDiagram:
+		for i := range m.diagrams {
+			if m.diagrams[i].ID == tab.ID {
+				m.diagramDetail(t, m.diagrams[i])
+				return
+			}
+		}
+	}
+	m.overviewDetail(t)
+}
+
+func formRow(label string, body func()) {
+	ui.Row().FillWidth().Gap(10).Items(ui.Center).Children(func() {
+		ui.Text(label).Width(84).Muted().FontSize(12)
+		body()
+	})
+}
+
+func (m *Model) overviewDetail(t gfx.Theme) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text("项目概览").FontSize(14).Bold().Color(t.Foreground)
+		ui.Text("PDManer " + m.proj.Version).FontSize(11).Muted()
+	})
+	formRow("项目名称", func() {
+		if ui.TextField(&m.proj.Name, "项目名称", "项目名称").Grow(1).Changed() {
+			m.markDirty()
+		}
+	})
+	formRow("描述", func() {
+		if ui.TextField(&m.proj.Describe, "描述", "描述").Grow(1).Changed() {
+			m.markDirty()
+		}
+	})
+	ui.Flow().FillWidth().Gap(12).LineGap(12).Children(func() {
+		m.statCard(t, "数据表", fmt.Sprintf("%d", len(m.proj.Entities)))
+		m.statCard(t, "逻辑实体", fmt.Sprintf("%d", len(m.logic)))
+		m.statCard(t, "多表透视", fmt.Sprintf("%d", len(m.views)))
+		m.statCard(t, "关系图", fmt.Sprintf("%d", len(m.diagrams)))
+		m.statCard(t, "数据字典", fmt.Sprintf("%d", len(m.proj.Dicts)))
+		m.statCard(t, "域", fmt.Sprintf("%d", len(m.proj.Domains)))
+	})
+	ui.Column().FillWidth().Pad(12).Radius(8).Border(1, t.Border).Gap(4).Children(func() {
+		ui.Text("文件信息").FontSize(12).Bold()
+		path := m.path
+		if path == "" {
+			path = "（尚未保存）"
+		}
+		ui.Text("路径：" + path).FontSize(11).Muted().Ellipsis()
+		ui.Text("数据库：" + m.dbName).FontSize(11).Muted()
+		ui.Text("创建时间：" + m.proj.CreatedTime + "　更新时间：" + m.proj.UpdatedTime).FontSize(11).Muted()
+	})
+}
+
+func (m *Model) statCard(t gfx.Theme, label, value string) {
+	ui.Column().Width(122).Pad(10).Radius(8).Border(1, t.Border).Gap(2).Children(func() {
+		ui.Text(label).FontSize(10).Muted()
+		ui.Text(value).FontSize(18).Bold().Color(t.Foreground)
+	})
+}
+
+func (m *Model) colResizeHandles(t gfx.Theme) {
+	type segment struct {
+		w     float32
+		key   string
+		label string
+	}
+	segs := []segment{
+		{m.cols.Key, "key", "字段代码"},
+		{m.cols.Name, "name", "字段名称"},
+		{m.cols.Type, "type", "类型"},
+		{m.cols.Len, "len", "长度"},
+		{m.cols.Scale, "scale", "小数位"},
+		{m.cols.Check, "", ""},
+		{m.cols.Check, "", ""},
+		{m.cols.Check, "", ""},
+		{m.cols.Spacer, "", ""},
+		{m.cols.Default, "default", "默认值"},
+		{m.cols.Comment, "comment", "注释"},
+		{m.cols.Domain, "domain", "数据域"},
+		{m.cols.Dict, "dict", "字典"},
+		{m.cols.Action, "", ""},
+	}
+	x := float32(2) // header row left padding
+	for i, sg := range segs {
+		x += sg.w
+		if i == len(segs)-1 {
+			break
+		}
+		if sg.key != "" {
+			r := m.colResizers[sg.key]
+			if r != nil {
+				boundary := x + 1
+				ui.Control("调整列宽 "+sg.label, &r.handlers).Absolute().Left(boundary - 4).Top(0).Width(8).Height(24).
+					Draw(func(d *ui.DrawContext) {
+						col := t.Border
+						if d.State.Hovered || r.dragging {
+							col = t.Primary
+						}
+						d.Canvas.Fill(ui.Rect{X: d.Rect.X + d.Rect.Width/2 - 0.5, Y: 5, Width: 1, Height: 14}, col)
+					})
+			}
+		}
+		x += 2 // gap between columns
+	}
+}
+
+func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
+	ui.Flow().FillWidth().Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+		if ui.TextField(&e.DefName, "表显示名", "表显示名").Width(220).Changed() {
+			m.markDirty()
+		}
+		if ui.TextField(&e.Comment, "表注释", "表注释").Width(320).Changed() {
+			m.markDirty()
+		}
+		if ui.Button("复制表").XSmall().Outline().Clicked() {
+			id := e.ID
+			ui.After(func() { m.cloneEntity(id) })
+		}
+		if ui.Button("删除表").XSmall().DangerOutline().Clicked() {
+			id := e.ID
+			ui.After(func() { m.askDeleteEntity(id) })
+		}
+	})
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(fmt.Sprintf("%d 个字段", len(e.Fields))).FontSize(11).Muted()
+		ui.Spacer()
+		if ui.Button("新增字段").XSmall().Primary().Clicked() {
+			id := e.ID
+			ui.After(func() { m.addField(id) })
+		}
+	})
+	if len(e.Fields) == 0 {
+		ui.Column().FillWidth().Pad(16).Items(ui.Center).Gap(4).Children(func() {
+			ui.Text("这张表还没有字段").FontSize(12).Muted()
+			ui.Text("点「新增字段」添加").FontSize(11).Muted()
+		})
+		return
+	}
+	// One-line-per-field table: the header names each column, rows hold inputs.
+	// The vertical lines in the header are drag handles for column widths.
+	ui.Stack().FillWidth().Height(24).Children(func() {
+		ui.Row().FillWidth().Height(24).PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Background(t.Muted.WithAlpha(0.35)).Radius(4).Children(func() {
+			hdr := func(label string, w float32) {
+				ui.Text(label).FontSize(10).Bold().Color(t.MutedForeground).Width(w).Ellipsis()
+			}
+			hdr("字段代码", m.cols.Key)
+			hdr("字段名称", m.cols.Name)
+			hdr("类型", m.cols.Type)
+			hdr("长度", m.cols.Len)
+			hdr("小数位", m.cols.Scale)
+			ui.Text("主键").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Check).TextCenter()
+			ui.Text("非空").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Check).TextCenter()
+			ui.Text("自增").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Check).TextCenter()
+			ui.Text("").Width(m.cols.Spacer)
+			hdr("默认值", m.cols.Default)
+			hdr("注释", m.cols.Comment)
+			hdr("数据域", m.cols.Domain)
+			hdr("字典", m.cols.Dict)
+			ui.Text("操作").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Action).TextCenter()
+		})
+		m.colResizeHandles(t)
+	})
+	ui.Column().FillWidth().Gap(2).Children(func() {
+		for _, f := range e.Fields {
+			f := f
+			ui.Key("pdfield:" + f.ID)
+			m.fieldRow(t, e, f)
+		}
+	})
+}
+
+func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field) {
+	ui.Row().FillWidth().PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Children(func() {
+		if ui.TextField(&f.DefKey, "字段代码", "").Width(m.cols.Key).Changed() {
+			m.markDirty()
+		}
+		if ui.TextField(&f.DefName, "字段名称", "").Width(m.cols.Name).Changed() {
+			m.markDirty()
+		}
+		typeVal := f.BaseType
+		if ui.Select(&typeVal, m.typeIDs, m.typeShortLabel).Label("字段类型").Width(m.cols.Type).Changed() {
+			f.BaseType = typeVal
+			f.Type = m.sqlTypeFor(typeVal)
+			m.markDirty()
+		}
+		lenVal := string(f.Len)
+		if ui.TextField(&lenVal, "长度", "").Width(m.cols.Len).Changed() {
+			f.Len = JSONText(lenVal)
+			m.markDirty()
+		}
+		scaleVal := string(f.Scale)
+		if ui.TextField(&scaleVal, "小数位", "").Width(m.cols.Scale).Changed() {
+			f.Scale = JSONText(scaleVal)
+			m.markDirty()
+		}
+		ui.Row().Width(m.cols.Check).Items(ui.Center).Children(func() {
+			if ui.Checkbox(&f.PrimaryKey, "").Label("主键").Changed() {
+				m.markDirty()
+			}
+		})
+		ui.Row().Width(m.cols.Check).Items(ui.Center).Children(func() {
+			if ui.Checkbox(&f.NotNull, "").Label("非空").Changed() {
+				m.markDirty()
+			}
+		})
+		ui.Row().Width(m.cols.Check).Items(ui.Center).Children(func() {
+			if ui.Checkbox(&f.AutoIncrement, "").Label("自增").Changed() {
+				m.markDirty()
+			}
+		})
+		ui.Text("").Width(m.cols.Spacer)
+		if ui.TextField(&f.DefaultValue, "默认值", "").Width(m.cols.Default).Changed() {
+			m.markDirty()
+		}
+		if ui.TextField(&f.Comment, "字段注释", "").Width(m.cols.Comment).Changed() {
+			m.markDirty()
+		}
+		domVal := f.Domain
+		if ui.Select(&domVal, m.domainIDs, m.domainShortLabel).Label("数据域").Width(m.cols.Domain).Changed() {
+			f.Domain = domVal
+			m.markDirty()
+		}
+		dictVal := f.RefDict
+		if ui.Select(&dictVal, m.dictIDs, m.dictShortLabel).Label("引用字典").Width(m.cols.Dict).Changed() {
+			f.RefDict = dictVal
+			m.markDirty()
+		}
+		if ui.Button("删").XSmall().DangerOutline().Tooltip("删除字段").Clicked() {
+			eid, fid := e.ID, f.ID
+			ui.After(func() { m.askDeleteField(eid, fid) })
+		}
+	})
+}
+
+func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
+	ui.Flow().FillWidth().Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+		if ui.TextField(&d.DefKey, "字典代码", "字典代码").Width(140).Changed() {
+			m.markDirty()
+		}
+		if ui.TextField(&d.DefName, "字典名称", "字典名称").Width(140).Changed() {
+			m.markDirty()
+		}
+		if ui.TextField(&d.Intro, "字典说明", "字典说明").Width(220).Changed() {
+			m.markDirty()
+		}
+		if ui.Button("删除字典").XSmall().DangerOutline().Clicked() {
+			id := d.ID
+			ui.After(func() { m.askDeleteDict(id) })
+		}
+	})
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(fmt.Sprintf("%d 个选项", len(d.Items))).FontSize(11).Muted()
+		ui.Spacer()
+		if ui.Button("新增选项").XSmall().Primary().Clicked() {
+			id := d.ID
+			ui.After(func() { m.addDictItem(id) })
+		}
+	})
+	if len(d.Items) == 0 {
+		ui.Column().FillWidth().Pad(16).Items(ui.Center).Children(func() {
+			ui.Text("这个字典还没有选项").FontSize(12).Muted()
+		})
+		return
+	}
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		for _, it := range d.Items {
+			it := it
+			ui.Key("pditem:" + it.ID)
+			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+				if ui.TextField(&it.DefKey, "选项代码", "代码").Width(100).Changed() {
+					m.markDirty()
+				}
+				if ui.TextField(&it.DefName, "选项名称", "名称").Width(140).Changed() {
+					m.markDirty()
+				}
+				if ui.TextField(&it.Intro, "选项说明", "说明").Width(200).Changed() {
+					m.markDirty()
+				}
+				if ui.Checkbox(&it.Enabled, "启用").Changed() {
+					m.markDirty()
+				}
+				if ui.Button("删除选项").XSmall().DangerOutline().Clicked() {
+					did, itemID := d.ID, it.ID
+					ui.After(func() { m.askDeleteDictItem(did, itemID) })
+				}
+			})
+		}
+	})
+}
+
+func (m *Model) domainsDetail(t gfx.Theme) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text("域定义").FontSize(14).Bold().Color(t.Foreground)
+		ui.Text(fmt.Sprintf("%d 个域", len(m.proj.Domains))).FontSize(11).Muted()
+		ui.Spacer()
+		if ui.Button("新增域").XSmall().Primary().Clicked() {
+			ui.After(func() { m.addDomain() })
+		}
+	})
+	if len(m.proj.Domains) == 0 {
+		ui.Column().FillWidth().Pad(16).Items(ui.Center).Children(func() {
+			ui.Text("还没有域定义").FontSize(12).Muted()
+		})
+		return
+	}
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		for _, d := range m.proj.Domains {
+			d := d
+			ui.Key("pddomain:" + d.ID)
+			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+				if ui.TextField(&d.DefKey, "域代码", "域代码").Width(120).Changed() {
+					m.markDirty()
+				}
+				if ui.TextField(&d.DefName, "域名称", "域名称").Width(120).Changed() {
+					m.markDirty()
+				}
+				typeVal := d.ApplyFor
+				if ui.Select(&typeVal, m.typeIDs, m.typeLabel).Label("适用类型").Width(150).Changed() {
+					d.ApplyFor = typeVal
+					m.markDirty()
+				}
+				lenVal := string(d.Len)
+				if ui.TextField(&lenVal, "长度", "长度").Width(64).Changed() {
+					d.Len = JSONText(lenVal)
+					m.markDirty()
+				}
+				scaleVal := string(d.Scale)
+				if ui.TextField(&scaleVal, "小数位", "小数位").Width(72).Changed() {
+					d.Scale = JSONText(scaleVal)
+					m.markDirty()
+				}
+				if ui.TextField(&d.UiHint, "UI提示", "UI提示").Width(150).Changed() {
+					m.markDirty()
+				}
+				if ui.Button("删除域").XSmall().DangerOutline().Clicked() {
+					id := d.ID
+					ui.After(func() { m.askDeleteDomain(id) })
+				}
+			})
+		}
+	})
+}
+
+func (m *Model) readOnlyBadge(t gfx.Theme) {
+	ui.Text("只读").FontSize(10).Muted().PadX(6).PadY(2).Radius(9).Background(t.Muted)
+}
+
+func (m *Model) viewDetail(t gfx.Theme, v viewInfo) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(v.DefName).FontSize(14).Bold().Color(t.Foreground)
+		ui.Text(v.DefKey).FontSize(12).Muted()
+		ui.Spacer()
+		m.readOnlyBadge(t)
+	})
+	if v.Comment != "" {
+		ui.Paragraph(v.Comment, 2).FontSize(12).Muted()
+	}
+	m.fieldListSummary(t, len(v.Fields), v.Fields, "这个多表透视没有字段")
+}
+
+func (m *Model) logicDetail(t gfx.Theme, x logicInfo) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(x.DefName).FontSize(14).Bold().Color(t.Foreground)
+		ui.Text(x.DefKey).FontSize(12).Muted()
+		ui.Spacer()
+		m.readOnlyBadge(t)
+	})
+	if x.Comment != "" {
+		ui.Paragraph(x.Comment, 2).FontSize(12).Muted()
+	}
+	m.fieldListSummary(t, len(x.Fields), x.Fields, "这个逻辑实体没有字段")
+}
+
+func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, empty string) {
+	if n == 0 {
+		ui.Text(empty).FontSize(12).Muted()
+		return
+	}
+	ui.Text(fmt.Sprintf("%d 个字段", n)).FontSize(12).Bold()
+	ui.Column().FillWidth().Gap(4).Children(func() {
+		for i, f := range fields {
+			f := f
+			ui.Key(fmt.Sprintf("pdfields:%d:%s", i, f.DefKey))
+			ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(6).Border(1, t.Border).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(f.DefKey).FontSize(12).Width(150).Ellipsis()
+				ui.Text(f.DefName).FontSize(12).Grow(1).Ellipsis()
+				ui.Text(f.Type).FontSize(11).Muted().Width(90).Ellipsis()
+				if f.PrimaryKey {
+					ui.Text("PK").FontSize(10).Color(t.Primary).Bold()
+				}
+				if !f.NotNull {
+					ui.Text("可空").FontSize(10).Muted()
+				}
+			})
+		}
+	})
+}
+
+func (m *Model) diagramDetail(t gfx.Theme, dg diagramInfo) {
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		ui.Text(dg.DefName).FontSize(14).Bold().Color(t.Foreground)
+		ui.Text(dg.DefKey).FontSize(12).Muted()
+		ui.Spacer()
+		m.readOnlyBadge(t)
+	})
+	if dg.Comment != "" {
+		ui.Paragraph(dg.Comment, 2).FontSize(12).Muted()
+	}
+	ui.Paragraph(fmt.Sprintf("画布包含 %d 个节点；画布数据保持原样，编辑保存不会丢失。", len(dg.Canvas.Cells)), 2).FontSize(12).Muted()
+}

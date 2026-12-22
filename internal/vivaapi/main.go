@@ -1,0 +1,204 @@
+package vivaapi
+
+import (
+	"encoding/json"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/appdir"
+	"toolpocket/internal/httpclient"
+	"toolpocket/internal/store"
+)
+
+const appName = "VivaAPI"
+
+// saver debounces workspace writes so typing does not touch the disk or the
+// keychain on every keystroke.
+type saver struct {
+	mu      sync.Mutex
+	pending []byte
+	timer   *time.Timer
+	path    string
+	sec     store.SecretStore
+	onErr   func(error)
+}
+
+func (s *saver) schedule(raw []byte) {
+	s.mu.Lock()
+	s.pending = raw
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.timer = time.AfterFunc(300*time.Millisecond, s.flush)
+	s.mu.Unlock()
+}
+
+func (s *saver) flush() {
+	s.mu.Lock()
+	raw := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	if raw == nil {
+		return
+	}
+	if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
+		s.onErr(err)
+	}
+}
+
+// flushNow writes any pending snapshot immediately (used by tests).
+func (s *saver) flushNow() {
+	s.mu.Lock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	raw := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	if raw != nil {
+		if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
+			s.onErr(err)
+		}
+	}
+}
+
+func newSaver(path string, sec store.SecretStore) *saver {
+	return &saver{path: path, sec: sec}
+}
+
+// newModel loads the workspace and builds the window model.
+func newModel(path string, sec store.SecretStore) *model {
+	if path == "" {
+		path = appdir.Default().VivaAPIWorkspace
+	}
+	if sec == nil {
+		sec = newAppSecrets()
+	}
+	ws, err := store.Load(path, sec)
+	loadErr := err
+	if err != nil {
+		ws = store.New()
+	}
+	ws.Normalize()
+	uiState := ws.UI
+	if !oneOf(uiState.ReqTab, "参数", "请求头", "请求体", "认证", "前置操作", "后置操作") {
+		uiState.ReqTab = "参数"
+	}
+	if !oneOf(uiState.RespTab, "美化", "原始", "响应头", "Cookies", "实际请求", "测试") {
+		uiState.RespTab = "美化"
+	}
+	if !oneOf(uiState.JSONView, "源码", "结构") {
+		uiState.JSONView = "源码"
+	}
+	if !oneOf(uiState.SideTab, "接口", "历史") {
+		uiState.SideTab = "接口"
+	}
+	m := &model{
+		ws:           ws,
+		path:         path,
+		secrets:      sec,
+		client:       httpclient.NewClient(),
+		collapsed:    map[string]bool{},
+		caseExpanded: map[string]bool{},
+		runs:         map[string]*requestRun{},
+		cancels:      map[string]contextCancel{},
+		reqTab:       uiState.ReqTab,
+		respTab:      uiState.RespTab,
+		sideTab:      uiState.SideTab,
+		envTab:       "环境",
+		jsonView:     uiState.JSONView,
+		theme:        gfx.LightTheme(),
+		sideSplit:    ui.SplitterState{Pos: 280},
+		respSplit:    ui.SplitterState{Pos: 360},
+	}
+	if w := ws.UI.SidebarWidth; w >= 190 && w <= 540 {
+		m.sideSplit.Pos = w
+		m.sidePosSeen = w
+		m.sideManual = true
+	} else {
+		m.sidePosSeen = m.sideSplit.Pos
+	}
+	m.saver = newSaver(path, sec)
+	m.saver.onErr = func(err error) {
+		m.post(func() {
+			m.toaster.Show("保存失败", err.Error(), ui.ToastError)
+		})
+	}
+	m.initDrag()
+	m.applyTheme()
+	m.syncDialogFields()
+	if loadErr != nil {
+		m.pendingToast = [3]string{"读取工作区失败", loadErr.Error() + "，已使用默认数据", "error"}
+	}
+	return m
+}
+
+// pageConfig is the page configuration shared by the real window and tests.
+func pageConfig(m *model) ui.PageConfig {
+	return ui.PageConfig{View: m.page, Theme: &m.theme}
+}
+
+// config is the window configuration shared by the real window and tests.
+func config(m *model) app.Config {
+	width, height := 1320, 840
+	if m.ws.UI.WindowWidth >= 1120 && m.ws.UI.WindowHeight >= 640 {
+		width, height = m.ws.UI.WindowWidth, m.ws.UI.WindowHeight
+	}
+	return app.Config{
+		Title:     appName,
+		Width:     width,
+		Height:    height,
+		MinWidth:  1120,
+		MinHeight: 640,
+		OnResize: func(size gfx.Size) {
+			m.rememberWindowSize(int(size.Width+0.5), int(size.Height+0.5))
+		},
+		Invalidator: &m.invalidator,
+		Delivery:    &m.delivery,
+		OnClosed: func() {
+			m.flushSave()
+		},
+		OnKey: func(event gfx.KeyEvent) gfx.EventResult {
+			// Esc cancels an in-flight request even while a field has the focus.
+			if event.Key == gfx.KeyEscape && event.Modifiers == 0 {
+				if id := m.ws.ActiveTabKey(); id != "" {
+					if run := m.runs[id]; run != nil && run.sending {
+						m.cancelRequest(id)
+						return gfx.EventResult{Handled: true, Repaint: true}
+					}
+				}
+			}
+			return gfx.EventResult{}
+		},
+	}
+}
+
+func marshalWorkspace(ws *store.Workspace) []byte {
+	raw, err := json.Marshal(ws)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func init() {
+	// Viva needs the main goroutine on the process main thread for AppKit;
+	// without this it can migrate once loading takes a little longer and the
+	// first system-appearance query deadlocks the window startup.
+	runtime.LockOSThread()
+}
+
+func oneOf(value string, choices ...string) bool {
+	for _, c := range choices {
+		if value == c {
+			return true
+		}
+	}
+	return false
+}

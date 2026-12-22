@@ -1,0 +1,1628 @@
+package ignite
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vivaui/viva/app"
+)
+
+type Status string
+
+const (
+	StatusStopped   Status = "stopped"
+	StatusCompiling Status = "compiling"
+	StatusStarting  Status = "starting"
+	StatusRunning   Status = "running"
+	StatusStopping  Status = "stopping"
+	StatusFailed    Status = "failed"
+)
+
+func statusActive(s Status) bool {
+	return s == StatusCompiling || s == StatusStarting || s == StatusRunning || s == StatusStopping
+}
+
+func statusLabel(s Status) string {
+	switch s {
+	case StatusCompiling:
+		return "编译中…"
+	case StatusStarting:
+		return "启动中…"
+	case StatusRunning:
+		return "运行中"
+	case StatusStopping:
+		return "停止中…"
+	case StatusFailed:
+		return "失败"
+	default:
+		return "已停止"
+	}
+}
+
+const maxLogLines = 5000
+
+// Runtime is the live state of one service: its status and log buffer.
+type Runtime struct {
+	mu        sync.Mutex
+	status    Status
+	detail    string
+	lines     []string
+	rev       uint64
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	classpath string
+	logFile   *os.File
+	ports     []int
+
+	sqls       []SQLEntry
+	sqlRev     uint64
+	pendingSQL *SQLEntry
+	lastSQL    int
+
+	nacosName string
+	nacosAddr string
+
+	errSummary string
+}
+
+// SQLEntry is one SQL statement printed by MyBatis in the service log, with
+// its parameters substituted.
+type SQLEntry struct {
+	Time   time.Time
+	Method string // mapper method printed before the log message
+	SQL    string
+	Raw    string
+	Params string
+	Total  int // rows reported by "<== Total:", -1 when unknown
+}
+
+func newRuntime() *Runtime {
+	return &Runtime{status: StatusStopped, lastSQL: -1}
+}
+
+func (r *Runtime) Status() (Status, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status, r.detail
+}
+
+func (r *Runtime) Revision() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rev
+}
+
+func (r *Runtime) Lines() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, len(r.lines))
+	copy(out, r.lines)
+	return out
+}
+
+func (r *Runtime) Ports() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.ports) == 0 {
+		return nil
+	}
+	out := make([]int, len(r.ports))
+	copy(out, r.ports)
+	return out
+}
+
+func (r *Runtime) setPorts(ports []int) {
+	r.mu.Lock()
+	r.ports = ports
+	r.mu.Unlock()
+}
+
+func (r *Runtime) SQLs() []SQLEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]SQLEntry, len(r.sqls))
+	copy(out, r.sqls)
+	return out
+}
+
+func (r *Runtime) SQLRevision() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sqlRev
+}
+
+const maxSQLEntries = 300
+
+// captureSQL watches one log line for MyBatis's Preparing / Parameters /
+// Total lines. The caller holds r.mu.
+func (r *Runtime) captureSQL(line string) {
+	if m := reMyBatisPreparing.FindStringSubmatch(line); m != nil {
+		if r.pendingSQL != nil {
+			r.sqls = append(r.sqls, *r.pendingSQL)
+			r.pendingSQL = nil
+		}
+		raw := strings.TrimSpace(m[1])
+		if raw != "" {
+			r.pendingSQL = &SQLEntry{Time: time.Now(), Method: extractMyBatisMethod(line), SQL: raw, Raw: raw, Total: -1}
+		}
+		r.lastSQL = -1
+		r.trimSQLs()
+		r.sqlRev++
+		return
+	}
+	if m := reMyBatisParameters.FindStringSubmatch(line); m != nil {
+		if r.pendingSQL != nil {
+			p := strings.TrimSpace(m[1])
+			r.pendingSQL.Params = p
+			r.pendingSQL.SQL = substituteSQL(r.pendingSQL.Raw, p)
+			r.sqls = append(r.sqls, *r.pendingSQL)
+			r.pendingSQL = nil
+			r.lastSQL = len(r.sqls) - 1
+			r.trimSQLs()
+			r.sqlRev++
+		}
+		return
+	}
+	if m := reMyBatisTotal.FindStringSubmatch(line); m != nil {
+		if r.lastSQL >= 0 && r.lastSQL < len(r.sqls) {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				r.sqls[r.lastSQL].Total = n
+				r.sqlRev++
+			}
+		}
+	}
+}
+
+// trimSQLs keeps the newest maxSQLEntries statements. The caller holds r.mu.
+func (r *Runtime) trimSQLs() {
+	if len(r.sqls) > maxSQLEntries {
+		drop := len(r.sqls) - maxSQLEntries
+		r.sqls = append([]SQLEntry(nil), r.sqls[drop:]...)
+		if r.lastSQL >= 0 {
+			r.lastSQL -= drop
+			if r.lastSQL < 0 {
+				r.lastSQL = -1
+			}
+		}
+	}
+}
+
+// flushPendingSQL stores a Preparing statement that never got a Parameters
+// line (e.g. the process exited right after).
+func (r *Runtime) flushPendingSQL() {
+	r.mu.Lock()
+	if r.pendingSQL != nil {
+		r.sqls = append(r.sqls, *r.pendingSQL)
+		r.pendingSQL = nil
+		r.trimSQLs()
+		r.sqlRev++
+	}
+	r.mu.Unlock()
+}
+
+var reNacosRegister = regexp.MustCompile(`(?i)nacos registry,\s*\S+\s+(\S+)\s+(\S+)\s+register finished`)
+
+// NacosRegistration reports the service registered into Nacos, parsed from
+// the "nacos registry, DEFAULT_GROUP <service> <ip>:<port> register finished" log.
+func (r *Runtime) NacosRegistration() (name, addr string, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.nacosName == "" {
+		return "", "", false
+	}
+	return r.nacosName, r.nacosAddr, true
+}
+
+func (r *Runtime) captureNacos(line string) {
+	if m := reNacosRegister.FindStringSubmatch(line); m != nil {
+		r.nacosName = m[1]
+		r.nacosAddr = m[2]
+	}
+}
+
+func (r *Runtime) clearNacos() {
+	r.mu.Lock()
+	r.nacosName, r.nacosAddr = "", ""
+	r.mu.Unlock()
+}
+
+// setFailed marks the service failed and keeps a short error summary built
+// from the log (for "复制错误").
+func (r *Runtime) setFailed(detail string) {
+	r.mu.Lock()
+	r.status = StatusFailed
+	r.detail = detail
+	r.errSummary = buildErrorSummary(r.lines)
+	r.mu.Unlock()
+}
+
+// FailureSummary is the error summary recorded by the last failure, "" when
+// none is available.
+func (r *Runtime) FailureSummary() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.errSummary
+}
+
+// errorStartIndex finds the first interesting error line in lines.
+func errorStartIndex(lines []string) int {
+	for i, l := range lines {
+		for _, key := range []string{"ERROR", "Exception", "Caused by", "找不到符号", "编译失败", "启动失败", "BUILD FAILURE", "npm ERR!"} {
+			if strings.Contains(l, key) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func buildErrorSummary(lines []string) string {
+	start := errorStartIndex(lines)
+	if start < 0 {
+		start = len(lines) - 20
+		if start < 0 {
+			start = 0
+		}
+	}
+	end := start + 30
+	if end > len(lines) {
+		end = len(lines)
+	}
+	out := make([]string, 0, end-start)
+	for _, l := range lines[start:end] {
+		out = append(out, l)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+func (r *Runtime) setStatus(s Status, detail string) {
+	r.mu.Lock()
+	r.status = s
+	r.detail = detail
+	r.mu.Unlock()
+}
+
+func (r *Runtime) append(line string) {
+	r.mu.Lock()
+	r.lines = append(r.lines, line)
+	if len(r.lines) > maxLogLines {
+		n := len(r.lines) - maxLogLines
+		r.lines = append([]string(nil), r.lines[n:]...)
+	}
+	r.rev++
+	r.captureSQL(line)
+	r.captureNacos(line)
+	f := r.logFile
+	r.mu.Unlock()
+	if f != nil {
+		_, _ = f.WriteString(line + "\n")
+	}
+}
+
+// Engine owns the service list, their processes and their logs.
+type Engine struct {
+	dataDir      string
+	projectsRoot string
+	mu           sync.RWMutex
+	services     []Service
+	rt           map[string]*Runtime
+	inv          *app.Invalidator
+	jdks         []JDK
+	npms         []NpmOption
+	notify       func(title, text string)
+}
+
+func homeDir() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	return h
+}
+
+func newEngine(dataDir, projectsRoot string) *Engine {
+	if dataDir == "" {
+		dataDir = filepath.Join(homeDir(), ".svc")
+	}
+	if projectsRoot == "" {
+		projectsRoot = strings.TrimSpace(os.Getenv("IGNITE_PROJECTS_ROOT"))
+	}
+	if projectsRoot == "" {
+		projectsRoot = filepath.Join(homeDir(), "IdeaProjects")
+	}
+	e := &Engine{
+		dataDir:      dataDir,
+		projectsRoot: projectsRoot,
+		services:     loadServices(filepath.Join(dataDir, "services.json")),
+		rt:           map[string]*Runtime{},
+		jdks:         discoverJDKs(),
+		npms:         discoverNpms(),
+		notify:       defaultNotify,
+	}
+	e.backfillPorts()
+	return e
+}
+
+// backfillPorts fills the port of services saved before ports were read from
+// their config files, using the same detectors as the import scan.
+func (e *Engine) backfillPorts() {
+	changed := false
+	for i := range e.services {
+		s := &e.services[i]
+		if s.Port > 0 {
+			continue
+		}
+		p := 0
+		if s.isNPM() {
+			p = detectNpmPort(s.ModuleDir, s.NpmScript)
+		} else if s.ModuleDir != "" {
+			p = detectSpringPort(s.ModuleDir, s.Profile)
+		}
+		if p > 0 {
+			s.Port = p
+			changed = true
+		}
+	}
+	if changed {
+		_ = e.save()
+	}
+}
+
+func (e *Engine) SetInvalidator(inv *app.Invalidator) { e.inv = inv }
+
+func (e *Engine) invalidate() {
+	if e.inv != nil {
+		e.inv.Invalidate()
+	}
+}
+
+func (e *Engine) JDKs() []JDK { return e.jdks }
+
+func (e *Engine) Services() []Service {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]Service, len(e.services))
+	copy(out, e.services)
+	return out
+}
+
+func (e *Engine) Service(id string) (Service, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, s := range e.services {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return Service{}, false
+}
+
+func (e *Engine) existingIDs() map[string]bool {
+	m := map[string]bool{}
+	for _, s := range e.Services() {
+		m[s.ID] = true
+	}
+	return m
+}
+
+func (e *Engine) save() error {
+	e.mu.RLock()
+	cp := make([]Service, len(e.services))
+	copy(cp, e.services)
+	e.mu.RUnlock()
+	return saveServices(filepath.Join(e.dataDir, "services.json"), cp)
+}
+
+func (e *Engine) AddServices(list []Service) int {
+	e.mu.Lock()
+	have := map[string]bool{}
+	for _, s := range e.services {
+		have[s.ID] = true
+	}
+	n := 0
+	for _, s := range list {
+		if have[s.ID] {
+			continue
+		}
+		have[s.ID] = true
+		e.services = append(e.services, s)
+		n++
+	}
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+	return n
+}
+
+// RenameGroup gives every service in group oldName the group newName; it
+// returns how many services changed.
+func (e *Engine) RenameGroup(oldName, newName string) int {
+	e.mu.Lock()
+	n := 0
+	for i := range e.services {
+		g := strings.TrimSpace(e.services[i].Group)
+		if g == "" {
+			g = "未分组"
+		}
+		if g == oldName {
+			e.services[i].Group = newName
+			n++
+		}
+	}
+	e.mu.Unlock()
+	if n > 0 {
+		_ = e.save()
+		e.invalidate()
+	}
+	return n
+}
+
+// ReorderServices puts ids (all belonging to the same group and kind, in
+// their new order) into the service slots they currently occupy; every other
+// service keeps its slot.
+func (e *Engine) ReorderServices(ids []string) {
+	if len(ids) < 2 {
+		return
+	}
+	e.mu.Lock()
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	byID := map[string]Service{}
+	var pos []int
+	for i, s := range e.services {
+		if want[s.ID] {
+			byID[s.ID] = s
+			pos = append(pos, i)
+		}
+	}
+	if len(pos) != len(ids) {
+		e.mu.Unlock()
+		return
+	}
+	for i, id := range ids {
+		e.services[pos[i]] = byID[id]
+	}
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+}
+
+// RemoveService deletes a service from the list and forgets its runtime.
+func (e *Engine) RemoveService(id string) {
+	e.mu.Lock()
+	out := make([]Service, 0, len(e.services))
+	for _, s := range e.services {
+		if s.ID != id {
+			out = append(out, s)
+		}
+	}
+	e.services = out
+	delete(e.rt, id)
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+}
+
+func (e *Engine) UpdateService(svc Service) {
+	e.mu.Lock()
+	for i := range e.services {
+		if e.services[i].ID == svc.ID {
+			e.services[i] = svc
+			break
+		}
+	}
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+}
+
+func (e *Engine) setLastCompile(id string, t time.Time) {
+	e.mu.Lock()
+	for i := range e.services {
+		if e.services[i].ID == id {
+			e.services[i].LastCompile = t
+			break
+		}
+	}
+	e.mu.Unlock()
+	_ = e.save()
+}
+
+// setLastPorts remembers the ports a service listened on, so the next start
+// can check them for conflicts before launching.
+func (e *Engine) setLastPorts(id string, ports []int) {
+	e.mu.Lock()
+	changed := false
+	for i := range e.services {
+		if e.services[i].ID == id {
+			if !equalInts(e.services[i].LastPorts, ports) {
+				e.services[i].LastPorts = append([]int(nil), ports...)
+				changed = true
+			}
+			break
+		}
+	}
+	e.mu.Unlock()
+	if changed {
+		_ = e.save()
+	}
+}
+
+// targetPorts are the ports a start or a check should look at: the configured
+// port, or else the ports the service listened on last time.
+func (e *Engine) targetPorts(svc Service) []int {
+	if svc.Port > 0 {
+		return []int{svc.Port}
+	}
+	if len(svc.LastPorts) > 0 {
+		out := make([]int, len(svc.LastPorts))
+		copy(out, svc.LastPorts)
+		return out
+	}
+	return nil
+}
+
+func (e *Engine) Runtime(id string) *Runtime {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rt == nil {
+		e.rt = map[string]*Runtime{}
+	}
+	r, ok := e.rt[id]
+	if !ok {
+		r = newRuntime()
+		e.rt[id] = r
+	}
+	return r
+}
+
+func (e *Engine) StatusOf(id string) (Status, string) {
+	return e.Runtime(id).Status()
+}
+
+func (e *Engine) sendNotify(title, text string) {
+	if e.notify != nil {
+		go e.notify(title, text)
+	}
+}
+
+func defaultNotify(title, text string) {
+	script := fmt.Sprintf("display notification %s with title %s", strconv.Quote(text), strconv.Quote(title))
+	cmd := exec.Command("osascript", "-e", script)
+	_ = cmd.Run()
+}
+
+func (e *Engine) mvnPath() string {
+	for _, p := range []string{"/opt/homebrew/bin/mvn", "/usr/local/bin/mvn"} {
+		if fileExists(p) {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("mvn"); err == nil {
+		return p
+	}
+	return "mvn"
+}
+
+// buildEnv is the environment for compiling and running svc: the user's own
+// environment plus JAVA_HOME/PATH for the chosen JDK, PROFILES_ACTIVE and the
+// service's own KEY=VALUE lines.
+func (e *Engine) buildEnv(svc Service) []string {
+	m := map[string]string{}
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			m[kv[:i]] = kv[i+1:]
+		}
+	}
+	path := m["PATH"]
+	if !strings.Contains(path, "/opt/homebrew/bin") {
+		path = "/opt/homebrew/bin:/usr/local/bin:" + path
+	}
+	if !strings.Contains(path, "/usr/bin") {
+		path += ":/usr/bin:/bin:/usr/sbin:/sbin"
+	}
+	if svc.JDK != "" {
+		m["JAVA_HOME"] = svc.JDK
+		path = filepath.Join(svc.JDK, "bin") + ":" + path
+	}
+	if svc.isNPM() {
+		if npm := e.npmPathFor(svc); strings.ContainsRune(npm, filepath.Separator) {
+			if dir := filepath.Dir(npm); !strings.Contains(path, dir) {
+				path = dir + ":" + path
+			}
+		}
+	}
+	m["PATH"] = path
+	if svc.Profile != "" {
+		m["PROFILES_ACTIVE"] = svc.Profile
+	}
+	for _, line := range strings.Split(svc.Env, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if i := strings.IndexByte(line, '='); i > 0 {
+			k := strings.TrimSpace(line[:i])
+			v := strings.TrimSpace(line[i+1:])
+			if k != "" {
+				m[k] = v
+			}
+		}
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var startedRe = regexp.MustCompile(`Started .+ in [\d.]+ seconds`)
+
+// Start launches a service: compile (per its mode), resolve classpath, start
+// the java process and follow its output.
+func (e *Engine) Start(id string) {
+	svc, ok := e.Service(id)
+	if !ok {
+		return
+	}
+	rt := e.Runtime(id)
+	rt.mu.Lock()
+	if statusActive(rt.status) {
+		rt.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.cancel = cancel
+	rt.status = StatusStarting
+	rt.detail = ""
+	rt.lines = nil
+	rt.ports = nil
+	rt.sqls = nil
+	rt.pendingSQL = nil
+	rt.lastSQL = -1
+	rt.nacosName = ""
+	rt.nacosAddr = ""
+	rt.errSummary = ""
+	rt.sqlRev++
+	rt.rev++
+	if rt.logFile != nil {
+		_ = rt.logFile.Close()
+		rt.logFile = nil
+	}
+	_ = os.MkdirAll(filepath.Join(e.dataDir, "logs"), 0o755)
+	if f, err := os.Create(filepath.Join(e.dataDir, "logs", id+".log")); err == nil {
+		rt.logFile = f
+	}
+	rt.mu.Unlock()
+	e.invalidate()
+	go e.run(ctx, svc, rt)
+}
+
+func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
+	defer func() {
+		rt.mu.Lock()
+		if rt.logFile != nil {
+			_ = rt.logFile.Close()
+			rt.logFile = nil
+		}
+		rt.mu.Unlock()
+	}()
+	env := e.buildEnv(svc)
+	if svc.isNPM() {
+		e.runNPM(ctx, svc, rt, env)
+		return
+	}
+
+	// 1. compile, per the service's compile mode
+	compile := false
+	switch svc.CompileMode {
+	case "direct":
+		compile = false
+	case "compile":
+		compile = true
+	default: // auto
+		compile = svc.LastCompile.IsZero() || sourcesChanged(svc)
+	}
+	if compile {
+		rt.setStatus(StatusCompiling, "")
+		e.invalidate()
+		err, lines := e.runCompile(ctx, svc, rt, env)
+		if err != nil && ctx.Err() == nil {
+			// The missing class may live in a sibling Maven module of the same
+			// IDEA project whose jar in ~/.m2 is stale (IDEA compiles it from
+			// source). Install that module and compile once more.
+			if syms := missingSymbols(lines); len(syms) > 0 && e.repairMissingSymbols(ctx, svc, syms, env, rt) {
+				rt.append(">>> 重试编译…")
+				e.invalidate()
+				err, _ = e.runCompile(ctx, svc, rt, env)
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				e.finishStopped(rt, "已取消编译")
+				return
+			}
+			rt.append(">>> 编译失败: " + err.Error())
+			rt.setFailed("编译失败")
+			e.invalidate()
+			e.sendNotify("编译失败", svc.Name)
+			return
+		}
+		now := time.Now()
+		e.setLastCompile(svc.ID, now)
+		svc.LastCompile = now
+	}
+	if ctx.Err() != nil {
+		e.finishStopped(rt, "已取消")
+		return
+	}
+
+	// 2. port check
+	rt.setStatus(StatusStarting, "")
+	e.invalidate()
+	if svc.Port > 0 {
+		if h, busy := checkPort(svc.Port); busy {
+			rt.append(fmt.Sprintf(">>> 端口 %d 已被占用（%s），启动中止", svc.Port, h.describe()))
+			rt.setFailed(fmt.Sprintf("端口 %d 被占用", svc.Port))
+			e.invalidate()
+			e.sendNotify("端口被占用", svc.Name+" · 端口 "+strconv.Itoa(svc.Port))
+			return
+		}
+	}
+
+	// 3. classpath
+	cp, err := e.ensureClasspath(ctx, svc, rt, env)
+	if err != nil {
+		if ctx.Err() != nil {
+			e.finishStopped(rt, "已取消")
+			return
+		}
+		rt.append(">>> 解析依赖失败: " + err.Error())
+		rt.setFailed("依赖解析失败")
+		e.invalidate()
+		e.sendNotify("依赖解析失败", svc.Name)
+		return
+	}
+
+	// 4. the java process
+	javaBin := "java"
+	if svc.JDK != "" {
+		javaBin = filepath.Join(svc.JDK, "bin", "java")
+	}
+	var args []string
+	if strings.TrimSpace(svc.VMOptions) != "" {
+		args = append(args, splitArgs(svc.VMOptions)...)
+	}
+	args = append(args, "-cp", cp, svc.MainClass)
+	cmd := exec.Command(javaBin, args...)
+	cmd.Dir = svc.ModuleDir
+	cmd.Env = env
+	setProcessGroup(cmd)
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		pw.Close()
+		rt.append(">>> 启动 java 进程失败: " + err.Error())
+		rt.setFailed("无法启动 java")
+		e.invalidate()
+		e.sendNotify("无法启动 java", svc.Name)
+		return
+	}
+	rt.mu.Lock()
+	rt.cmd = cmd
+	rt.mu.Unlock()
+	e.invalidate()
+	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
+
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			rt.append(line)
+			if startedRe.MatchString(line) {
+				if st, _ := rt.Status(); st == StatusStarting {
+					rt.setStatus(StatusRunning, "")
+				}
+			}
+			e.invalidate()
+		}
+	}()
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-readDone
+	rt.flushPendingSQL()
+
+	rt.mu.Lock()
+	st := rt.status
+	rt.cmd = nil
+	rt.cancel = nil
+	rt.ports = nil
+	rt.nacosName = ""
+	rt.nacosAddr = ""
+	rt.mu.Unlock()
+	if st == StatusStopping {
+		e.finishStopped(rt, "")
+		return
+	}
+	detail := "进程已退出"
+	if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
+		detail = "进程已退出 (" + waitErr.Error() + ")"
+	}
+	rt.append(">>> " + detail)
+	rt.setFailed(detail)
+	e.invalidate()
+	if st == StatusRunning {
+		e.sendNotify("服务已退出", svc.Name)
+	} else {
+		e.sendNotify("服务启动失败", svc.Name)
+	}
+}
+
+func (e *Engine) finishStopped(rt *Runtime, detail string) {
+	rt.mu.Lock()
+	rt.cmd = nil
+	rt.cancel = nil
+	rt.ports = nil
+	rt.nacosName = ""
+	rt.nacosAddr = ""
+	rt.mu.Unlock()
+	rt.setStatus(StatusStopped, detail)
+	e.invalidate()
+}
+
+// Stop ends the service's process group, killing it if it does not exit
+// within 5 seconds.
+func (e *Engine) Stop(id string) {
+	rt := e.Runtime(id)
+	rt.mu.Lock()
+	st := rt.status
+	if st == StatusStopped || st == StatusFailed {
+		rt.mu.Unlock()
+		return
+	}
+	cancel := rt.cancel
+	cmd := rt.cmd
+	if st == StatusCompiling || cmd == nil {
+		if cancel != nil {
+			cancel()
+		}
+		rt.mu.Unlock()
+		return
+	}
+	rt.status = StatusStopping
+	rt.detail = ""
+	pid := cmd.Process.Pid
+	rt.mu.Unlock()
+	e.invalidate()
+	go func() {
+		terminateGroup(pid)
+		for i := 0; i < 50; i++ {
+			time.Sleep(100 * time.Millisecond)
+			rt.mu.Lock()
+			gone := rt.cmd == nil || rt.cmd.Process.Pid != pid
+			rt.mu.Unlock()
+			if gone {
+				return
+			}
+		}
+		killGroup(pid)
+	}()
+}
+
+// Restart stops the service and starts it again once the old process is gone.
+func (e *Engine) Restart(id string) {
+	rt := e.Runtime(id)
+	rt.mu.Lock()
+	active := statusActive(rt.status)
+	rt.mu.Unlock()
+	if active {
+		e.Stop(id)
+	}
+	go func() {
+		for i := 0; i < 120; i++ {
+			rt.mu.Lock()
+			still := statusActive(rt.status)
+			rt.mu.Unlock()
+			if !still {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		e.Start(id)
+	}()
+}
+
+// LogPath is where the service's log is written.
+func (e *Engine) LogPath(id string) string {
+	return filepath.Join(e.dataDir, "logs", id+".log")
+}
+
+// ClearLog empties the in-memory log and SQL buffers and truncates the log
+// file; a running process keeps writing to the fresh file.
+func (e *Engine) ClearLog(id string) {
+	rt := e.Runtime(id)
+	rt.mu.Lock()
+	rt.lines = nil
+	rt.sqls = nil
+	rt.pendingSQL = nil
+	rt.lastSQL = -1
+	rt.rev++
+	rt.sqlRev++
+	path := e.LogPath(id)
+	if rt.logFile != nil {
+		_ = rt.logFile.Close()
+		rt.logFile = nil
+		if f, err := os.Create(path); err == nil {
+			rt.logFile = f
+		}
+	} else {
+		_ = os.Remove(path)
+	}
+	rt.mu.Unlock()
+	e.invalidate()
+}
+
+// StopAllSync ends every running service's process group and waits for them
+// to exit (SIGTERM, then SIGKILL after 3 seconds). Called when the app quits.
+func (e *Engine) StopAllSync() {
+	e.mu.RLock()
+	rts := make([]*Runtime, 0, len(e.rt))
+	for _, r := range e.rt {
+		rts = append(rts, r)
+	}
+	e.mu.RUnlock()
+	var pids []int
+	for _, rt := range rts {
+		rt.mu.Lock()
+		if rt.cancel != nil {
+			rt.cancel()
+		}
+		if rt.cmd != nil && rt.cmd.Process != nil {
+			pids = append(pids, rt.cmd.Process.Pid)
+			rt.status = StatusStopping
+		}
+		rt.mu.Unlock()
+	}
+	if len(pids) == 0 {
+		return
+	}
+	for _, pid := range pids {
+		terminateGroup(pid)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		alive := false
+		for _, pid := range pids {
+			if groupAlive(pid) {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, pid := range pids {
+		killGroup(pid)
+	}
+}
+
+// ensureClasspath resolves the runtime classpath of svc's Maven module and
+// caches it on the Runtime. It joins the runtime and compile scopes, like
+// IDEA's run classpath: `runtime` alone leaves out `provided` dependencies
+// (e.g. mybatis-plus-extension through a shared starter), which some Spring
+// services need at startup even though they are not packaged.
+func (e *Engine) ensureClasspath(ctx context.Context, svc Service, rt *Runtime, env []string) (string, error) {
+	rt.mu.Lock()
+	cp := rt.classpath
+	rt.mu.Unlock()
+	if cp != "" {
+		return cp, nil
+	}
+	cacheDir := filepath.Join(e.dataDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return "", err
+	}
+	runtimeFile := filepath.Join(cacheDir, svc.ID+".cp")
+	compileFile := filepath.Join(cacheDir, svc.ID+".compile.cp")
+	_ = os.Remove(runtimeFile)
+	_ = os.Remove(compileFile)
+	if err := e.buildClasspath(ctx, svc, env, rt, "runtime", runtimeFile); err != nil {
+		return "", err
+	}
+	// compile scope adds provided/system dependencies; ignore its failure
+	_ = e.buildClasspath(ctx, svc, env, rt, "compile", compileFile)
+	runtimeDeps := readClasspathFile(runtimeFile)
+	if len(runtimeDeps) == 0 {
+		return "", fmt.Errorf("classpath 为空")
+	}
+	seen := map[string]bool{}
+	var deps []string
+	for _, d := range runtimeDeps {
+		if !seen[d] {
+			seen[d] = true
+			deps = append(deps, d)
+		}
+	}
+	for _, d := range readClasspathFile(compileFile) {
+		if !seen[d] {
+			seen[d] = true
+			deps = append(deps, d)
+		}
+	}
+	classes := filepath.Join(svc.ModuleDir, "target", "classes")
+	full := classes + string(os.PathListSeparator) + strings.Join(deps, string(os.PathListSeparator))
+	rt.mu.Lock()
+	rt.classpath = full
+	rt.mu.Unlock()
+	return full, nil
+}
+
+// buildClasspath runs `dependency:build-classpath` for one scope into outFile.
+func (e *Engine) buildClasspath(ctx context.Context, svc Service, env []string, rt *Runtime, scope, outFile string) error {
+	args := []string{"-B", "-f", filepath.Join(svc.MavenRoot, "pom.xml")}
+	if svc.MavenModule != "" {
+		args = append(args, "-pl", svc.MavenModule)
+	}
+	args = append(args, "dependency:build-classpath", "-Dmdep.outputFile="+outFile, "-DincludeScope="+scope)
+	cmd := exec.CommandContext(ctx, e.mvnPath(), args...)
+	cmd.Dir = svc.ModuleDir
+	cmd.Env = env
+	setProcessGroup(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		tail := strings.TrimSpace(string(out))
+		if len(tail) > 800 {
+			tail = tail[len(tail)-800:]
+		}
+		if tail != "" {
+			rt.append(">>> " + tail)
+		}
+		return fmt.Errorf("%v", err)
+	}
+	return nil
+}
+
+func readClasspathFile(path string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(strings.TrimSpace(string(b)), string(os.PathListSeparator)) {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// runStream runs a command with output streamed into rt's log.
+func runStream(ctx context.Context, bin string, args []string, dir string, env []string, rt *Runtime, capture *[]string) error {
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	setProcessGroup(cmd)
+	rt.mu.Lock()
+	rt.cmd = cmd
+	rt.mu.Unlock()
+	defer func() {
+		rt.mu.Lock()
+		rt.cmd = nil
+		rt.mu.Unlock()
+	}()
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		return err
+	}
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			terminateGroup(cmd.Process.Pid)
+		case <-stop:
+		}
+	}()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			rt.append(line)
+			if capture != nil {
+				*capture = append(*capture, line)
+			}
+		}
+	}()
+	err := cmd.Wait()
+	_ = pw.Close()
+	close(stop)
+	wg.Wait()
+	return err
+}
+
+// sourcesChanged reports whether any source, resource or pom under the
+// service's Maven root is newer than its last successful compile.
+func sourcesChanged(svc Service) bool {
+	if svc.LastCompile.IsZero() {
+		return true
+	}
+	changed := false
+	_ = filepath.WalkDir(svc.MavenRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != svc.MavenRoot && skipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".java", ".kt", ".xml", ".yml", ".yaml", ".properties":
+		default:
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.ModTime().After(svc.LastCompile) {
+			changed = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return changed
+}
+
+// portHolder describes the process listening on port, best effort.
+func portHolder(port int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-t").Output()
+	if err != nil {
+		return ""
+	}
+	pid := strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0])
+	if pid == "" {
+		return ""
+	}
+	name, err := exec.CommandContext(ctx, "/bin/ps", "-p", pid, "-o", "comm=").Output()
+	if err != nil {
+		return " (pid " + pid + ")"
+	}
+	comm := strings.TrimSpace(string(name))
+	if len(comm) > 80 {
+		comm = comm[len(comm)-80:]
+	}
+	return " (pid " + pid + ": " + comm + ")"
+}
+
+// splitArgs splits a command line into arguments, honouring single and double
+// quotes and backslash escapes.
+func splitArgs(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inWord := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(s) {
+				i++
+				cur.WriteByte(s[i])
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			inWord = true
+		case c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+			inWord = true
+		case c == ' ' || c == '\t' || c == '\n':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// runCompile runs the Maven install of svc's module, returning the error and
+// the output lines (for diagnosing missing symbols).
+func (e *Engine) runCompile(ctx context.Context, svc Service, rt *Runtime, env []string) (error, []string) {
+	args := []string{"-B", "-f", filepath.Join(svc.MavenRoot, "pom.xml")}
+	if svc.MavenModule != "" {
+		args = append(args, "-pl", svc.MavenModule, "-am")
+	}
+	args = append(args, "-DskipTests", "-Dmaven.test.skip=true", "install")
+	rt.append(">>> " + e.mvnPath() + " " + strings.Join(args, " "))
+	var lines []string
+	err := runStream(ctx, e.mvnPath(), args, svc.ModuleDir, env, rt, &lines)
+	return err, lines
+}
+
+type missingSymbol struct {
+	Class, Package string
+}
+
+var (
+	reSymZh = regexp.MustCompile(`符号:\s*(?:类|接口|枚举)\s+([A-Za-z_]\w*)`)
+	reSymEn = regexp.MustCompile(`symbol:\s+(?:class|interface|enum)\s+([A-Za-z_]\w*)`)
+	rePkgZh = regexp.MustCompile(`位置:\s*程序包\s+([A-Za-z_][\w.]*)`)
+	rePkgEn = regexp.MustCompile(`location:\s+package\s+([A-Za-z_][\w.]*)`)
+)
+
+// missingSymbols extracts "cannot find symbol: class X / package p" pairs from
+// Maven compiler output.
+func missingSymbols(lines []string) []missingSymbol {
+	var out []missingSymbol
+	seen := map[missingSymbol]bool{}
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		var cls string
+		if m := reSymZh.FindStringSubmatch(l); m != nil {
+			cls = m[1]
+		} else if m := reSymEn.FindStringSubmatch(l); m != nil {
+			cls = m[1]
+		}
+		if cls == "" {
+			continue
+		}
+		for j := i + 1; j < len(lines) && j <= i+3; j++ {
+			l2 := lines[j]
+			var pkg string
+			if m := rePkgZh.FindStringSubmatch(l2); m != nil {
+				pkg = m[1]
+			} else if m := rePkgEn.FindStringSubmatch(l2); m != nil {
+				pkg = m[1]
+			}
+			if pkg != "" {
+				sym := missingSymbol{Class: cls, Package: pkg}
+				if !seen[sym] {
+					seen[sym] = true
+					out = append(out, sym)
+				}
+				break
+			}
+			if reSymZh.MatchString(l2) || reSymEn.MatchString(l2) {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// repairMissingSymbols looks for the missing classes' sources in the same IDEA
+// project and installs the Maven modules that own them into ~/.m2.
+func (e *Engine) repairMissingSymbols(ctx context.Context, svc Service, syms []missingSymbol, env []string, rt *Runtime) bool {
+	if svc.ProjectDir == "" {
+		return false
+	}
+	wanted := map[string]bool{}
+	for _, s := range syms {
+		parts := append(strings.Split(s.Package, "."), s.Class+".java")
+		wanted[filepath.ToSlash(filepath.Join(parts...))] = true
+	}
+	modules := map[string]bool{}
+	_ = filepath.WalkDir(svc.ProjectDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != svc.ProjectDir && skipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".java") {
+			return nil
+		}
+		slashed := filepath.ToSlash(path)
+		for rel := range wanted {
+			if strings.HasSuffix(slashed, "/"+rel) {
+				if md := nearestModuleDir(filepath.Dir(path)); md != "" && md != svc.ModuleDir {
+					modules[md] = true
+				}
+				delete(wanted, rel)
+			}
+		}
+		if len(wanted) == 0 {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if len(modules) == 0 {
+		return false
+	}
+	ok := false
+	for md := range modules {
+		rt.append(">>> 缺失类来自同工程模块 " + md + "，自动安装到本地仓库")
+		e.invalidate()
+		if e.installModule(ctx, md, svc.ProjectDir, env, rt) {
+			ok = true
+		}
+	}
+	return ok
+}
+
+func nearestModuleDir(dir string) string {
+	for {
+		if fileExists(filepath.Join(dir, "pom.xml")) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// installModule installs one Maven module: first its own pom (unrelated broken
+// siblings in the aggregator do not block it), then via its aggregator.
+func (e *Engine) installModule(ctx context.Context, moduleDir, projectDir string, env []string, rt *Runtime) bool {
+	args := []string{"-B", "-f", filepath.Join(moduleDir, "pom.xml"), "-DskipTests", "-Dmaven.test.skip=true", "install"}
+	rt.append(">>> " + e.mvnPath() + " " + strings.Join(args, " "))
+	if err := runStream(ctx, e.mvnPath(), args, moduleDir, env, rt, nil); err == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	root, rel := findMavenRoot(moduleDir, projectDir)
+	if root == moduleDir || rel == "" {
+		return false
+	}
+	a2 := []string{"-B", "-f", filepath.Join(root, "pom.xml"), "-pl", rel, "-am", "-DskipTests", "-Dmaven.test.skip=true", "install"}
+	rt.append(">>> " + e.mvnPath() + " " + strings.Join(a2, " "))
+	return runStream(ctx, e.mvnPath(), a2, moduleDir, env, rt, nil) == nil
+}
+
+// runNPM installs dependencies when needed and runs the chosen package.json
+// script with `npm run <script>`.
+func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []string) {
+	npm := e.npmPathFor(svc)
+	if npmInstallNeeded(svc) {
+		rt.setStatus(StatusCompiling, "")
+		e.invalidate()
+		args := []string{"install"}
+		rt.append(">>> " + npm + " " + strings.Join(args, " "))
+		if err := runStream(ctx, npm, args, svc.ModuleDir, env, rt, nil); err != nil {
+			if ctx.Err() != nil {
+				e.finishStopped(rt, "已取消安装")
+				return
+			}
+			rt.append(">>> npm install 失败: " + err.Error())
+			rt.setFailed("安装依赖失败")
+			e.invalidate()
+			e.sendNotify("npm install 失败", svc.Name)
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		e.finishStopped(rt, "已取消")
+		return
+	}
+	if npmBinsBroken(svc.ModuleDir) {
+		rt.append(">>> 检测到 node_modules/.bin 链接失效（零字节文件），自动重建 bin 链接")
+		e.invalidate()
+		rebuildArgs := []string{"rebuild", "--bin-links", "--ignore-scripts"}
+		rt.append(">>> " + npm + " " + strings.Join(rebuildArgs, " "))
+		if err := runStream(ctx, npm, rebuildArgs, svc.ModuleDir, env, rt, nil); err != nil {
+			rt.append(">>> 重建 node_modules/.bin 失败，继续尝试启动: " + err.Error())
+		}
+	}
+	if svc.Port > 0 {
+		if h, busy := checkPort(svc.Port); busy {
+			rt.append(fmt.Sprintf(">>> 端口 %d 已被占用（%s），启动中止", svc.Port, h.describe()))
+			rt.setFailed(fmt.Sprintf("端口 %d 被占用", svc.Port))
+			e.invalidate()
+			e.sendNotify("端口被占用", svc.Name+" · 端口 "+strconv.Itoa(svc.Port))
+			return
+		}
+	}
+	rt.setStatus(StatusStarting, "")
+	e.invalidate()
+	args := []string{"run", svc.NpmScript}
+	rt.append(">>> " + npm + " " + strings.Join(args, " "))
+	cmd := exec.Command(npm, args...)
+	cmd.Dir = svc.ModuleDir
+	cmd.Env = env
+	setProcessGroup(cmd)
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		rt.append(">>> 启动 npm 失败: " + err.Error())
+		rt.setFailed("无法启动 npm")
+		e.invalidate()
+		e.sendNotify("无法启动 npm", svc.Name)
+		return
+	}
+	rt.mu.Lock()
+	rt.cmd = cmd
+	rt.mu.Unlock()
+	e.invalidate()
+	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
+	// npm dev servers have no single "Started" line: alive after a short grace
+	// period counts as running (a port tag follows once it listens).
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			if st, _ := rt.Status(); st == StatusStarting {
+				rt.setStatus(StatusRunning, "")
+				e.invalidate()
+			}
+		}
+	}()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			rt.append(sc.Text())
+			e.invalidate()
+		}
+	}()
+	waitErr := cmd.Wait()
+	_ = pw.Close()
+	<-readDone
+	rt.flushPendingSQL()
+	rt.mu.Lock()
+	st := rt.status
+	rt.cmd = nil
+	rt.cancel = nil
+	rt.ports = nil
+	rt.nacosName = ""
+	rt.nacosAddr = ""
+	rt.mu.Unlock()
+	if st == StatusStopping {
+		e.finishStopped(rt, "")
+		return
+	}
+	detail := "进程已退出"
+	if waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay) {
+		detail = "进程已退出 (" + waitErr.Error() + ")"
+	}
+	rt.append(">>> " + detail)
+	rt.setFailed(detail)
+	e.invalidate()
+	if st == StatusRunning {
+		e.sendNotify("服务已退出", svc.Name)
+	} else {
+		e.sendNotify("服务启动失败", svc.Name)
+	}
+}
+
+// watchPorts polls the listening TCP ports of the process group started with
+// pid and publishes them on rt while the process runs.
+func (e *Engine) watchPorts(ctx context.Context, rt *Runtime, svcID string, pid int) {
+	var last []int
+	for i := 0; ; i++ {
+		// poll often while the service boots, then slow down once ports settled
+		wait := 600 * time.Millisecond
+		if i > 25 {
+			wait = 3 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		rt.mu.Lock()
+		active := rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
+		rt.mu.Unlock()
+		if !active {
+			return
+		}
+		ports := listenPorts(pid)
+		if !equalInts(ports, last) {
+			last = ports
+			rt.setPorts(ports)
+			e.setLastPorts(svcID, ports)
+			e.invalidate()
+		}
+	}
+}
+
+// listenPorts returns the TCP ports in LISTEN state owned by the process group
+// whose id equals pgid (Setpgid makes pgid == the started pid).
+func listenPorts(pgid int) []int {
+	out, err := exec.Command("/bin/ps", "-axo", "pid=,pgid=").Output()
+	if err != nil {
+		return nil
+	}
+	var pids []string
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[1] == strconv.Itoa(pgid) {
+			pids = append(pids, f[0])
+		}
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err = exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", strings.Join(pids, ","), "-iTCP", "-sTCP:LISTEN", "-Fn").Output()
+	if err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.HasPrefix(line, "n") {
+			continue
+		}
+		addr := line[1:]
+		i := strings.LastIndex(addr, ":")
+		if i < 0 {
+			continue
+		}
+		p, err := strconv.Atoi(addr[i+1:])
+		if err == nil && p > 0 {
+			seen[p] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	ports := make([]int, 0, len(seen))
+	for p := range seen {
+		ports = append(ports, p)
+	}
+	sort.Ints(ports)
+	return ports
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

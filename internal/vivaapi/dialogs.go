@@ -1,0 +1,496 @@
+package vivaapi
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/store"
+)
+
+func (m *model) dialogs(theme gfx.Theme) {
+	m.inputDialog(theme)
+	m.curlDialog(theme)
+	m.settingsDialog(theme)
+	m.envDialog(theme)
+	m.authDialog(theme)
+	// Confirmation sits above any dialog that asked for it.
+	m.confirmDialog(theme)
+}
+
+func (m *model) inputDialog(theme gfx.Theme) {
+	if !m.inputOpen {
+		return
+	}
+	ui.Modal(&m.inputOpen, m.inputTitle, ui.ModalSpec{Width: 420}, func() {
+		ui.Column().Gap(8).Children(func() {
+			field := ui.TextField(&m.inputValue, "名称", "输入名称").AutoFocus()
+			if field.Submitted() {
+				m.submitInput()
+			}
+		})
+	}, func() {
+		if ui.Button("取消").Outline().Clicked() {
+			m.inputOpen = false
+		}
+		if ui.Button("确定").Primary().Clicked() {
+			m.submitInput()
+		}
+	})
+}
+
+func (m *model) confirmDialog(theme gfx.Theme) {
+	if !m.confirmOpen {
+		return
+	}
+	ui.Modal(&m.confirmOpen, m.confirmTitle, ui.ModalSpec{Width: 440}, func() {
+		ui.Text(m.confirmMessage).Muted()
+	}, func() {
+		if ui.Button("取消").Outline().Clicked() {
+			m.confirmOpen = false
+			m.confirmAction = nil
+		}
+		label := m.confirmLabel
+		if label == "" {
+			label = "确定"
+		}
+		if ui.Button(label).Danger().Clicked() {
+			action := m.confirmAction
+			m.confirmOpen = false
+			m.confirmAction = nil
+			if action != nil {
+				action()
+			}
+		}
+	})
+}
+
+func (m *model) curlDialog(theme gfx.Theme) {
+	if !m.curlOpen {
+		return
+	}
+	ui.Modal(&m.curlOpen, "粘贴 cURL", ui.ModalSpec{Width: 640}, func() {
+		ui.Column().Gap(8).Children(func() {
+			ui.Text("粘贴一条 cURL 命令，解析后会在当前模块新建一个接口。").Muted().FontSize(12)
+			ui.TextArea(&m.curlText, "cURL 命令", "curl 'https://api.example.com/users' -H 'Accept: application/json'").Height(200).Mono().AutoFocus()
+		})
+	}, func() {
+		if ui.Button("取消").Outline().Clicked() {
+			m.curlOpen = false
+		}
+		if ui.Button("解析并新建接口").Primary().Clicked() {
+			m.submitCurlDialog()
+		}
+	})
+}
+
+func themeLabel(s string) string {
+	switch s {
+	case store.ThemeLight:
+		return "浅色"
+	case store.ThemeDark:
+		return "深色"
+	default:
+		return "跟随系统"
+	}
+}
+
+func (m *model) settingsDialog(theme gfx.Theme) {
+	if !m.settingsOpen {
+		return
+	}
+	ui.Modal(&m.settingsOpen, "设置", ui.ModalSpec{Width: 560}, func() {
+		ui.Scroll().Height(500).Children(func() {
+			ui.Column().Gap(14).Children(func() {
+				ui.Column().Gap(4).Children(func() {
+					ui.Text("主题").Muted().FontSize(12)
+					if ui.Select(&m.ws.Settings.Theme, []string{store.ThemeSystem, store.ThemeLight, store.ThemeDark}, themeLabel).Width(200).Label("主题").Changed() {
+						m.applyTheme()
+						m.persist()
+					}
+				})
+				ui.Column().Gap(4).Children(func() {
+					ui.Text("默认超时（秒）").Muted().FontSize(12)
+					if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Mono().Changed() {
+						m.onSettingsChanged()
+					}
+				})
+				ui.Column().Gap(4).Children(func() {
+					ui.Text("默认 User-Agent").Muted().FontSize(12)
+					if ui.TextField(&m.ws.Settings.UserAgent, "默认 User-Agent", "VivaAPI/1.0").Grow(1).Mono().Changed() {
+						m.persist()
+					}
+				})
+				ui.Column().Gap(8).Children(func() {
+					if ui.Switch(&m.ws.Settings.FollowRedirects, "跟随重定向（3xx 自动跳转）").Changed() {
+						m.persist()
+					}
+					if ui.Switch(&m.ws.Settings.SkipTLSVerify, "忽略 TLS 证书校验").Changed() {
+						m.persist()
+					}
+					if ui.Switch(&m.ws.Settings.UseSystemProxy, "使用系统代理").Changed() {
+						m.persist()
+					}
+				})
+				ui.Column().Gap(4).Children(func() {
+					ui.Text("历史记录保留条数").Muted().FontSize(12)
+					if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Mono().Changed() {
+						m.onSettingsChanged()
+					}
+				})
+				ui.Column().Gap(6).Children(func() {
+					ui.Text("数据文件").Muted().FontSize(12)
+					ui.Text(m.path).FontSize(12).Mono().Muted()
+					ui.Row().Gap(8).Children(func() {
+						if ui.Button("在 Finder 中显示").Small().Outline().Clicked() {
+							m.revealDataFile()
+						}
+						if ui.Button("清空历史").Small().DangerOutline().Clicked() {
+							if len(m.ws.History) > 0 {
+								m.askConfirm("清空全部历史记录？", "清空后无法恢复。", "清空", func() { m.clearHistory() })
+							}
+						}
+					})
+				})
+			})
+		})
+	}, func() {
+		if ui.Button("关闭").Primary().Clicked() {
+			m.settingsOpen = false
+		}
+	})
+}
+
+func (m *model) envDialog(theme gfx.Theme) {
+	if !m.envOpen {
+		return
+	}
+	if m.ws.FindEnvironment(m.envEditID) == nil {
+		m.envEditID = m.ws.ActiveEnvID
+		if m.ws.FindEnvironment(m.envEditID) == nil && len(m.ws.Environments) > 0 {
+			m.envEditID = m.ws.Environments[0].ID
+		}
+	}
+	if m.envTab != "全局变量" {
+		m.envTab = "环境变量"
+	}
+	bounds := ui.PageBounds()
+	w := bounds.Width - 120
+	if w > 1200 {
+		w = 1200
+	}
+	if w < 720 {
+		w = 720
+	}
+	h := bounds.Height - 210
+	if h > 640 {
+		h = 640
+	}
+	if h < 360 {
+		h = 360
+	}
+	ui.Modal(&m.envOpen, "环境管理器", ui.ModalSpec{Width: w}, func() {
+		ui.Column().FillWidth().Height(h).Gap(8).Children(func() {
+			tabs := ui.Tabs(&m.envTab, []string{"环境变量", "全局变量"}, nil).Line().FontSize(12).PadY(0).Gap(2)
+			if tabs.Changed() {
+				m.envSearch = ""
+			}
+			ui.Divider()
+			switch m.envTab {
+			case "全局变量":
+				m.globalVarsTab(theme)
+			default:
+				m.envVarsTab(theme)
+			}
+		})
+	}, func() {
+		if ui.Button("关闭").Primary().Clicked() {
+			m.envOpen = false
+		}
+	})
+}
+
+// isBaseURLVar reports whether a variable stores a module base URL (the
+// "前置URL" in Apifox) rather than an ordinary environment variable.
+func isBaseURLVar(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	return strings.HasPrefix(k, "base_") || k == "baseurl"
+}
+
+// envVarsTab selects and maintains environments inline, then edits that
+// environment's base URLs and ordinary variables in separate sections.
+func (m *model) envVarsTab(theme gfx.Theme) {
+	ui.Column().Grow(1).FillWidth().Gap(8).Children(func() {
+		ids := make([]string, 0, len(m.ws.Environments))
+		names := make(map[string]string, len(m.ws.Environments))
+		for i := range m.ws.Environments {
+			ids = append(ids, m.ws.Environments[i].ID)
+			names[m.ws.Environments[i].ID] = m.ws.Environments[i].Name
+		}
+		selected := m.ws.FindEnvironment(m.envEditID)
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text("所属环境").Muted().FontSize(12)
+			sel := ui.Select(&m.envEditID, ids, func(id string) string {
+				if name, ok := names[id]; ok {
+					return name
+				}
+				return id
+			}).Width(260).Label("变量所属环境")
+			if sel.Changed() {
+				m.envSearch = ""
+			}
+			if selected != nil {
+				if selected.ID == m.ws.ActiveEnvID {
+					ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+						Background(m.accentSoft(0.14)).Children(func() {
+						ui.Text("当前环境").Color(m.accentText()).FontSize(11).Bold()
+					})
+				} else if ui.Button("设为当前").XSmall().Outline().Clicked() {
+					m.ws.ActiveEnvID = selected.ID
+					m.persist()
+				}
+			}
+			ui.Spacer()
+			if ui.Button("新建环境").XSmall().Outline().Clicked() {
+				m.addEnvironment()
+				m.envSearch = ""
+			}
+			if ui.Button("复制环境").XSmall().Outline().Disabled(selected == nil).Clicked() {
+				m.duplicateEnvironment(m.envEditID)
+			}
+			if ui.Button("删除环境").XSmall().DangerOutline().Disabled(selected == nil).Clicked() {
+				m.askDeleteEnvironment(m.envEditID)
+			}
+		})
+		env := m.ws.FindEnvironment(m.envEditID)
+		if env == nil {
+			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Text("还没有环境，点击上方「新建环境」创建").Muted()
+			})
+			return
+		}
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text("环境名称").Muted().FontSize(12)
+			if ui.TextField(&env.Name, "环境名称", "环境名称").Grow(1).Changed() {
+				m.persist()
+			}
+		})
+		ui.Divider()
+		baseCount, envCount, enabled := 0, 0, 0
+		for i := range env.Vars {
+			if isBaseURLVar(env.Vars[i].Key) {
+				baseCount++
+			} else {
+				envCount++
+			}
+			if env.Vars[i].Enabled {
+				enabled++
+			}
+		}
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+			ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small()
+			ui.Text(fmt.Sprintf("共 %d 个 · 启用 %d 个", len(env.Vars), enabled)).Muted().FontSize(11)
+		})
+		ui.Scroll().Grow(1).Children(func() {
+			ui.Column().Gap(8).Children(func() {
+				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text("前置URL").FontSize(12).Bold()
+					ui.Text(fmt.Sprintf("%d 个", baseCount)).Muted().FontSize(11)
+					ui.Text("模块基础地址，请求 URL 通过 {{base_xxx}} 引用").Muted().FontSize(11).Grow(1).Ellipsis()
+					if ui.Button("＋ 添加前置URL").XSmall().Outline().Clicked() {
+						ui.After(func() {
+							env.Vars = append(env.Vars, store.Var{ID: store.NewID("var"), Key: "base_new", Enabled: true})
+							m.envSearch = ""
+							m.persist()
+						})
+					}
+				})
+				m.varEditor(theme, &env.Vars, m.envSearch, "base", func() { m.persist() })
+				ui.Divider()
+				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text("环境变量").FontSize(12).Bold()
+					ui.Text(fmt.Sprintf("%d 个", envCount)).Muted().FontSize(11)
+					ui.Text("普通环境变量，例如 TOKEN、TOKEN_DATE 等").Muted().FontSize(11).Grow(1).Ellipsis()
+					if ui.Button("＋ 添加变量").XSmall().Outline().Clicked() {
+						ui.After(func() {
+							env.Vars = append(env.Vars, store.Var{ID: store.NewID("var"), Enabled: true})
+							m.envSearch = ""
+							m.persist()
+						})
+					}
+				})
+				m.varEditor(theme, &env.Vars, m.envSearch, "env", func() { m.persist() })
+			})
+		})
+	})
+}
+
+// globalVarsTab edits variables shared by all environments.
+func (m *model) globalVarsTab(theme gfx.Theme) {
+	ui.Column().Grow(1).FillWidth().Gap(8).Children(func() {
+		ui.Text("全局变量：所有环境都能引用，同名时当前环境的变量优先。").Muted().FontSize(12)
+		m.envVarsToolbar(theme, &m.ws.Globals, "＋ 添加全局变量", func() { m.persist() })
+		ui.Scroll().Grow(1).Children(func() {
+			m.varEditor(theme, &m.ws.Globals, m.envSearch, "", func() { m.persist() })
+		})
+	})
+}
+
+// envVarsToolbar shows the variable count, search box and add button above the
+// variable editor; keeping it outside the scroll means adding stays reachable
+// even when an environment has dozens of variables.
+func (m *model) envVarsToolbar(theme gfx.Theme, vars *[]store.Var, addLabel string, onChange func()) {
+	enabled := 0
+	for i := range *vars {
+		if (*vars)[i].Enabled {
+			enabled++
+		}
+	}
+	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small()
+		ui.Text(fmt.Sprintf("共 %d 个 · 启用 %d 个", len(*vars), enabled)).Muted().FontSize(11)
+		if ui.Button(addLabel).Small().Outline().Clicked() {
+			*vars = append(*vars, store.Var{ID: store.NewID("var"), Enabled: true})
+			m.envSearch = ""
+			if onChange != nil {
+				onChange()
+			}
+		}
+	})
+}
+
+func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section string, onChange func()) {
+	q := strings.ToLower(strings.TrimSpace(filter))
+	ui.Column().Gap(2).Children(func() {
+		muted := theme.MutedForeground
+		ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(4).Children(func() {
+			ui.Text("启用").FontSize(10).Color(muted).Width(24).TextCenter()
+			ui.Text("变量名").FontSize(11).Color(muted).Width(220)
+			ui.Text("变量值").FontSize(11).Color(muted).Grow(1)
+			ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
+			ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
+		})
+		shown, total := 0, 0
+		for i := 0; i < len(*vars); i++ {
+			v := &(*vars)[i]
+			isBase := isBaseURLVar(v.Key)
+			if section == "base" && !isBase {
+				continue
+			}
+			if section == "env" && isBase {
+				continue
+			}
+			total++
+			if q != "" &&
+				!strings.Contains(strings.ToLower(v.Key), q) &&
+				!strings.Contains(strings.ToLower(v.Value), q) {
+				continue
+			}
+			shown++
+			ui.Key(v.ID)
+			varID := v.ID
+			varKey := v.Key
+			rowBg := gfx.Color{}
+			if shown%2 == 0 {
+				rowBg = theme.Muted.WithAlpha(0.25)
+			}
+			ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(6).Background(rowBg).Children(func() {
+				changed := false
+				ui.Row().Width(24).Justify(ui.Center).Children(func() {
+					if toggleCheck(theme, v.Enabled, "变量启用").Tooltip("启用该变量").Clicked() {
+						v.Enabled = !v.Enabled
+						changed = true
+					}
+				})
+				keyField := ui.TextField(&v.Key, "变量名", "变量名，例如 baseUrl").Width(220).Mono().Small()
+				valField := ui.TextField(&v.Value, "变量值", "变量值").Grow(1).Mono().Small()
+				if v.Secret {
+					valField = valField.Secure()
+				}
+				if keyField.Changed() || valField.Changed() {
+					changed = true
+				}
+				if toggleChip(theme, v.Secret, "变量保密", "保密").Tooltip("值存入系统钥匙串，不写入工作区文件").Clicked() {
+					v.Secret = !v.Secret
+					changed = true
+				}
+				if ui.Button("删除").XSmall().Ghost().Tooltip("删除这一行").Clicked() {
+					id := varID
+					label := varKey
+					if label == "" {
+						label = "未命名变量"
+					}
+					m.askConfirm("删除变量「"+label+"」？", "删除后引用该变量的请求可能无法解析。", "删除", func() {
+						removeVarByID(vars, id)
+						if onChange != nil {
+							onChange()
+						}
+					})
+				}
+				if changed {
+					if onChange != nil {
+						onChange()
+					}
+				}
+			})
+		}
+		if total == 0 {
+			empty := "暂无变量，点击上方按钮添加"
+			if section == "base" {
+				empty = "暂无前置URL，点击上方「添加前置URL」"
+			} else if section == "env" {
+				empty = "暂无环境变量，点击上方「添加变量」"
+			}
+			ui.Text(empty).Muted().FontSize(12).Pad(8)
+		} else if shown == 0 {
+			ui.Text("没有匹配的变量").Muted().FontSize(12).Pad(8)
+		}
+	})
+}
+
+// authDialog edits the authentication configured on a module or a folder.
+func (m *model) authDialog(theme gfx.Theme) {
+	if !m.authEditorOpen {
+		return
+	}
+	desc := "模块下的文件夹和接口在认证类型选择「继承上级」时使用这里的认证配置。字段里可以输入 {{变量}}，也可以点「变量」选择环境变量。"
+	opts := moduleAuthTypes
+	if m.authEditorKind == "folder" {
+		desc = "文件夹内的接口在认证类型选择「继承上级」时使用这里的配置；文件夹选择「继承上级」则沿用所属模块的认证。字段里可以输入 {{变量}}，也可以点「变量」选择环境变量。"
+		opts = folderAuthTypes
+	}
+	ui.Modal(&m.authEditorOpen, m.authEditorTitle, ui.ModalSpec{Width: 580}, func() {
+		ui.Scroll().Height(360).Children(func() {
+			ui.Column().Gap(12).Children(func() {
+				ui.Paragraph(desc, 4).Muted().FontSize(12)
+				ui.Column().Gap(4).Children(func() {
+					ui.Text("认证类型").Muted().FontSize(12)
+					if ui.Select(&m.authDraft.Type, opts, authTypeLabel).Width(240).Label("认证类型").Changed() {
+						// The draft keeps its field values when switching types.
+					}
+				})
+				switch m.authDraft.Type {
+				case store.AuthInherit:
+					ui.Text("继承上级（模块）的认证配置。").FontSize(12).Muted()
+				case store.AuthNone:
+					if m.authEditorKind == "module" {
+						ui.Text("该模块不使用认证；继承它的接口与文件夹发送时不带认证。").FontSize(12).Muted()
+					} else {
+						ui.Text("该文件夹不使用认证（覆盖上级配置）。").FontSize(12).Muted()
+					}
+				default:
+					m.authFields(theme, &m.authDraft, "dlg", nil)
+				}
+			})
+		})
+	}, func() {
+		if ui.Button("取消").Outline().Clicked() {
+			m.authEditorOpen = false
+		}
+		if ui.Button("保存").Primary().Clicked() {
+			m.saveAuthDialog()
+		}
+	})
+}

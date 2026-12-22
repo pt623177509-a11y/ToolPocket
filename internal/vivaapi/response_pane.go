@@ -1,0 +1,407 @@
+package vivaapi
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+	uiimage "github.com/vivaui/viva/ui/image"
+	"github.com/vivaui/viva/ui/textview"
+
+	"toolpocket/internal/httpclient"
+	"toolpocket/internal/store"
+)
+
+func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
+	run := m.runs[m.activeTabKey()]
+	ui.Column().Grow(1).FillWidth().Children(func() {
+		// Status row.
+		ui.Row().FillWidth().PadSides(8, 12, 6, 12).Gap(10).Items(ui.Center).Children(func() {
+			if run != nil && run.caseName != "" {
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+					Background(m.accentSoft(0.14)).Children(func() {
+					ui.Text("用例：" + run.caseName).FontSize(11).Bold().Color(m.accentText())
+				})
+			}
+			if run != nil && run.sending {
+				ui.Spinner().Size(14, 14)
+				ui.Text("发送中…").Muted().FontSize(12)
+				if ui.Button("取消").Small().DangerOutline().Clicked() {
+					m.cancelRequest(item.ID)
+				}
+				return
+			}
+			if run == nil || run.resp == nil {
+				ui.Text("响应").Bold()
+				ui.Text("尚未发送").Muted().FontSize(12)
+				return
+			}
+			resp := run.resp
+			if resp.Error != "" {
+				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(6).Items(ui.Center).Justify(ui.Center).
+					Background(theme.Danger.WithAlpha(0.14)).Children(func() {
+					ui.Text("请求失败").FontSize(11).Bold().Color(theme.Danger)
+				})
+			} else {
+				statusCol := statusColor(resp.StatusCode, theme)
+				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(6).Items(ui.Center).Justify(ui.Center).
+					Background(statusCol.WithAlpha(0.14)).Children(func() {
+					ui.Text(resp.Status).FontSize(11).Bold().Color(statusCol)
+				})
+			}
+			ui.Text("耗时 " + formatDuration(resp.Duration.Milliseconds())).Muted().FontSize(12)
+			if resp.Size > 0 {
+				ui.Text("大小 " + formatSize(resp.Size)).Muted().FontSize(12)
+			}
+			if resp.Truncated {
+				ui.Text("已截断（超过 10 MB）").Color(theme.Warning).FontSize(12)
+			}
+			if len(run.assertions) > 0 {
+				passed := 0
+				for _, a := range run.assertions {
+					if a.Passed {
+						passed++
+					}
+				}
+				col := theme.Success
+				if passed < len(run.assertions) {
+					col = theme.Danger
+				}
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+					Background(col.WithAlpha(0.14)).Children(func() {
+					ui.Text(fmt.Sprintf("断言 %d/%d", passed, len(run.assertions))).FontSize(11).Bold().Color(col)
+				})
+			}
+			if len(run.extracts) > 0 {
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+					Background(m.accentSoft(0.14)).Children(func() {
+					ui.Text(fmt.Sprintf("提取 %d", len(run.extracts))).FontSize(11).Bold().Color(m.accentText())
+				})
+			}
+			ui.Spacer()
+			if resp.Error == "" {
+				if ui.Button("复制响应").Small().Ghost().Clicked() {
+					m.copyResponse(run)
+				}
+			}
+			if ui.Button("保存到文件").Small().Ghost().Clicked() {
+				m.saveResponseFile(run)
+			}
+		})
+
+		if run == nil || run.resp == nil {
+			hint := "点击「发送」查看响应"
+			if run != nil && run.sending {
+				hint = "正在等待响应…"
+			}
+			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
+				ui.Column().Size(40, 40).Radius(12).Items(ui.Center).Justify(ui.Center).
+					Background(m.accentSoft(0.08)).Children(func() {
+					ui.Text("⇄").FontSize(18).Bold().Color(m.accentText())
+				})
+				ui.Text(hint).Muted().FontSize(13)
+			})
+			return
+		}
+		resp := run.resp
+		if resp.Error != "" {
+			ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 16, 16, 16).Children(func() {
+				ui.Wrap(resp.Error).Color(theme.Danger).FontSize(13).OverflowWrap(ui.OverflowWrapAnywhere)
+			})
+			return
+		}
+		if m.respTab == "测试" && !runHasResults(run) {
+			m.respTab = "美化"
+		}
+		respTabs := []string{"美化", "原始", "响应头", "Cookies", "实际请求"}
+		if runHasResults(run) {
+			respTabs = append(respTabs, "测试")
+		}
+		ui.Row().PadX(8).Children(func() {
+			respTabBefore := m.respTab
+			ui.Tabs(&m.respTab, respTabs, nil).Line().FontSize(12).PadY(0).Gap(2)
+			if m.respTab != respTabBefore {
+				m.persist()
+			}
+		})
+		ui.Divider()
+		ui.Column().Grow(1).FillWidth().Children(func() {
+			switch m.respTab {
+			case "原始":
+				key := m.activeTabKey() + "|" + item.ID + "|raw|" + strconv.Itoa(run.version)
+				m.responseEditor(string(resp.Body), "text", key, "响应原始内容")
+			case "响应头":
+				m.responseHeaders(theme, resp)
+			case "Cookies":
+				m.responseCookies(theme, resp)
+			case "实际请求":
+				m.responseActual(theme, run)
+			case "测试":
+				m.responseTests(theme, run)
+			default:
+				m.responsePretty(theme, item, run)
+			}
+		})
+	})
+}
+
+func (m *model) responsePretty(theme gfx.Theme, item *store.Item, run *requestRun) {
+	if run.image != nil && run.bitmap != nil {
+		ui.Column().Grow(1).FillWidth().Pad(12).Gap(8).Children(func() {
+			ui.Text(fmt.Sprintf("图片响应 %d × %d 像素", run.bitmap.Width, run.bitmap.Height)).Muted().FontSize(12)
+			uiimage.View("响应图片预览", run.image).FillWidth().Height(280)
+		})
+		return
+	}
+	key := m.activeTabKey() + "|" + item.ID + "|pretty|" + strconv.Itoa(run.version)
+	m.responseEditor(run.pretty, run.prettyLanguage, key, "响应美化内容")
+}
+
+// responseActual shows the concrete request that was sent (variables resolved,
+// auth and default headers merged) and its copy-ready cURL command.
+func (m *model) responseActual(theme gfx.Theme, run *requestRun) {
+	if run == nil || run.resp == nil {
+		return
+	}
+	a := run.resp.Actual
+	if a == nil {
+		msg := "未能生成实际请求信息"
+		if run.resp.Error != "" {
+			msg = "请求未能发出：" + run.resp.Error
+		}
+		ui.Scroll().Grow(1).MaxWidth(m.responseMaxWidth()).PadSides(10, 16, 14, 16).Children(func() {
+			ui.Wrap(msg).FontSize(13).Color(theme.Danger).OverflowWrap(ui.OverflowWrapAnywhere)
+		})
+		return
+	}
+	ui.Column().Grow(1).FillWidth().Children(func() {
+		ui.Row().FillWidth().PadSides(8, 14, 6, 14).Gap(8).Items(ui.Center).Children(func() {
+			methodBadge(a.Method, theme, 46)
+			ui.Text("变量已解析，认证与默认请求头已合并").FontSize(11).Muted().Grow(1).Ellipsis()
+			if ui.Button("复制 cURL").Small().Outline().Clicked() {
+				if err := ui.SetClipboardText(a.Curl); err != nil {
+					m.toaster.Show("复制失败", err.Error(), ui.ToastError)
+				} else {
+					m.toaster.Show("已复制 cURL 命令", "", ui.ToastSuccess)
+				}
+			}
+			if ui.Button("复制 URL").Small().Ghost().Clicked() {
+				if err := ui.SetClipboardText(a.URL); err != nil {
+					m.toaster.Show("复制失败", err.Error(), ui.ToastError)
+				} else {
+					m.toaster.Show("已复制请求地址", "", ui.ToastSuccess)
+				}
+			}
+		})
+		ui.Divider()
+		var b strings.Builder
+		b.WriteString(a.Method + " " + a.URL + "\n\n")
+		b.WriteString("请求头\n")
+		if len(a.Headers) == 0 {
+			b.WriteString("  （无）\n")
+		} else {
+			for _, h := range a.Headers {
+				b.WriteString("  " + h[0] + ": " + h[1] + "\n")
+			}
+		}
+		b.WriteString("\n请求体\n")
+		switch {
+		case a.BodyFile != "":
+			b.WriteString("  （二进制文件：" + a.BodyFile + "）\n")
+		case a.Body == "":
+			b.WriteString("  （无）\n")
+		default:
+			b.WriteString(a.Body)
+			if !strings.HasSuffix(a.Body, "\n") {
+				b.WriteString("\n")
+			}
+			if a.BodyTruncated {
+				b.WriteString("  …（请求体过长，已截断）\n")
+			}
+		}
+		b.WriteString("\ncURL\n")
+		b.WriteString(a.Curl)
+		key := m.activeTabKey() + "|actual||" + strconv.Itoa(run.version)
+		m.responseEditor(b.String(), "text", key, "实际请求内容")
+	})
+}
+
+func (m *model) responseEditor(content, language, key, label string) {
+	if m.respKey != key {
+		m.respKey = key
+		m.respLines = textview.Strings(strings.Split(content, "\n"))
+		m.respView = textview.View{}
+	}
+	theme := *ui.PageTheme()
+	hl := m.highlighterFor(language)
+	clipboard := ui.CurrentPage().Clipboard()
+	copyText := func(text string) {
+		if clipboard != nil {
+			_ = clipboard.SetClipboardText(text)
+		}
+	}
+	spec := textview.Spec{
+		Label:      label,
+		Source:     m.respLines,
+		Font:       gfx.TextStyle{Size: 13, Mono: true, Color: theme.Foreground},
+		LineHeight: 19,
+		PadX:       8,
+		PadY:       6,
+		Selection:  theme.Selection,
+		Scroll:     true,
+		Wrap:       true,
+		Revision:   1,
+		Spans: func(_ int, line string, dst []textview.Span) []textview.Span {
+			if hl == nil {
+				return dst
+			}
+			for _, r := range hl(language, line, nil) {
+				if r.End > r.Start {
+					dst = append(dst, textview.Span{From: r.Start, To: r.End, Color: r.Color, Italic: r.Italic})
+				}
+			}
+			return dst
+		},
+		Copy: copyText,
+		Menu: func(menu *ui.MenuItems) {
+			if menu.Item("复制").Disabled(!m.respView.Has()).Clicked() {
+				if selected := m.respView.Text(); selected != "" {
+					copyText(selected)
+					m.toaster.Show("已复制所选内容", "", ui.ToastSuccess)
+				}
+			}
+			if menu.Item("全选").Clicked() {
+				m.respView.SelectAll()
+			}
+			if menu.Item("复制全部").Clicked() {
+				copyText(strings.Join(m.respLines, "\n"))
+				m.toaster.Show("已复制全部响应", "", ui.ToastSuccess)
+			}
+		},
+	}
+	m.respView.Declare(spec).Grow(1).FillWidth()
+}
+
+// responseMaxWidth bounds scroll content in the response pane so long text
+// wraps to the pane instead of widening the layout and squeezing the sidebars.
+func (m *model) responseMaxWidth() float32 {
+	w := ui.PageBounds().Width - moduleColumnWidth - m.sideSplit.Pos - 8 - 44
+	if w < 240 {
+		w = 240
+	}
+	return w
+}
+
+func (m *model) responseHeaders(theme gfx.Theme, resp *httpclient.Response) {
+	ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 16, 14, 16).Gap(8).Children(func() {
+		if len(resp.Headers) == 0 {
+			ui.Text("无响应头").Muted()
+			return
+		}
+		for i, h := range resp.Headers {
+			ui.KeyInt(i)
+			ui.Column().Gap(2).Children(func() {
+				ui.Text(h[0]).Bold().FontSize(12).Mono()
+				ui.Text(h[1]).FontSize(12).Mono().Muted()
+			})
+		}
+	})
+}
+
+func (m *model) responseCookies(theme gfx.Theme, resp *httpclient.Response) {
+	ui.Scroll().Grow(1).FillWidth().PadSides(8, 16, 14, 16).Gap(10).Children(func() {
+		if len(resp.Cookies) == 0 {
+			ui.Text("无 Cookie").Muted()
+			return
+		}
+		for i, ck := range resp.Cookies {
+			ui.KeyInt(i)
+			ui.Column().Gap(2).Children(func() {
+				ui.Text(ck.Name + " = " + ck.Value).Bold().FontSize(12).Mono()
+				meta := "Domain: " + ck.Domain + "  Path: " + ck.Path
+				if ck.Expires != "" {
+					meta += "  过期: " + ck.Expires
+				}
+				if ck.Secure {
+					meta += "  Secure"
+				}
+				if ck.HTTPOnly {
+					meta += "  HttpOnly"
+				}
+				ui.Text(meta).FontSize(11).Muted().Mono()
+			})
+		}
+	})
+}
+
+// prepareResponse chooses how the response body is shown: pretty JSON/XML,
+// highlighted markup, a binary notice, or an image preview.
+func (m *model) prepareResponse(run *requestRun) {
+	resp := run.resp
+	if resp == nil {
+		return
+	}
+	ct := strings.ToLower(resp.ContentType)
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	raw := string(resp.Body)
+	switch {
+	case strings.HasPrefix(ct, "image/"):
+		if bmp, ok := decodeBitmap(resp.Body); ok {
+			run.bitmap = &bmp
+			img := uiimage.New()
+			img.Reset().Bitmap(bmp).Fit()
+			run.image = img
+		}
+		run.pretty = fmt.Sprintf("（图片响应，%d 字节）", len(resp.Body))
+		run.prettyLanguage = "text"
+	case strings.Contains(ct, "json"):
+		if out, ok := httpclient.PrettyJSON(resp.Body); ok {
+			run.pretty = string(out)
+		} else {
+			run.pretty = raw
+		}
+		run.prettyLanguage = "json"
+	case strings.Contains(ct, "xml"):
+		if formatted := formatXML(resp.Body); formatted != "" {
+			run.pretty = formatted
+		} else {
+			run.pretty = raw
+		}
+		run.prettyLanguage = "xml"
+	case strings.Contains(ct, "html"):
+		run.pretty = raw
+		run.prettyLanguage = "html"
+	default:
+		if out, ok := httpclient.PrettyJSON(resp.Body); ok && (ct == "" || strings.Contains(ct, "text/plain")) {
+			run.pretty = string(out)
+			run.prettyLanguage = "json"
+		} else if isTextual(ct, resp.Body) {
+			run.pretty = raw
+			run.prettyLanguage = "text"
+		} else {
+			run.pretty = fmt.Sprintf("（二进制响应，共 %d 字节，可切换到「原始」查看）", len(resp.Body))
+			run.prettyLanguage = "text"
+		}
+	}
+}
+
+func isTextual(ct string, body []byte) bool {
+	if strings.HasPrefix(ct, "text/") || strings.Contains(ct, "javascript") ||
+		strings.Contains(ct, "xml") || strings.Contains(ct, "json") ||
+		strings.Contains(ct, "x-www-form-urlencoded") || strings.Contains(ct, "csv") {
+		return true
+	}
+	if ct == "" && len(body) > 0 {
+		sample := body
+		if len(sample) > 1024 {
+			sample = sample[:1024]
+		}
+		return utf8.Valid(sample)
+	}
+	return false
+}

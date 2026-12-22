@@ -1,0 +1,75 @@
+package vivaapi
+
+import (
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+
+	"toolpocket/internal/store"
+)
+
+// App is the VivaAPI page hosted inside the unified window.
+type App struct {
+	m *model
+}
+
+// New builds the VivaAPI page from the workspace at path.
+func New(path string, sec store.SecretStore) *App {
+	return &App{m: newModel(path, sec)}
+}
+
+// View paints the page; it is called by the window's page function while the
+// VivaAPI tab is active.
+func (a *App) View() { a.m.page() }
+
+func (a *App) Invalidator() *app.Invalidator { return &a.m.invalidator }
+func (a *App) Delivery() *app.Delivery       { return &a.m.delivery }
+func (a *App) Theme() *gfx.Theme             { return &a.m.theme }
+
+// OnClosed flushes pending workspace saves.
+func (a *App) OnClosed() { a.m.flushSave() }
+
+// HandleKey forwards window keys (Esc cancels an in-flight request).
+func (a *App) HandleKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Key == gfx.KeyEscape && event.Modifiers == 0 {
+		if id := a.m.ws.ActiveTabKey(); id != "" {
+			if run := a.m.runs[id]; run != nil && run.sending {
+				a.m.cancelRequest(id)
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+	}
+	return gfx.EventResult{}
+}
+
+// InitTheme applies the stored theme and syncs the native appearance. It runs
+// on the window thread at startup.
+func (a *App) InitTheme() {
+	a.m.systemSynced = true
+	a.m.syncSystemAppearance()
+	a.m.applyTheme()
+	a.m.syncNativeAppearance()
+}
+
+// SystemAppearanceChanged re-reads the system look when following it.
+func (a *App) SystemAppearanceChanged() {
+	a.m.systemSynced = true
+	a.m.syncSystemAppearance()
+	a.m.syncNativeAppearance()
+}
+
+// ThemeMode returns the shared theme choice (system, light or dark).
+func (a *App) ThemeMode() string { return a.m.ws.Settings.Theme }
+
+// SetThemeMode stores and applies the shared theme choice.
+func (a *App) SetThemeMode(mode string) {
+	if mode != store.ThemeSystem && mode != store.ThemeLight && mode != store.ThemeDark {
+		mode = store.ThemeSystem
+	}
+	if a.m.ws.Settings.Theme == mode {
+		return
+	}
+	a.m.ws.Settings.Theme = mode
+	a.m.applyTheme()
+	a.m.syncNativeAppearance()
+	a.m.persist()
+}

@@ -1,0 +1,13 @@
+[app]
+name = "AI 历史"
+id = "io.toolpocket.history"
+version = "0.1.0"
+executable = "claudehistory"
+package = "."
+icon = "../../assets/icons/claude-history.png"
+
+[build]
+out = "../../build"
+
+[mac]
+category = "public.app-category.developer-tools"

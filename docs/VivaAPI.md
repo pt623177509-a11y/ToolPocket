@@ -1,0 +1,41 @@
+# VivaAPI
+
+用 [Viva](https://atomgit.com/t8y2/viva)（Go 原生 GPU 桌面框架，无 WebView）写的本地 API 调试工具，参考 Apifox / Postman。
+
+> 本文是 VivaAPI 模块的功能说明；代码已并入 ToolPocket 仓库的 `internal/vivaapi/`，独立入口在 `cmd/vivaapi/`。
+
+## 运行与打包
+
+```sh
+go tool viva dev ./cmd/vivaapi           # 热重载运行（在 ToolPocket 根目录执行）
+go test ./...                            # 单元测试 + 无头界面测试
+go tool viva package -C cmd/vivaapi      # 生成 build/VivaAPI.app
+# 一次打包全部 App：scripts/package.sh all
+```
+
+## 功能
+
+- 界面采用浅/深色圆角岛屿分栏（模块栏、接口栏、标签栏、请求区、响应区各自为独立圆角卡片）
+- 多项目：左栏顶部「项目」选择器切换/新建/重命名/上移下移/删除项目；每个项目独立维护模块、打开的标签和当前标签，切换项目后最左模块列表、中间接口树与标签栏一并切换
+- 最左模块列表以完整模块名显示（可滚动、右键菜单、底部「＋ 新建模块」；模块管理菜单在「模块」标题栏的 ⋯ 按钮）+ 中间接口树（文件夹可嵌套、搜索、右键菜单、拖拽排序与拖入文件夹，拖到底部区域可移回模块根目录）+ 右侧多标签请求/响应区
+- 标题栏「当前模块」菜单：切换、新建、重命名、上移/下移、导出 Postman JSON、删除模块
+- 参数 / 请求头表格带表头与斑马纹，支持类型列；JSON「结构」视图带字段名列与对齐的操作列
+- 参数与请求头支持数据类型维护（字符串 / 整数 / 数字 / 布尔 / 对象 / 数组），发送前校验并按类型规范化（对象/数组压缩 JSON）
+- 请求体 JSON 支持「源码 / 结构」两种视图：结构视图按字段维护字段名、类型、值（支持嵌套对象/数组，字符串值使用自动增高多行输入框，长文本与换行完整折行显示），自动生成 JSON；源码编辑器支持回车自动缩进、括号自动闭合、Tab 缩进、JSON 格式化
+- 接口用例（参考 Apifox）：用例挂在接口树中对应接口的下级，默认收起、点击箭头展开；接口右键「保存当前请求为用例…」可把当前 URL、参数、请求头、请求体、认证和前置/后置操作保存为命名用例；点击用例行只选中并在请求区显示该用例（不改动接口本身），点击「发送」才发起调用，响应区显示所用用例；用例右键支持用接口请求覆盖、重命名和删除
+- 重启恢复：关闭或退出时立即保存当前项目、打开的活动接口标签及请求页签（参数/请求头/请求体等）、JSON 视图与响应页签，重新打开后回到上次的接口和页签
+- 标签栏独占顶栏空间：标签紧凑显示并自动折行；标签可右键固定（固定后不可关闭）、关闭、关闭其他、关闭左侧、关闭右侧、关闭全部未固定；接口和用例都支持在新标签页多开（用例标签标题显示「接口名 / 用例名」），标签实例与运行状态持久化
+- 请求：Method、URL、Params（与 URL 查询串双向同步）、Headers、Body（raw JSON/Text/XML/HTML、x-www-form-urlencoded、form-data 文件上传、二进制文件）、Auth（继承上级 / 无认证 / Bearer / Basic / API Key）
+- 认证继承：模块与文件夹可分别配置认证（模块 ⋯ 菜单「模块认证设置…」、模块右键/文件夹右键「认证设置…」），接口认证默认「继承上级」，按 接口 → 上级文件夹链 → 模块 顺序解析；认证字段可点「变量」直接选择环境/全局/动态变量（{{var}}）
+- 前置操作（参考 Apifox）：变量设置（发送前设置临时变量，支持嵌套 {{var}}）与 JavaScript 脚本（pm.variables / pm.environment / pm.globals.set/get、pm.request.method/url/headers.upsert/add/remove、console.log），可修改实际发送的 URL/方法/请求头；临时变量优先级最高
+- 后置操作（参考 Apifox）：断言（状态码 / 响应 JSON 路径 / 响应头 / 响应文本 / 响应耗时 × 等于/不等于/包含/不包含/存在/不存在/小于/大于）、提取变量（响应 JSON 路径 / 响应头 / 状态码 / 正则 → 环境/全局/临时变量）、JavaScript 脚本（pm.response.json()/text()/headers/code/status/responseTime、pm.test + pm.expect、pm.response.to.have.status 等）；响应区显示「断言 N/M」「提取 N」徽章，并新增「测试」标签展示断言结果、提取值（或失败原因）与脚本日志；前置脚本出错会中止请求并在历史中记录
+- 响应：状态码上色、耗时、大小；美化（JSON/XML 分色语法高亮与格式化，键名/字符串/数字/关键字不同颜色）/ 原始 / 响应头 / Cookies / 实际请求 / 测试；响应内容支持鼠标拖选、双击选词、Shift 扩选、`⌘C` 复制、`⌘A` 全选以及右键菜单（复制、全选、复制全部）；「实际请求」展示变量解析、认证与默认请求头合并后的真实请求（方法、URL、请求头、请求体）并自动生成可复制的 cURL 命令；图片预览、复制响应体、保存到文件
+- 变量：多环境 + 全局变量，`{{var}}` 在 URL/Params/Headers/Body/Auth 中替换；动态变量 `{{$timestamp}}`、`{{$uuid}}`、`{{$randomInt}}`；未定义变量发送前提示并原样保留
+- 标「保密」的值不写入工作区文件：随机主密钥保存在仅当前用户可读的 `~/Library/Application Support/VivaAPI/secrets.key`（0600），保密值经 AES-256-GCM 加密后保存在同目录 `secrets.vault`；启动和保存都不访问钥匙串，不会弹出系统密码框
+- 历史记录：自动记录、搜索、点击回填、单条删除/清空（最多保留条数可调，不存响应体）
+- 导入导出：粘贴 cURL（URL 栏也可直接粘贴）、导入 Postman Collection v2.1 / VivaAPI 原生 JSON / VivaAPI 项目 JSON；导出请求/文件夹/模块为 Postman JSON、导出/导入整个项目 JSON（含模块、接口、用例与环境变量，保密值不导出）、复制为 cURL
+- 环境与全局变量：右上角「当前环境」下拉切换或选「管理环境…」进入环境管理器；无需单独环境页，在「环境变量」页签顶部直接选择/新建/重命名/复制/设为当前/删除环境，下方用标签和分隔线将「前置URL」（模块基础地址）与普通「环境变量」（如 TOKEN）分区维护（均支持搜索、统计、添加和删除）；「全局变量」页签维护跨环境通用变量
+- 设置：主题（跟随系统/浅/深）、默认超时、User-Agent、跟随重定向、忽略 TLS 校验、系统代理、历史条数、数据文件位置与清空历史
+- 快捷键：`⌘↵` 发送、`⌘N` 新建接口、`⌘W` 关闭当前标签、`⌘F` 搜索接口、`Esc` 取消请求
+
+工作区数据与 ToolPocket 其他模块统一保存在 iCloud Drive 的 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/vivaapi/workspace.json`，由 iCloud 自动同步；当 iCloud Drive 不可用时回退到 `~/Library/Application Support/ToolPocket/vivaapi/workspace.json`，首次启动会自动迁移旧 `VivaAPI/workspace.json` 数据。

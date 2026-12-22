@@ -1,0 +1,13 @@
+[app]
+name = "VivaAPI"
+id = "dev.vivaapi.app"
+version = "0.1.0"
+executable = "vivaapi"
+package = "."
+icon = "../../assets/icons/vivaapi.png"
+
+[build]
+out = "../../build"
+
+[mac]
+category = "public.app-category.developer-tools"
