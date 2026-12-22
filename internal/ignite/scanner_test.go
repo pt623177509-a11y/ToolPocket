@@ -194,3 +194,31 @@ func TestPickNpmScript(t *testing.T) {
 		}
 	}
 }
+
+func TestScanProjectsFallbackWithoutIdea(t *testing.T) {
+	gw := filepath.Join(t.TempDir(), "crcc-purchase-gateway")
+	srcDir := filepath.Join(gw, "src", "main", "java", "com", "crcc", "gateway")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gw, "pom.xml"), []byte(`<project><artifactId>crcc-purchase-gateway</artifactId></project>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	javaSrc := "package com.crcc.gateway;\n\n@SpringBootApplication\npublic class GatewayApplication {\n}\n"
+	if err := os.WriteFile(filepath.Join(srcDir, "GatewayApplication.java"), []byte(javaSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &Engine{}
+	got := e.ScanProjects(gw, map[string]bool{})
+	if len(got) != 1 {
+		t.Fatalf("got %d candidates, want 1: %+v", len(got), got)
+	}
+	svc := got[0].Service
+	if svc.MainClass != "com.crcc.gateway.GatewayApplication" {
+		t.Fatalf("MainClass = %q", svc.MainClass)
+	}
+	if svc.ModuleDir != gw || svc.MavenRoot != gw || svc.Name != "crcc-purchase-gateway" {
+		t.Fatalf("unexpected service: %+v", svc)
+	}
+}

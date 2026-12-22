@@ -497,6 +497,11 @@ func (m *model) openAddNpm() {
 // loadNpmScripts reads the scripts of the edit dialog's directory package.json.
 func (m *model) loadNpmScripts() {
 	dir := strings.TrimSpace(m.editSvc.ModuleDir)
+	if dir == "" {
+		m.npmScripts, m.npmCommands = nil, nil
+		m.toaster.Show("请先选择目录", "请先选择或填写包含 package.json 的目录", ui.ToastWarning)
+		return
+	}
 	names, cmds, err := readPackageScripts(dir)
 	if err != nil {
 		m.npmScripts, m.npmCommands = nil, nil
@@ -1885,10 +1890,7 @@ func (m *model) renderImportModal() {
 					// modal loop inside the click's paint re-enters the event loop
 					// and can replay the click / drop the app on cancel
 					ui.After(func() {
-						startDir := m.importRoot
-						if strings.TrimSpace(startDir) == "" {
-							startDir = m.eng.projectsRoot
-						}
+						startDir := safeInitialDir(m.importRoot, m.eng.projectsRoot)
 						path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: "选择工程目录", InitialDirectory: startDir})
 						if err != nil {
 							if !errors.Is(err, app.ErrCanceled) {
@@ -2108,7 +2110,23 @@ func (m *model) renderNpmEditModal() {
 				ui.TextField(&m.editSvc.Group, "分组", "未分组").Grow(1)
 			})
 			formRow("目录", func() {
-				ui.TextField(&m.editSvc.ModuleDir, "目录", "/path/to/frontend").Grow(1)
+				ui.TextField(&m.editSvc.ModuleDir, "目录", "请选择或填写含 package.json 的目录").Grow(1)
+				if ui.Button("选择目录").Outline().Clicked() {
+					ui.After(func() {
+						startDir := safeInitialDir(m.editSvc.ModuleDir, m.importRoot, m.eng.projectsRoot)
+						path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: "选择前端项目目录", InitialDirectory: startDir})
+						if err != nil {
+							if !errors.Is(err, app.ErrCanceled) {
+								m.toaster.Show("选择目录失败", err.Error(), ui.ToastError)
+							}
+							return
+						}
+						if path != "" {
+							m.editSvc.ModuleDir = path
+							m.loadNpmScripts()
+						}
+					})
+				}
 				if ui.Button("读取脚本").Outline().Clicked() {
 					ui.After(func() { m.loadNpmScripts() })
 				}
@@ -2233,4 +2251,25 @@ func config() app.Config {
 		// window; a transparent color draws none
 		WindowBorderColor: func() app.Color { return app.Color{} },
 	}
+}
+
+// safeInitialDir returns the first existing directory from candidates, falling
+// back to the user's home directory so Windows' shell picker never fails with
+// ERROR_FILE_NOT_FOUND (0x80070002).
+func safeInitialDir(candidates ...string) string {
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			return c
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if st, err := os.Stat(home); err == nil && st.IsDir() {
+			return home
+		}
+	}
+	return ""
 }

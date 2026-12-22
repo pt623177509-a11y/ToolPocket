@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -278,6 +279,159 @@ func (e *Engine) ScanProjects(root string, existing map[string]bool) []Scanned {
 			out = append(out, Scanned{Service: svc, Project: projectName, Sub: projectName + " · " + moduleName})
 		}
 	}
+
+	// Fallback: scan Maven Spring Boot modules and npm projects directly under
+	// root so standard projects without .idea/workspace.xml or IDEA Spring Boot
+	// run configurations (e.g. a standalone module directory) are also found.
+	cleanRoot := filepath.Clean(root)
+	rootName := filepath.Base(cleanRoot)
+	for _, cand := range scanMavenSpringBoot(cleanRoot, rootName, jdks) {
+		id := cand.Service.ID
+		if existing[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, cand)
+	}
+	for _, cand := range scanNpmProject(cleanRoot, rootName) {
+		id := cand.Service.ID
+		if existing[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, cand)
+	}
+	return out
+}
+
+var (
+	reJavaPackage = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;`)
+	reJavaClass   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_$]*)`)
+)
+
+// scanMavenSpringBoot walks root for Maven modules containing a Java source
+// file annotated with @SpringBootApplication / @SpringCloudApplication.
+func scanMavenSpringBoot(root, projectName string, jdks []JDK) []Scanned {
+	var out []Scanned
+	rootDepth := len(strings.Split(root, string(filepath.Separator)))
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path != root {
+			name := d.Name()
+			if skipDirs[name] || npmSkipDirs[name] || strings.HasPrefix(name, ".") || name == "src" {
+				return fs.SkipDir
+			}
+		}
+		depth := len(strings.Split(path, string(filepath.Separator))) - rootDepth
+		if depth > 6 {
+			return fs.SkipDir
+		}
+		if !hasMarkupDir(path) {
+			return nil
+		}
+		srcJava := filepath.Join(path, "src", "main", "java")
+		if !isDir(srcJava) {
+			return nil
+		}
+		mainClasses := findSpringBootMainClasses(srcJava)
+		if len(mainClasses) == 0 {
+			return nil
+		}
+		moduleName := filepath.Base(path)
+		if p, ok := readPom(path); ok && strings.TrimSpace(p.ArtifactID) != "" {
+			moduleName = strings.TrimSpace(p.ArtifactID)
+		}
+		mvnRoot, rel := findMavenRoot(path, root)
+		jdk := detectProjectJDK(path, ancestorDir(root, 2), jdks)
+		for _, mc := range mainClasses {
+			name := moduleName
+			if len(mainClasses) > 1 {
+				if idx := strings.LastIndexByte(mc, '.'); idx >= 0 {
+					name = mc[idx+1:]
+				} else {
+					name = mc
+				}
+			}
+			svc := Service{
+				ID:          serviceID(mc, path),
+				Name:        name,
+				ProjectDir:  root,
+				ModuleName:  moduleName,
+				ModuleDir:   path,
+				MainClass:   mc,
+				MavenRoot:   mvnRoot,
+				MavenModule: rel,
+				Profile:     "dev",
+				JDK:         jdk,
+				Port:        detectSpringPort(path, "dev"),
+				CompileMode: "auto",
+				Group:       projectName,
+			}
+			out = append(out, Scanned{
+				Service: svc,
+				Project: projectName,
+				Sub:     projectName + " · " + moduleName,
+			})
+		}
+		return nil
+	})
+	return out
+}
+
+func ancestorDir(dir string, levels int) string {
+	cur := filepath.Clean(dir)
+	for i := 0; i < levels; i++ {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return cur
+}
+
+func findSpringBootMainClasses(srcJavaDir string) []string {
+	var out []string
+	_ = filepath.WalkDir(srcJavaDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".java") {
+			return nil
+		}
+		if info, err := d.Info(); err == nil && info.Size() > 256*1024 {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		text := string(raw)
+		if !strings.Contains(text, "@SpringBootApplication") && !strings.Contains(text, "@SpringCloudApplication") {
+			return nil
+		}
+		cm := reJavaClass.FindStringSubmatch(text)
+		if cm == nil {
+			return nil
+		}
+		cls := cm[1]
+		if pm := reJavaPackage.FindStringSubmatch(text); pm != nil {
+			cls = pm[1] + "." + cls
+		}
+		out = append(out, cls)
+		return nil
+	})
 	return out
 }
 

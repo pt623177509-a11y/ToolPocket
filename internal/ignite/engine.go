@@ -833,10 +833,28 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	// 4. the java process
 	javaBin := javaExecutableFor(runtime.GOOS, svc.JDK)
 	var args []string
+	if runtime.GOOS == "windows" && !strings.Contains(svc.VMOptions, "-Dfile.encoding=") {
+		args = append(args, "-Dfile.encoding=UTF-8")
+	}
 	if strings.TrimSpace(svc.VMOptions) != "" {
 		args = append(args, splitArgs(svc.VMOptions)...)
 	}
-	args = append(args, "-cp", cp, svc.MainClass)
+	cpArg := cp
+	if runtime.GOOS == "windows" && len(cp) > 8000 {
+		cacheDir := filepath.Join(e.dataDir, "cache")
+		_ = os.MkdirAll(cacheDir, 0o755)
+		jarPath := filepath.Join(cacheDir, fmt.Sprintf("%s-%d.classpath.jar", svc.ID, time.Now().UnixNano()))
+		if err := writeClasspathJar(jarPath, cp); err != nil {
+			rt.append(">>> 生成 classpath jar 失败: " + err.Error())
+			rt.setFailed("无法启动 java")
+			e.invalidate()
+			e.sendNotify("无法启动 java", svc.Name)
+			return
+		}
+		cpArg = jarPath
+		defer os.Remove(jarPath)
+	}
+	args = append(args, "-cp", cpArg, svc.MainClass)
 	cmd := command(javaBin, args...)
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env

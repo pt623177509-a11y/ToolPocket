@@ -50,6 +50,23 @@ func jdkRootsFor(goos string, getenv func(string) string, home string) []string 
 		if strings.TrimSpace(home) != "" {
 			roots = append(roots, filepath.Join(home, ".jdks"))
 		}
+		if jh := strings.TrimSpace(getenv("JAVA_HOME")); jh != "" {
+			if parent := filepath.Dir(filepath.Clean(jh)); parent != "" && parent != filepath.Clean(jh) {
+				roots = append(roots, parent)
+			}
+		}
+		for _, p := range filepath.SplitList(getenv("PATH")) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if fileExists(filepath.Join(p, "java.exe")) && strings.EqualFold(filepath.Base(p), "bin") {
+				jdkHome := filepath.Dir(filepath.Clean(p))
+				if parent := filepath.Dir(jdkHome); parent != "" && parent != jdkHome {
+					roots = append(roots, parent)
+				}
+			}
+		}
 		return roots
 	default:
 		return []string{"/usr/lib/jvm", "/usr/java", "/opt/java"}
