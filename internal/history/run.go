@@ -8,8 +8,8 @@ import (
 	"toolpocket/internal/appdir"
 )
 
-// Run opens the Claude history viewer as a standalone window using the shared
-// preferences and index cache.
+// Run opens the AI history viewer (Claude Code, Codex, Gemini CLI, Qwen Code)
+// as a standalone window using the shared preferences and index cache.
 func Run() error {
 	p := appdir.Default()
 	inv := &app.Invalidator{}
@@ -19,9 +19,15 @@ func Run() error {
 			fn()
 		}
 	}
-	m := New(p.ClaudeRoot, p.HistoryCache, p.HistoryPrefs, post, inv.Invalidate)
+	roots := Roots{
+		Claude: p.ClaudeRoot,
+		Codex:  p.CodexRoot,
+		Gemini: p.GeminiRoot,
+		Qwen:   p.QwenRoot,
+	}
+	m := NewWithRoots(roots, p.HistoryCache, p.HistoryPrefs, post, inv.Invalidate)
 	cfg := app.Config{
-		Title:       "Claude 历史",
+		Title:       "AI 历史",
 		Width:       1360,
 		Height:      900,
 		MinWidth:    1080,

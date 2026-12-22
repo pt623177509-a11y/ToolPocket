@@ -42,8 +42,9 @@ func checkPort(port int) (PortHolder, bool) {
 	return PortHolder{}, false
 }
 
-// killPortHolder ends the process listening on the port: SIGTERM first, then
-// SIGKILL if it is still alive after 3 seconds.
+// killPortHolder ends the process listening on the port: a graceful terminate
+// (SIGTERM on unix, taskkill on Windows), then a forced kill if it is still
+// alive after 3 seconds.
 func killPortHolder(h PortHolder) error {
 	if h.PID <= 0 {
 		return errors.New("未找到占用端口的进程")

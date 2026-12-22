@@ -172,11 +172,66 @@ func readLines(path string, fn func(line []byte) error) error {
 	}
 }
 
-// ParseSession parses one Claude Code session JSONL file into a transcript.
+// ParseSession parses one session file, choosing the parser from the file
+// format (Claude Code, Codex, Gemini CLI / Qwen Code).
 func ParseSession(path string) (*Transcript, error) {
+	if strings.HasSuffix(strings.ToLower(path), ".json") {
+		return ParseGeminiSession(AgentGemini, path)
+	}
+	return ParseSessionAgent(detectAgent(path), path)
+}
+
+// ParseSessionAgent parses one session file with the given tool's adapter.
+func ParseSessionAgent(agent, path string) (*Transcript, error) {
+	switch agent {
+	case AgentCodex:
+		return ParseCodexSession(path)
+	case AgentGemini:
+		return ParseGeminiSession(AgentGemini, path)
+	case AgentQwen:
+		return ParseGeminiSession(AgentQwen, path)
+	default:
+		return parseClaudeSession(path)
+	}
+}
+
+func detectAgent(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return AgentClaude
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64*1024)
+	for i := 0; i < 5; i++ {
+		line, err := r.ReadBytes('\n')
+		line = bytes.TrimSpace(line)
+		if len(line) > 0 && line[0] == '{' {
+			var probe map[string]json.RawMessage
+			if json.Unmarshal(line, &probe) == nil {
+				if _, ok := probe["payload"]; ok {
+					return AgentCodex
+				}
+				if _, ok := probe["messages"]; ok {
+					return AgentGemini
+				}
+				if _, ok := probe["type"]; ok {
+					return AgentClaude
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return AgentClaude
+}
+
+// parseClaudeSession parses one Claude Code session JSONL file.
+func parseClaudeSession(path string) (*Transcript, error) {
 	tr := &Transcript{
 		FilePath:  path,
 		SessionID: strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		Agent:     AgentClaude,
 	}
 	byMsgID := map[string]int{}
 	toolBlocks := map[string][2]int{} // tool_use_id -> entry, block index
@@ -448,6 +503,32 @@ func stringField(m map[string]any, keys ...string) string {
 	return ""
 }
 
+func commandField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				return t
+			}
+		case []any:
+			var parts []string
+			for _, p := range t {
+				if s, ok := p.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, " ")
+			}
+		}
+	}
+	return ""
+}
+
 func buildToolBlock(name, id string, rawInput json.RawMessage) Block {
 	b := Block{Kind: "tool_use", ToolName: name, ToolID: id}
 	var m map[string]any
@@ -507,21 +588,27 @@ func jsonIndent(raw []byte) ([]byte, error) {
 
 func toolSummary(name string, m map[string]any, filePath string) string {
 	switch name {
-	case "Bash":
-		cmd := stringField(m, "command")
+	case "Bash", "shell", "exec_command", "local_shell", "run_shell_command", "bash", "command":
+		cmd := commandField(m, "command", "cmd", "input")
 		if desc := stringField(m, "description"); desc != "" && cmd == "" {
 			return desc
 		}
 		return firstLine(cmd, 120)
-	case "Read":
+	case "Read", "read_file", "view_image":
 		s := filePath
+		if s == "" {
+			s = stringField(m, "file", "filename", "absolute_path")
+		}
 		if off := m["offset"]; off != nil {
 			s += fmt.Sprintf(" (offset %v)", off)
 		}
 		return s
-	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+	case "Edit", "Write", "MultiEdit", "NotebookEdit", "write_file", "replace", "edit", "read_many_files":
+		if filePath == "" {
+			filePath = stringField(m, "file_path", "path", "filename", "absolute_path", "file")
+		}
 		return filePath
-	case "Grep", "Glob":
+	case "Grep", "Glob", "search_file_content", "find_files":
 		p := stringField(m, "pattern")
 		if path := stringField(m, "path"); path != "" {
 			return p + " · " + path
@@ -547,10 +634,26 @@ func toolSummary(name string, m map[string]any, filePath string) string {
 		}
 	case "Skill":
 		return stringField(m, "skill")
-	case "WebFetch":
+	case "WebFetch", "web_fetch":
 		return stringField(m, "url")
-	case "WebSearch":
+	case "WebSearch", "web_search", "google_web_search":
 		return stringField(m, "query")
+	case "update_plan":
+		if plan, ok := m["plan"].([]any); ok && len(plan) > 0 {
+			if pm, ok := plan[0].(map[string]any); ok {
+				return firstLine(stringField(pm, "step"), 100)
+			}
+		}
+		return "更新计划"
+	case "exec", "wait", "write_stdin":
+		if s := stringField(m, "input", "chars", "session_id"); s != "" {
+			return firstLine(s, 120)
+		}
+		return name
+	case "apply_patch":
+		if s := stringField(m, "input"); s != "" {
+			return firstLine(s, 120)
+		}
 	case "AskUserQuestion":
 		if qs, ok := m["questions"].([]any); ok && len(qs) > 0 {
 			if qm, ok := qs[0].(map[string]any); ok {

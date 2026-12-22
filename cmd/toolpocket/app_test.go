@@ -63,6 +63,9 @@ func fixturePaths(t *testing.T) paths {
 		toolboxPrefs: filepath.Join(data, "toolbox.json"),
 		settingsPath: filepath.Join(data, "settings.json"),
 		claudeRoot:   claude,
+		codexRoot:    filepath.Join(root, "codex", "sessions"),
+		geminiRoot:   filepath.Join(root, "gemini", "tmp"),
+		qwenRoot:     filepath.Join(root, "qwen", "tmp"),
 	}
 }
 
@@ -256,7 +259,7 @@ func TestTopTabsSwitchBetweenApps(t *testing.T) {
 	rootWaitFor(t, driver, "Ignite", 2*time.Second)
 	rootWaitFor(t, driver, "+ npm", 2*time.Second)
 
-	rootClick(t, driver, "Claude 历史")
+	rootClick(t, driver, "AI 历史")
 	if m.tab != tabHistory {
 		t.Fatalf("tab after click = %q", m.tab)
 	}
@@ -269,7 +272,7 @@ func TestTopTabsSwitchBetweenApps(t *testing.T) {
 		t.Fatalf("settings not saved: %v %q", err, raw)
 	}
 
-	// 工具箱 sits to the right of Claude 历史.
+	// 工具箱 sits to the right of AI 历史.
 	rootClick(t, driver, "工具箱")
 	if m.tab != tabToolbox {
 		t.Fatalf("tab after click = %q", m.tab)
@@ -685,4 +688,62 @@ func TestSessionContextMenuCopiesIDAndResumeCommand(t *testing.T) {
 		t.Fatalf("clipboard after copy resume = %q, want %q", got, want)
 	}
 	rootWaitFor(t, driver, "已复制恢复命令", 2*time.Second)
+}
+
+func TestHistoryMultiAgentFilterAndTags(t *testing.T) {
+	p := fixturePaths(t)
+	// Add a Codex session next to the Claude fixture.
+	const codexID = "11111111-2222-3333-4444-555555555555"
+	day := filepath.Join(p.codexRoot, "2026", "12", "21")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexLines := []string{
+		`{"timestamp":"2026-12-21T08:00:00.000Z","type":"session_meta","payload":{"session_id":"` + codexID + `","id":"` + codexID + `","cwd":"/tmp/demo"}}`,
+		`{"timestamp":"2026-12-21T08:00:01.000Z","type":"turn_context","payload":{"cwd":"/tmp/demo","model":"gpt-6-codex"}}`,
+		`{"timestamp":"2026-12-21T08:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"请检查 codex 工具"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:04.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Codex 已处理"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:08.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"call_2","input":"*** Begin Patch\n*** Update File: /tmp/demo/a.go\n@@\n-old\n+new\n*** End Patch\n"}}`,
+		`{"timestamp":"2026-12-21T08:00:09.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_2","output":[{"type":"input_text","text":"Success."}]}}`,
+	}
+	if err := os.WriteFile(filepath.Join(day, "rollout-2026-12-21T08-00-00-"+codexID+".jsonl"), []byte(strings.Join(codexLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idx := `{"id":"` + codexID + `","thread_name":"Codex 会话标题"}` + "\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p.codexRoot), "session_index.jsonl"), []byte(idx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, driver := openAppForTest(t, p)
+	m.setTab(tabHistory)
+	m.api.Invalidator().Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	rootWaitFor(t, driver, "修复登录 bug", 5*time.Second)
+	rootWaitFor(t, driver, "Codex 会话标题", 5*time.Second)
+	rootWaitHit(t, driver, "按AI工具过滤", 2*time.Second)
+	rootWaitFor(t, driver, "Codex", 2*time.Second)
+
+	// Filter to Codex only through the tool filter select.
+	rootClick(t, driver, "按AI工具过滤")
+	rootClick(t, driver, "Codex (1)")
+	rootWaitFor(t, driver, "Codex 会话标题", 2*time.Second)
+	rootWaitGone(t, driver, "修复登录 bug", 2*time.Second)
+
+	// Open the Codex session and check its content and type filters.
+	rootClickTextLeft(t, driver, "Codex 会话标题")
+	rootWaitFor(t, driver, "Codex 已处理", 5*time.Second)
+	rootWaitFor(t, driver, "apply_patch", 2*time.Second)
+	rootWaitFor(t, driver, "Codex · ", 2*time.Second)
+	rootClick(t, driver, "显示 工具")
+	rootWaitGone(t, driver, "apply_patch", 2*time.Second)
+	rootClick(t, driver, "显示 工具")
+	rootWaitFor(t, driver, "apply_patch", 2*time.Second)
+
+	// Back to all tools: the Claude session returns.
+	rootClick(t, driver, "按AI工具过滤")
+	rootClick(t, driver, "全部工具")
+	rootWaitFor(t, driver, "修复登录 bug", 2*time.Second)
+	rootWaitFor(t, driver, "Codex 会话标题", 2*time.Second)
 }

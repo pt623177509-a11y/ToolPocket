@@ -9,10 +9,18 @@ import (
 	"strings"
 )
 
+// findLsof locates the lsof binary: PATH first (Linux), then the macOS path.
+func findLsof() string {
+	if p, err := exec.LookPath("lsof"); err == nil {
+		return p
+	}
+	return "/usr/sbin/lsof"
+}
+
 // portHolderInfo asks lsof for the listener on port (best effort).
 func portHolderInfo(port int) PortHolder {
 	h := PortHolder{Port: port}
-	cmd := exec.Command("/usr/sbin/lsof", "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-Fpc")
+	cmd := exec.Command(findLsof(), "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-Fpc")
 	out, err := cmd.Output()
 	if err != nil {
 		return h

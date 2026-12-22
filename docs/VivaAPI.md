@@ -10,6 +10,7 @@
 go tool viva dev ./cmd/vivaapi           # 热重载运行（在 ToolPocket 根目录执行）
 go test ./...                            # 单元测试 + 无头界面测试
 go tool viva package -C cmd/vivaapi      # 生成 build/VivaAPI.app
+# 跨平台打包：--target windows --format zip（或 nsis）、--target linux --format tar.gz（或 deb 等）
 # 一次打包全部 App：scripts/package.sh all
 ```
 
@@ -29,13 +30,13 @@ go tool viva package -C cmd/vivaapi      # 生成 build/VivaAPI.app
 - 认证继承：模块与文件夹可分别配置认证（模块 ⋯ 菜单「模块认证设置…」、模块右键/文件夹右键「认证设置…」），接口认证默认「继承上级」，按 接口 → 上级文件夹链 → 模块 顺序解析；认证字段可点「变量」直接选择环境/全局/动态变量（{{var}}）
 - 前置操作（参考 Apifox）：变量设置（发送前设置临时变量，支持嵌套 {{var}}）与 JavaScript 脚本（pm.variables / pm.environment / pm.globals.set/get、pm.request.method/url/headers.upsert/add/remove、console.log），可修改实际发送的 URL/方法/请求头；临时变量优先级最高
 - 后置操作（参考 Apifox）：断言（状态码 / 响应 JSON 路径 / 响应头 / 响应文本 / 响应耗时 × 等于/不等于/包含/不包含/存在/不存在/小于/大于）、提取变量（响应 JSON 路径 / 响应头 / 状态码 / 正则 → 环境/全局/临时变量）、JavaScript 脚本（pm.response.json()/text()/headers/code/status/responseTime、pm.test + pm.expect、pm.response.to.have.status 等）；响应区显示「断言 N/M」「提取 N」徽章，并新增「测试」标签展示断言结果、提取值（或失败原因）与脚本日志；前置脚本出错会中止请求并在历史中记录
-- 响应：状态码上色、耗时、大小；美化（JSON/XML 分色语法高亮与格式化，键名/字符串/数字/关键字不同颜色）/ 原始 / 响应头 / Cookies / 实际请求 / 测试；响应内容支持鼠标拖选、双击选词、Shift 扩选、`⌘C` 复制、`⌘A` 全选以及右键菜单（复制、全选、复制全部）；「实际请求」展示变量解析、认证与默认请求头合并后的真实请求（方法、URL、请求头、请求体）并自动生成可复制的 cURL 命令；图片预览、复制响应体、保存到文件
+- 响应：状态码上色、耗时、大小；美化（JSON/XML 分色语法高亮与格式化，键名/字符串/数字/关键字不同颜色）/ 原始 / 响应头 / Cookies / 实际请求 / 测试；响应内容支持鼠标拖选、双击选词、Shift 扩选、复制/全选（macOS 为 `⌘C`/`⌘A`，Windows / Linux 为 Ctrl+C / Ctrl+A）以及右键菜单（复制、全选、复制全部）；「实际请求」展示变量解析、认证与默认请求头合并后的真实请求（方法、URL、请求头、请求体）并自动生成可复制的 cURL 命令（POSIX shell 语法，Windows 下建议在 Git Bash / WSL 中使用）；图片预览、复制响应体、保存到文件
 - 变量：多环境 + 全局变量，`{{var}}` 在 URL/Params/Headers/Body/Auth 中替换；动态变量 `{{$timestamp}}`、`{{$uuid}}`、`{{$randomInt}}`；未定义变量发送前提示并原样保留
-- 标「保密」的值不写入工作区文件：随机主密钥保存在仅当前用户可读的 `~/Library/Application Support/VivaAPI/secrets.key`（0600），保密值经 AES-256-GCM 加密后保存在同目录 `secrets.vault`；启动和保存都不访问钥匙串，不会弹出系统密码框
+- 标「保密」的值不写入工作区文件：随机主密钥保存在仅当前用户可读的 `secrets.key`（0600），保密值经 AES-256-GCM 加密后保存在同目录 `secrets.vault`；目录为 `os.UserConfigDir()/VivaAPI`（macOS `~/Library/Application Support/VivaAPI`、Windows `%AppData%\VivaAPI`、Linux `~/.config/VivaAPI`）；启动和保存都不访问钥匙串，不会弹出系统密码框
 - 历史记录：自动记录、搜索、点击回填、单条删除/清空（最多保留条数可调，不存响应体）
 - 导入导出：粘贴 cURL（URL 栏也可直接粘贴）、导入 Postman Collection v2.1 / VivaAPI 原生 JSON / VivaAPI 项目 JSON；导出请求/文件夹/模块为 Postman JSON、导出/导入整个项目 JSON（含模块、接口、用例与环境变量，保密值不导出）、复制为 cURL
 - 环境与全局变量：右上角「当前环境」下拉切换或选「管理环境…」进入环境管理器；无需单独环境页，在「环境变量」页签顶部直接选择/新建/重命名/复制/设为当前/删除环境，下方用标签和分隔线将「前置URL」（模块基础地址）与普通「环境变量」（如 TOKEN）分区维护（均支持搜索、统计、添加和删除）；「全局变量」页签维护跨环境通用变量
 - 设置：主题（跟随系统/浅/深）、默认超时、User-Agent、跟随重定向、忽略 TLS 校验、系统代理、历史条数、数据文件位置与清空历史
-- 快捷键：`⌘↵` 发送、`⌘N` 新建接口、`⌘W` 关闭当前标签、`⌘F` 搜索接口、`Esc` 取消请求
+- 快捷键（macOS 为 ⌘，Windows / Linux 对应 Ctrl）：`⌘↵` 发送、`⌘N` 新建接口、`⌘W` 关闭当前标签、`⌘F` 搜索接口、`Esc` 取消请求
 
-工作区数据与 ToolPocket 其他模块统一保存在 iCloud Drive 的 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/vivaapi/workspace.json`，由 iCloud 自动同步；当 iCloud Drive 不可用时回退到 `~/Library/Application Support/ToolPocket/vivaapi/workspace.json`，首次启动会自动迁移旧 `VivaAPI/workspace.json` 数据。
+工作区数据与 ToolPocket 其他模块统一保存在 ToolPocket 数据目录下的 `vivaapi/workspace.json`：macOS 下为 iCloud Drive 的 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/vivaapi/workspace.json`，由 iCloud 自动同步；当 iCloud Drive 不可用或其他平台（Windows / Linux）时回退到 `os.UserConfigDir()/ToolPocket/vivaapi/workspace.json`（Windows `%AppData%\ToolPocket\...`，Linux `~/.config/ToolPocket/...`）。首次启动会自动迁移旧 `VivaAPI/workspace.json` 数据。

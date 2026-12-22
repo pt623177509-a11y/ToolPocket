@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const indexCacheVersion = 2
+const indexCacheVersion = 3
 
 type cacheEntry struct {
 	Size    int64       `json:"size"`
@@ -59,8 +59,10 @@ func saveIndexCache(path string, c *indexCache) {
 }
 
 type scanJob struct {
-	project string
-	path    string
+	agent       string
+	project     string
+	projectPath string
+	path        string
 }
 
 type scanOut struct {
@@ -68,34 +70,109 @@ type scanOut struct {
 	ce   cacheEntry
 }
 
-// Scan reads every project directory under root and returns the session list.
-// Files whose size and modification time match the cache are not re-read.
+// Scan reads every project directory under a Claude Code root and returns the
+// session list. Files whose size and modification time match the cache are not
+// re-read.
 func Scan(root, cachePath string) ([]Project, *indexCache, error) {
-	dirs, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return nil, loadIndexCache(cachePath), nil
-	}
-	if err != nil {
-		return nil, loadIndexCache(cachePath), err
-	}
+	return ScanSources([]Source{{Agent: AgentClaude, Root: root}}, cachePath)
+}
+
+// ScanSources reads every configured tool's history folder and returns the
+// merged, per-project session list. Sessions carry their Agent so the UI can
+// tag and filter them.
+func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, error) {
 	cache := loadIndexCache(cachePath)
 	var jobs []scanJob
-	projectPaths := map[string]string{}
-	for _, d := range dirs {
-		if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+	var firstErr error
+	threadNames := map[string]map[string]string{}
+	for _, src := range sources {
+		if src.Root == "" {
 			continue
 		}
-		pdir := filepath.Join(root, d.Name())
-		files, err := os.ReadDir(pdir)
-		if err != nil {
-			continue
-		}
-		projectPaths[d.Name()] = pdir
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") || strings.HasPrefix(f.Name(), ".") {
+		switch src.Agent {
+		case AgentClaude:
+			dirs, err := os.ReadDir(src.Root)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
-			jobs = append(jobs, scanJob{project: d.Name(), path: filepath.Join(pdir, f.Name())})
+			for _, d := range dirs {
+				if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+					continue
+				}
+				pdir := filepath.Join(src.Root, d.Name())
+				files, err := os.ReadDir(pdir)
+				if err != nil {
+					continue
+				}
+				for _, f := range files {
+					if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") || strings.HasPrefix(f.Name(), ".") {
+						continue
+					}
+					jobs = append(jobs, scanJob{agent: src.Agent, project: d.Name(), path: filepath.Join(pdir, f.Name())})
+				}
+			}
+		case AgentCodex:
+			if src.IndexPath != "" {
+				if names := loadCodexThreadNames(src.IndexPath); len(names) > 0 {
+					threadNames[src.Agent] = names
+				}
+			}
+			_ = filepath.WalkDir(src.Root, func(path string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if path != src.Root && strings.HasPrefix(d.Name(), ".") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if !strings.HasSuffix(d.Name(), ".jsonl") || strings.HasPrefix(d.Name(), ".") {
+					return nil
+				}
+				jobs = append(jobs, scanJob{agent: src.Agent, path: path})
+				return nil
+			})
+		case AgentGemini, AgentQwen:
+			dirs, err := os.ReadDir(src.Root)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			for _, d := range dirs {
+				if !d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+					continue
+				}
+				projDir := filepath.Join(src.Root, d.Name())
+				chats := filepath.Join(projDir, "chats")
+				files, err := os.ReadDir(chats)
+				if err != nil {
+					continue
+				}
+				projPath := readProjectRoot(filepath.Join(projDir, ".project_root"))
+				for _, f := range files {
+					if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") || strings.HasPrefix(f.Name(), ".") {
+						continue
+					}
+					jobs = append(jobs, scanJob{
+						agent:       src.Agent,
+						project:     d.Name(),
+						projectPath: projPath,
+						path:        filepath.Join(chats, f.Name()),
+					})
+				}
+			}
 		}
 	}
 	results := make([]scanOut, len(jobs))
@@ -123,7 +200,7 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 				next++
 				mu.Unlock()
 				j := jobs[i]
-				out, ok := scanOne(j.project, j.path, cache)
+				out, ok := scanOne(j, cache, threadNames[j.agent])
 				if ok {
 					results[i] = out
 				}
@@ -133,6 +210,8 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 	wg.Wait()
 
 	newCache := &indexCache{Version: indexCacheVersion, Entries: make(map[string]cacheEntry, len(jobs))}
+	// Group sessions by their real working directory, so one project holds
+	// Claude Code, Codex, Gemini, ... sessions from that same folder.
 	byProject := map[string][]SessionMeta{}
 	for i, j := range jobs {
 		out := results[i]
@@ -140,7 +219,8 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 			continue
 		}
 		newCache.Entries[j.path] = out.ce
-		byProject[j.project] = append(byProject[j.project], out.meta)
+		key := projectKey(&out.meta, j.project)
+		byProject[key] = append(byProject[key], out.meta)
 	}
 	saveIndexCache(cachePath, newCache)
 
@@ -159,27 +239,73 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 			}
 			return ti.After(tj)
 		})
-		cwd := ""
-		for _, s := range sessions {
-			if s.CWD != "" {
-				cwd = s.CWD
-				break
+		for i := range sessions {
+			sessions[i].ProjectDir = dir
+		}
+		path := dir
+		if !filepath.IsAbs(path) {
+			for _, s := range sessions {
+				if s.CWD != "" {
+					path = s.CWD
+					break
+				}
 			}
 		}
-		path := cwd
-		if path == "" {
-			path = decodeProjectDir(dir)
+		name := ""
+		if path != "" {
+			name = filepath.Base(path)
 		}
-		name := filepath.Base(path)
 		if name == "." || name == "/" || name == "" {
 			name = dir
 		}
-		projects = append(projects, Project{Dir: dir, Path: path, Name: name, Sessions: sessions})
+		projects = append(projects, Project{Dir: dir, Path: path, Name: name, Agents: projectAgents(sessions), Sessions: sessions})
 	}
 	sort.Slice(projects, func(i, j int) bool {
 		return latestOf(projects[i]).After(latestOf(projects[j]))
 	})
 	return projects, newCache, nil
+}
+
+// projectKey returns the canonical project identity of a session: its working
+// directory when known, else a decoded/fallback key scoped to the tool.
+func projectKey(meta *SessionMeta, jobProject string) string {
+	if cwd := strings.TrimSpace(meta.CWD); cwd != "" {
+		return filepath.Clean(cwd)
+	}
+	switch meta.Agent {
+	case AgentClaude:
+		if meta.ProjectDir != "" {
+			return filepath.Clean(decodeProjectDir(meta.ProjectDir))
+		}
+		return filepath.Clean(decodeProjectDir(jobProject))
+	default:
+		if meta.ProjectDir != "" {
+			return meta.ProjectDir
+		}
+		return jobProject
+	}
+}
+
+// projectAgents lists the distinct tools that contributed sessions to a
+// project, in the canonical agent order.
+func projectAgents(sessions []SessionMeta) []string {
+	seen := map[string]bool{}
+	for _, s := range sessions {
+		if s.Agent != "" {
+			seen[s.Agent] = true
+		}
+	}
+	var out []string
+	for _, a := range agentOrder {
+		if seen[a] {
+			out = append(out, a)
+			delete(seen, a)
+		}
+	}
+	for a := range seen {
+		out = append(out, a)
+	}
+	return out
 }
 
 func latestOf(p Project) time.Time {
@@ -200,17 +326,36 @@ func decodeProjectDir(dir string) string {
 	return dir
 }
 
-func scanOne(projectDir, path string, cache *indexCache) (scanOut, bool) {
-	st, err := os.Stat(path)
+func scanOne(j scanJob, cache *indexCache, threadNames map[string]string) (scanOut, bool) {
+	st, err := os.Stat(j.path)
 	if err != nil {
 		return scanOut{}, false
 	}
-	if ce, ok := cache.Entries[path]; ok && ce.Size == st.Size() && ce.ModTime == st.ModTime().UnixNano() {
-		ce.Meta.ProjectDir = projectDir
-		ce.Meta.Path = path
+	if ce, ok := cache.Entries[j.path]; ok && ce.Size == st.Size() && ce.ModTime == st.ModTime().UnixNano() && ce.Meta.Agent == j.agent {
+		ce.Meta.Path = j.path
 		return scanOut{meta: ce.Meta, ce: ce}, true
 	}
-	meta := parseIndex(projectDir, path, st)
+	var meta SessionMeta
+	switch j.agent {
+	case AgentClaude:
+		meta = parseIndex(j.project, j.path, st)
+		meta.Agent = AgentClaude
+	case AgentCodex:
+		meta = parseCodexIndex(j.path, st, threadNames)
+	case AgentGemini, AgentQwen:
+		meta = parseGeminiIndex(j.agent, j.path, st, j.project, j.projectPath)
+	default:
+		return scanOut{}, false
+	}
+	if meta.Agent == "" {
+		meta.Agent = j.agent
+	}
+	if meta.Path == "" {
+		return scanOut{}, false
+	}
+	if meta.ProjectDir == "" {
+		meta.ProjectDir = j.project
+	}
 	return scanOut{meta: meta, ce: cacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Meta: meta}}, true
 }
 
@@ -278,6 +423,7 @@ func promptText(raw json.RawMessage) (string, bool) {
 func parseIndex(projectDir, path string, st os.FileInfo) SessionMeta {
 	meta := SessionMeta{
 		ID:         strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		Agent:      AgentClaude,
 		ProjectDir: projectDir,
 		Path:       path,
 		ModTime:    st.ModTime(),

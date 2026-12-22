@@ -29,6 +29,14 @@ func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
 	return accentColor(t).WithAlpha(alpha)
 }
 
+// agentBadge is the small colored icon tag that marks which AI tool a
+// project, session or search hit belongs to.
+func agentBadge(t gfx.Theme, agent string) ui.Box {
+	return ui.Row().Size(16, 16).Radius(4).Background(agentColor(agent)).Center().Shrink(0).Children(func() {
+		ui.Icon(agentIcon(agent)).Size(10, 10).Color(gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 1})
+	})
+}
+
 func islandCard(t gfx.Theme) ui.Box {
 	return ui.Column().Radius(paneRadius).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).Clip()
 }
@@ -128,7 +136,7 @@ func expandLabel(closed, open string, expanded bool) string {
 }
 
 // View paints the history page. It is called by the window page function while
-// the Claude history tab is active.
+// the AI history tab is active.
 func (m *Model) View() {
 	if m.projectSplit.Dragging() || m.listSplit.Dragging() {
 		if !m.wasSplitting {
@@ -165,15 +173,16 @@ func (m *Model) View() {
 }
 
 func (m *Model) projectPane(t gfx.Theme) {
+	visible := m.projects
 	sessionCount := 0
-	for _, p := range m.projects {
+	for _, p := range visible {
 		sessionCount += len(p.Sessions)
 	}
 	islandCard(t).Width(m.projectSplit.Pos).Shrink(0).FillHeight().Children(func() {
 		ui.Row().FillWidth().PadSides(12, 8, 8, 12).Gap(8).Items(ui.Center).Children(func() {
-			ui.Text("Claude 历史").FontSize(13).Bold()
+			ui.Text("AI 历史").FontSize(13).Bold()
 			ui.Spacer()
-			if ui.Button("刷新").XSmall().Outline().Tooltip("重新扫描 ~/.claude/projects").Clicked() {
+			if ui.Button("刷新").XSmall().Outline().Tooltip("重新扫描 Claude Code / Codex / Gemini 等 AI 工具历史").Clicked() {
 				m.Refresh()
 			}
 		})
@@ -201,13 +210,17 @@ func (m *Model) projectPane(t gfx.Theme) {
 		if len(m.projects) == 0 {
 			ui.Column().Grow(1).FillWidth().Pad(16).Items(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
 				ui.Text("没有找到会话").FontSize(12).Bold()
-				ui.Wrap("历史来自 " + m.root).FontSize(11).Muted().OverflowWrap(ui.OverflowWrapAnywhere).TextCenter()
+				ui.Wrap("历史来自 " + m.rootsHint).FontSize(11).Muted().OverflowWrap(ui.OverflowWrapAnywhere).TextCenter()
 			})
 			return
 		}
 		ui.Scroll().Grow(1).FillWidth().PadSides(6, 6, 8, 6).Gap(1).Children(func() {
-			m.projectRow(t, "", "全部项目", "所有 Claude Code 项目", sessionCount)
-			for _, p := range m.projects {
+			allSub := "所有 AI 编程工具的项目"
+			if m.agentFilter != "" {
+				allSub = "所有 " + agentLabel(m.agentFilter) + " 项目"
+			}
+			m.projectRow(t, "", "全部项目", allSub, sessionCount)
+			for _, p := range visible {
 				path := p.Path
 				if path == "" {
 					path = p.Dir
@@ -257,6 +270,14 @@ func (m *Model) sessionPane(t gfx.Theme) {
 				ui.Text(fmt.Sprintf("%d 个", count)).FontSize(10).Muted()
 			}
 		})
+		if choices, label := m.AgentChoices(); len(choices) > 1 {
+			ui.Row().FillWidth().PadSides(8, 8, 0, 8).Gap(6).Items(ui.Center).Children(func() {
+				sel := ui.Select(&m.agentFilter, choices, label).Small().Label("按AI工具过滤").FillWidth()
+				if sel.Changed() {
+					m.onAgentFilterChanged()
+				}
+			})
+		}
 		ui.Row().FillWidth().PadSides(8, 8, 8, 8).Gap(6).Items(ui.Center).Children(func() {
 			search := ui.TextField(&m.searchQuery, "搜索全部会话", "搜索全部会话…").Small().Grow(1)
 			if search.Changed() {
@@ -297,11 +318,14 @@ func (m *Model) sessionPane(t gfx.Theme) {
 			msg := "没有找到会话"
 			if m.projectFilter != "" {
 				msg = "这个项目没有会话"
+				if m.agentFilter != "" {
+					msg = "这个项目没有 " + agentLabel(m.agentFilter) + " 的会话"
+				}
 			}
 			ui.Column().Grow(1).FillWidth().Pad(16).Items(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
 				ui.Text(msg).FontSize(12).Bold()
 				if m.projectFilter == "" {
-					ui.Wrap("历史来自 " + m.root).FontSize(11).Muted().OverflowWrap(ui.OverflowWrapAnywhere).TextCenter()
+					ui.Wrap("历史来自 " + m.rootsHint).FontSize(11).Muted().OverflowWrap(ui.OverflowWrapAnywhere).TextCenter()
 				}
 			})
 			return
@@ -348,8 +372,11 @@ func (m *Model) sessionRows(t gfx.Theme) {
 		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(8).MarginSides(4, 4, 1, 4).
 			Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Children(func() {
 			ui.Column().FillWidth().Gap(2).Children(func() {
-				ui.Paragraph(meta.DisplayTitle(), 1).FontSize(12).Color(t.Foreground)
-				sub := formatTime(sessionStart(meta)) + fmt.Sprintf(" · %d 条", meta.UserCount+meta.AssistantCount)
+				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					agentBadge(t, meta.Agent)
+					ui.Paragraph(meta.DisplayTitle(), 1).FontSize(12).Color(t.Foreground).Grow(1)
+				})
+				sub := agentShortLabel(meta.Agent) + " · " + formatTime(sessionStart(meta)) + fmt.Sprintf(" · %d 条", meta.UserCount+meta.AssistantCount)
 				if tok := meta.Usage.Total(); tok > 0 {
 					sub += " · " + formatCompact(tok) + " tok"
 				}
@@ -434,8 +461,12 @@ func (m *Model) searchResultsList(t gfx.Theme) {
 		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(8).MarginSides(4, 4, 1, 4).
 			Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Children(func() {
 			ui.Column().FillWidth().Gap(2).Children(func() {
-				ui.Paragraph(hit.Title, 1).FontSize(12).Color(t.Foreground)
+				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					agentBadge(t, hit.Agent)
+					ui.Paragraph(hit.Title, 1).FontSize(12).Color(t.Foreground).Grow(1)
+				})
 				ui.Row().Gap(6).Items(ui.Center).Children(func() {
+					ui.Text(agentShortLabel(hit.Agent)).FontSize(10).Color(agentColor(hit.Agent))
 					ui.Text(hit.Project).FontSize(10).Muted()
 					ui.Text(hit.Field).FontSize(10).Color(accentColor(t))
 					if hit.EntryIndex >= 0 {
@@ -469,7 +500,7 @@ func (m *Model) centerPane(t gfx.Theme) {
 		if m.selectedID == "" {
 			ui.Column().Grow(1).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
 				ui.Text("从中间列表选择会话查看对话").FontSize(15).Bold()
-				ui.Text("支持消息正文、思考过程、工具调用、文件修改与子代理").FontSize(12).Muted()
+				ui.Text("支持 Claude Code、Codex、Gemini CLI、Qwen Code 的消息、思考、工具调用与文件修改").FontSize(12).Muted()
 			})
 			return
 		}
@@ -486,9 +517,19 @@ func (m *Model) centerPane(t gfx.Theme) {
 		}
 		ui.Row().FillWidth().PadSides(14, 10, 10, 14).Gap(8).Items(ui.Center).Children(func() {
 			ui.Column().Grow(1).Gap(2).Children(func() {
-				ui.Paragraph(title, 1).FontSize(14).Bold().Color(t.Foreground)
+				ui.Row().Gap(6).Items(ui.Center).Children(func() {
+					if meta != nil && meta.Agent != "" {
+						agentBadge(t, meta.Agent)
+					}
+					ui.Paragraph(title, 1).FontSize(14).Bold().Color(t.Foreground).Grow(1)
+				})
 				sub := projectPath
 				if meta != nil {
+					prefix := agentLabel(meta.Agent)
+					if sub != "" {
+						prefix += " · " + sub
+					}
+					sub = prefix
 					if tm := formatTime(sessionStart(*meta)); tm != "" {
 						sub += " · " + tm
 					}

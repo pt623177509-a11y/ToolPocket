@@ -1201,25 +1201,14 @@ func sourcesChanged(svc Service) bool {
 
 // portHolder describes the process listening on port, best effort.
 func portHolder(port int) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", fmt.Sprintf("-iTCP:%d", port), "-sTCP:LISTEN", "-t").Output()
-	if err != nil {
+	h := portHolderInfo(port)
+	if h.PID <= 0 {
 		return ""
 	}
-	pid := strings.TrimSpace(strings.Split(strings.TrimSpace(string(out)), "\n")[0])
-	if pid == "" {
-		return ""
+	if h.Command == "" {
+		return " (pid " + strconv.Itoa(h.PID) + ")"
 	}
-	name, err := exec.CommandContext(ctx, "/bin/ps", "-p", pid, "-o", "comm=").Output()
-	if err != nil {
-		return " (pid " + pid + ")"
-	}
-	comm := strings.TrimSpace(string(name))
-	if len(comm) > 80 {
-		comm = comm[len(comm)-80:]
-	}
-	return " (pid " + pid + ": " + comm + ")"
+	return " (pid " + strconv.Itoa(h.PID) + ": " + h.Command + ")"
 }
 
 // splitArgs splits a command line into arguments, honouring single and double
@@ -1564,55 +1553,6 @@ func (e *Engine) watchPorts(ctx context.Context, rt *Runtime, svcID string, pid 
 			e.invalidate()
 		}
 	}
-}
-
-// listenPorts returns the TCP ports in LISTEN state owned by the process group
-// whose id equals pgid (Setpgid makes pgid == the started pid).
-func listenPorts(pgid int) []int {
-	out, err := exec.Command("/bin/ps", "-axo", "pid=,pgid=").Output()
-	if err != nil {
-		return nil
-	}
-	var pids []string
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 && f[1] == strconv.Itoa(pgid) {
-			pids = append(pids, f[0])
-		}
-	}
-	if len(pids) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	out, err = exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", strings.Join(pids, ","), "-iTCP", "-sTCP:LISTEN", "-Fn").Output()
-	if err != nil {
-		return nil
-	}
-	seen := map[int]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.HasPrefix(line, "n") {
-			continue
-		}
-		addr := line[1:]
-		i := strings.LastIndex(addr, ":")
-		if i < 0 {
-			continue
-		}
-		p, err := strconv.Atoi(addr[i+1:])
-		if err == nil && p > 0 {
-			seen[p] = true
-		}
-	}
-	if len(seen) == 0 {
-		return nil
-	}
-	ports := make([]int, 0, len(seen))
-	for p := range seen {
-		ports = append(ports, p)
-	}
-	sort.Ints(ports)
-	return ports
 }
 
 func equalInts(a, b []int) bool {

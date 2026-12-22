@@ -8,6 +8,7 @@ import (
 
 // SearchHit is one match in the global session search.
 type SearchHit struct {
+	Agent      string
 	ProjectDir string
 	SessionID  string
 	Title      string
@@ -96,9 +97,9 @@ func SearchAll(projects []Project, query string, limit int) []SearchHit {
 			s := all[idx]
 			var out []SearchHit
 			if strings.Contains(strings.ToLower(s.meta.DisplayTitle()), q) {
-				out = append(out, SearchHit{ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(), Project: s.project.Name, EntryIndex: -1, Role: "标题", Field: "标题", Snippet: s.meta.DisplayTitle()})
+				out = append(out, SearchHit{Agent: s.meta.Agent, ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(), Project: s.project.Name, EntryIndex: -1, Role: "标题", Field: "标题", Snippet: s.meta.DisplayTitle()})
 			}
-			tr, err := ParseSession(s.meta.Path)
+			tr, err := ParseSessionAgent(s.meta.Agent, s.meta.Path)
 			if err == nil {
 				perSession := 0
 				for _, e := range tr.Entries {
@@ -120,7 +121,7 @@ func SearchAll(projects []Project, query string, limit int) []SearchHit {
 						}
 					}
 					out = append(out, SearchHit{
-						ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(),
+						Agent: s.meta.Agent, ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(),
 						Project: s.project.Name, EntryIndex: e.Index, Role: role, Field: field,
 						Snippet: snippetAround(e.Search, q, 60),
 					})

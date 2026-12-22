@@ -56,13 +56,17 @@ func typeLabel(kind string) string {
 	return kind
 }
 
-// Model is the Claude Code history page.
+// Model is the AI history page (Claude Code, Codex, Gemini CLI, ...).
 type Model struct {
-	root       string
-	cachePath  string
-	prefsPath  string
-	post       func(func())
-	invalidate func()
+	root        string
+	sources     []Source
+	rootsHint   string
+	agentFilter string
+	allProjects []Project
+	cachePath   string
+	prefsPath   string
+	post        func(func())
+	invalidate  func()
 
 	projects []Project
 	scanned  bool
@@ -124,15 +128,30 @@ type Model struct {
 	toaster ui.Toaster
 }
 
-// New builds the history page. post delivers updates from background work to
-// the window thread; invalidate asks for a repaint.
+// New builds a Claude Code-only history page. post delivers updates from
+// background work to the window thread; invalidate asks for a repaint.
 func New(root, cachePath, prefsPath string, post func(func()), invalidate func()) *Model {
-	if root == "" {
+	return NewWithRoots(Roots{Claude: root}, cachePath, prefsPath, post, invalidate)
+}
+
+// NewWithRoots builds the AI history page over every configured tool root.
+func NewWithRoots(roots Roots, cachePath, prefsPath string, post func(func()), invalidate func()) *Model {
+	if roots.Claude == "" {
 		home, _ := os.UserHomeDir()
-		root = filepath.Join(home, ".claude", "projects")
+		roots.Claude = filepath.Join(home, ".claude", "projects")
+	}
+	sources := roots.sources()
+	root := roots.Claude
+	var hints []string
+	for _, src := range sources {
+		if src.Root != "" {
+			hints = append(hints, src.Root)
+		}
 	}
 	m := &Model{
 		root:           root,
+		sources:        sources,
+		rootsHint:      strings.Join(hints, "、"),
 		cachePath:      cachePath,
 		prefsPath:      prefsPath,
 		post:           post,
@@ -161,6 +180,9 @@ func New(root, cachePath, prefsPath string, post func(func()), invalidate func()
 		}
 	}
 	m.projectFilter = m.prefs.ProjectFilter
+	if isKnownAgent(m.prefs.AgentFilter) {
+		m.agentFilter = m.prefs.AgentFilter
+	}
 	m.sessionList.NoTypeahead = true
 	m.resultList.NoTypeahead = true
 	m.transcriptList.NoTypeahead = true
@@ -191,6 +213,7 @@ func (m *Model) SavePrefs() {
 	m.prefs.ProjectWidth = m.projectSplit.Pos
 	m.prefs.ListWidth = m.listSplit.Pos
 	m.prefs.ProjectFilter = m.projectFilter
+	m.prefs.AgentFilter = m.agentFilter
 	hidden := make([]string, 0, len(m.hiddenTypes))
 	for _, kind := range typeFilterOrder {
 		if m.hiddenTypes[kind] {
@@ -241,7 +264,7 @@ func (m *Model) Activate() {
 
 // ReloadSync scans synchronously (used by tests).
 func (m *Model) ReloadSync() error {
-	projects, _, err := Scan(m.root, m.cachePath)
+	projects, _, err := ScanSources(m.sources, m.cachePath)
 	if err != nil {
 		return err
 	}
@@ -250,15 +273,102 @@ func (m *Model) ReloadSync() error {
 }
 
 func (m *Model) applyProjects(projects []Project, errMsg string) {
-	m.projects = projects
+	m.allProjects = projects
 	m.scanErr = errMsg
 	m.scanned = true
 	m.scanning = false
+	m.projects = m.allProjects
 	// Drop a filter naming a project that no longer exists.
 	if m.projectFilter != "" && !m.hasProjectDir(m.projectFilter) {
 		m.projectFilter = ""
 	}
 	m.rebuildRows()
+}
+
+// sessionsFor returns a project's sessions that pass the AI tool filter.
+func (m *Model) sessionsFor(p Project) []SessionMeta {
+	if m.agentFilter == "" {
+		return p.Sessions
+	}
+	var out []SessionMeta
+	for _, s := range p.Sessions {
+		if s.Agent == m.agentFilter {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// projectWithSessions returns a copy of p holding only the filtered sessions.
+func (m *Model) projectWithSessions(p Project) Project {
+	sessions := m.sessionsFor(p)
+	fp := p
+	fp.Sessions = sessions
+	fp.Agents = projectAgents(sessions)
+	return fp
+}
+
+// AgentFilter returns the selected AI tool ("" = all).
+func (m *Model) AgentFilter() string { return m.agentFilter }
+
+// SetAgentFilter filters projects and sessions to one tool ("" = all).
+func (m *Model) SetAgentFilter(agent string) {
+	if agent != "" && !isKnownAgent(agent) {
+		return
+	}
+	if m.agentFilter == agent {
+		return
+	}
+	m.agentFilter = agent
+	m.projects = m.allProjects
+	if m.projectFilter != "" && !m.hasProjectDir(m.projectFilter) {
+		m.projectFilter = ""
+	}
+	m.rebuildRows()
+	if strings.TrimSpace(m.searchQuery) != "" {
+		m.SearchSync(m.searchQuery)
+	}
+	m.SavePrefs()
+}
+
+func (m *Model) onAgentFilterChanged() {
+	m.projects = m.allProjects
+	if m.projectFilter != "" && !m.hasProjectDir(m.projectFilter) {
+		m.projectFilter = ""
+	}
+	m.rebuildRows()
+	if strings.TrimSpace(m.searchQuery) != "" {
+		m.onSearchChanged()
+	}
+	m.SavePrefs()
+}
+
+// AgentCount returns how many sessions a tool has across all projects.
+func (m *Model) AgentCount(agent string) int {
+	n := 0
+	for _, p := range m.allProjects {
+		for _, s := range p.Sessions {
+			if agent == "" || s.Agent == agent {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// AgentChoices returns the select options for the tool filter and their labels.
+func (m *Model) AgentChoices() ([]string, func(string) string) {
+	choices := []string{""}
+	for _, agent := range agentOrder {
+		if m.AgentCount(agent) > 0 || agent == m.agentFilter {
+			choices = append(choices, agent)
+		}
+	}
+	labels := map[string]string{"": "全部工具"}
+	for _, agent := range agentOrder {
+		labels[agent] = fmt.Sprintf("%s (%d)", agentLabel(agent), m.AgentCount(agent))
+	}
+	return choices, func(agent string) string { return labels[agent] }
 }
 
 // selectProject chooses a project for the middle session list; "" shows all.
@@ -275,7 +385,7 @@ func (m *Model) selectProject(dir string) {
 func (m *Model) ProjectFilter() string { return m.projectFilter }
 
 func (m *Model) hasProjectDir(dir string) bool {
-	for _, p := range m.projects {
+	for _, p := range m.allProjects {
 		if p.Dir == dir {
 			return true
 		}
@@ -286,9 +396,10 @@ func (m *Model) hasProjectDir(dir string) bool {
 func (m *Model) startScan() {
 	m.scanGen++
 	gen := m.scanGen
-	root, cachePath := m.root, m.cachePath
+	cachePath := m.cachePath
+	sources := m.sources
 	go func() {
-		projects, _, err := Scan(root, cachePath)
+		projects, _, err := ScanSources(sources, cachePath)
 		msg := ""
 		if err != nil {
 			msg = err.Error()
@@ -317,26 +428,34 @@ func (m *Model) Refresh() {
 }
 
 func (m *Model) findMeta(id, projectDir string) (SessionMeta, bool) {
+	var fallback SessionMeta
+	found := false
 	for _, p := range m.projects {
-		if projectDir != "" && p.Dir != projectDir {
-			continue
-		}
 		for _, s := range p.Sessions {
-			if s.ID == id {
+			if s.ID != id {
+				continue
+			}
+			if projectDir == "" || p.Dir == projectDir {
 				return s, true
+			}
+			// Old preferences stored a tool-specific key; fall back to the
+			// session id so a saved session still restores.
+			if !found {
+				fallback, found = s, true
 			}
 		}
 	}
-	return SessionMeta{}, false
+	return fallback, found
 }
 
 func (m *Model) rebuildRows() {
 	m.rows = m.rows[:0]
 	key := 0
-	for _, p := range m.projects {
-		if m.projectFilter != "" && p.Dir != m.projectFilter {
+	for _, raw := range m.projects {
+		if m.projectFilter != "" && raw.Dir != m.projectFilter {
 			continue
 		}
+		p := m.projectWithSessions(raw)
 		if len(p.Sessions) == 0 {
 			continue
 		}
@@ -372,10 +491,13 @@ func (m *Model) SelectSync(meta SessionMeta) error {
 	m.subagentEr = map[string]string{}
 	m.findMatches = nil
 	m.findPos = 0
-	tr, err := ParseSession(meta.Path)
+	tr, err := ParseSessionAgent(meta.Agent, meta.Path)
 	if err != nil {
 		m.loadErr = err.Error()
 		return err
+	}
+	if tr.Title == "" && meta.Title != "" {
+		tr.Title = meta.Title
 	}
 	m.transcript = tr
 	m.rebuildVisible()
@@ -408,8 +530,10 @@ func (m *Model) startLoad(meta SessionMeta, jumpEntry, jumpBlock int) {
 	m.jumpBlock = jumpBlock
 	m.rebuildRows()
 	path := meta.Path
+	agent := meta.Agent
+	metaTitle := meta.Title
 	go func() {
-		tr, err := ParseSession(path)
+		tr, err := ParseSessionAgent(agent, path)
 		m.postUI(func() {
 			if m.loadGen != gen {
 				return
@@ -418,6 +542,9 @@ func (m *Model) startLoad(meta SessionMeta, jumpEntry, jumpBlock int) {
 			if err != nil {
 				m.loadErr = err.Error()
 				return
+			}
+			if tr.Title == "" && metaTitle != "" {
+				tr.Title = metaTitle
 			}
 			m.transcript = tr
 			m.rebuildVisible()
@@ -483,9 +610,20 @@ func (m *Model) applyJump() {
 	}
 }
 
-// ResumeCommand builds the shell command that resumes the session.
+// ResumeCommand builds the shell command that resumes the session in its own
+// tool.
 func (m *Model) ResumeCommand(meta SessionMeta) string {
-	cmd := "claude --resume " + meta.ID
+	var cmd string
+	switch meta.Agent {
+	case AgentCodex:
+		cmd = "codex resume " + meta.ID
+	case AgentGemini:
+		cmd = "gemini --resume " + meta.ID
+	case AgentQwen:
+		cmd = "qwen --resume " + meta.ID
+	default:
+		cmd = "claude --resume " + meta.ID
+	}
 	if cwd := strings.TrimSpace(meta.CWD); cwd != "" {
 		return "cd '" + strings.ReplaceAll(cwd, "'", `'\''`) + "' && " + cmd
 	}
@@ -640,6 +778,22 @@ func (m *Model) Transcript() *Transcript { return m.transcript }
 // Projects returns the scanned projects.
 func (m *Model) Projects() []Project { return m.projects }
 
+// filteredProjects returns projects whose sessions are narrowed to the chosen
+// AI tool, for global search.
+func (m *Model) filteredProjects() []Project {
+	if m.agentFilter == "" {
+		return m.projects
+	}
+	var out []Project
+	for _, p := range m.projects {
+		fp := m.projectWithSessions(p)
+		if len(fp.Sessions) > 0 {
+			out = append(out, fp)
+		}
+	}
+	return out
+}
+
 // SearchSync runs the global search synchronously (tests).
 func (m *Model) SearchSync(query string) {
 	m.searchQuery = query
@@ -651,7 +805,7 @@ func (m *Model) SearchSync(query string) {
 		m.searching = false
 		return
 	}
-	m.searchResults = SearchAll(m.projects, q, 80)
+	m.searchResults = SearchAll(m.filteredProjects(), q, 80)
 	m.searched = true
 	m.searching = false
 }
@@ -668,7 +822,7 @@ func (m *Model) onSearchChanged() {
 	}
 	m.searching = true
 	m.searched = false
-	projects := m.projects
+	projects := m.filteredProjects()
 	go func() {
 		time.Sleep(180 * time.Millisecond)
 		res := SearchAll(projects, q, 80)

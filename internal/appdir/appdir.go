@@ -1,5 +1,5 @@
 // Package appdir resolves the shared data locations used by ToolPocket and
-// by each standalone app (Ignite, VivaAPI, Claude 历史).
+// by each standalone app (Ignite, VivaAPI, AI 历史).
 //
 // All user data lives under one folder — iCloud Drive/ToolPocket when
 // iCloud Drive is available, otherwise Application Support/ToolPocket — so
@@ -30,9 +30,9 @@ type Paths struct {
 	VivaAPIWorkspace string
 	// IgniteDir holds services.json, ui.json, logs and cache.
 	IgniteDir string
-	// HistoryCache is the Claude history session index cache.
+	// HistoryCache is the AI history session index cache.
 	HistoryCache string
-	// HistoryPrefs is the Claude history page preferences.
+	// HistoryPrefs is the AI history page preferences.
 	HistoryPrefs string
 	// ToolboxPrefs is the toolbox tool order and sidebar width.
 	ToolboxPrefs string
@@ -40,6 +40,12 @@ type Paths struct {
 	SettingsPath string
 	// ClaudeRoot is the local ~/.claude/projects folder.
 	ClaudeRoot string
+	// CodexRoot is the local ~/.codex/sessions folder.
+	CodexRoot string
+	// GeminiRoot is the local ~/.gemini/tmp folder.
+	GeminiRoot string
+	// QwenRoot is the local ~/.qwen/tmp folder.
+	QwenRoot string
 }
 
 // Default resolves and creates the shared folders, migrating data from the
@@ -74,6 +80,9 @@ func Default() Paths {
 		ToolboxPrefs:     filepath.Join(root, "toolbox.json"),
 		SettingsPath:     filepath.Join(root, "settings.json"),
 		ClaudeRoot:       filepath.Join(home, ".claude", "projects"),
+		CodexRoot:        filepath.Join(home, ".codex", "sessions"),
+		GeminiRoot:       filepath.Join(home, ".gemini", "tmp"),
+		QwenRoot:         filepath.Join(home, ".qwen", "tmp"),
 	}
 	_ = os.MkdirAll(filepath.Join(root, "vivaapi"), 0o700)
 	_ = os.MkdirAll(p.IgniteDir, 0o700)

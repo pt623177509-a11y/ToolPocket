@@ -39,6 +39,9 @@ type paths struct {
 	toolboxPrefs string
 	settingsPath string
 	claudeRoot   string
+	codexRoot    string
+	geminiRoot   string
+	qwenRoot     string
 }
 
 type model struct {
@@ -92,6 +95,9 @@ func defaultPaths() paths {
 		toolboxPrefs: p.ToolboxPrefs,
 		settingsPath: p.SettingsPath,
 		claudeRoot:   p.ClaudeRoot,
+		codexRoot:    p.CodexRoot,
+		geminiRoot:   p.GeminiRoot,
+		qwenRoot:     p.QwenRoot,
 	}
 }
 
@@ -105,7 +111,12 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 			fn()
 		}
 	}
-	hist := history.New(p.claudeRoot, p.historyCache, p.historyPrefs, post, inv.Invalidate)
+	hist := history.NewWithRoots(history.Roots{
+		Claude: p.claudeRoot,
+		Codex:  p.codexRoot,
+		Gemini: p.geminiRoot,
+		Qwen:   p.qwenRoot,
+	}, p.historyCache, p.historyPrefs, post, inv.Invalidate)
 	pd := pdmaner.NewWithPrefs(filepath.Join(p.dataRoot, "pdma-files.json"))
 	box := toolbox.NewWithPrefs(p.toolboxPrefs)
 	s := loadSettings(p.settingsPath)
@@ -243,7 +254,7 @@ func (m *model) topTabs(t gfx.Theme) {
 			case tabPDMA:
 				return "Pdma"
 			case tabHistory:
-				return "Claude 历史"
+				return "AI 历史"
 			default:
 				return "工具箱"
 			}

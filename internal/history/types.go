@@ -25,6 +25,7 @@ func (u *TokenUsage) Add(v TokenUsage) {
 // SessionMeta is the cheap summary shown in the session list.
 type SessionMeta struct {
 	ID             string     `json:"id"`
+	Agent          string     `json:"agent,omitempty"`
 	ProjectDir     string     `json:"projectDir"`
 	Path           string     `json:"path"`
 	Title          string     `json:"title"`
@@ -62,11 +63,13 @@ func (s SessionMeta) DisplayTitle() string {
 	return "（未命名会话"
 }
 
-// Project is one directory under ~/.claude/projects.
+// Project is one working directory, merging sessions from every AI tool that
+// ran inside it. Its sessions carry their own Agent tag.
 type Project struct {
 	Dir      string
 	Path     string
 	Name     string
+	Agents   []string
 	Sessions []SessionMeta
 }
 
@@ -118,6 +121,7 @@ type Entry struct {
 // Transcript is the parsed conversation of one session file.
 type Transcript struct {
 	SessionID    string
+	Agent        string
 	Title        string
 	CWD          string
 	Entries      []Entry
@@ -143,5 +147,6 @@ type Prefs struct {
 	ProjectWidth  float32  `json:"projectWidth"`
 	ListWidth     float32  `json:"listWidth"`
 	ProjectFilter string   `json:"projectFilter"`
+	AgentFilter   string   `json:"agentFilter,omitempty"`
 	HiddenTypes   []string `json:"hiddenTypes,omitempty"`
 }

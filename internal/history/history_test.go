@@ -211,3 +211,278 @@ func TestTypeFiltersAndPersistence(t *testing.T) {
 		t.Fatal("unhidden types should stay visible after reload")
 	}
 }
+
+const codexFixtureID = "11111111-2222-3333-4444-555555555555"
+
+func writeCodexFixture(t *testing.T) (root string) {
+	t.Helper()
+	home := t.TempDir()
+	root = filepath.Join(home, "sessions")
+	day := filepath.Join(root, "2026", "12", "21")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`{"timestamp":"2026-12-21T08:00:00.000Z","type":"session_meta","payload":{"session_id":"` + codexFixtureID + `","id":"` + codexFixtureID + `","timestamp":"2026-12-21T08:00:00.000Z","cwd":"/tmp/codexdemo"}}`,
+		`{"timestamp":"2026-12-21T08:00:01.000Z","type":"turn_context","payload":{"cwd":"/tmp/codexdemo","model":"gpt-6-codex"}}`,
+		`{"timestamp":"2026-12-21T08:00:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/tmp/codexdemo</cwd>\n</environment_context>"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"请检查 codex 工具"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:04.000Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Codex 已处理"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:05.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"先查看参数"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:06.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"go\",\"test\",\"./...\"]}","call_id":"call_1"}}`,
+		`{"timestamp":"2026-12-21T08:00:07.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_text","text":"ok\n"}]}}`,
+		`{"timestamp":"2026-12-21T08:00:08.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"call_2","input":"*** Begin Patch\n*** Update File: /tmp/codexdemo/a.go\n@@\n-old\n+new\n*** End Patch\n"}}`,
+		`{"timestamp":"2026-12-21T08:00:09.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_2","output":[{"type":"input_text","text":"Success."}]}}`,
+		`{"timestamp":"2026-12-21T08:00:10.000Z","type":"token_usage_record","payload":{"response_id":"resp1","model":"gpt-6-codex","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":30}}}`,
+	}
+	path := filepath.Join(day, "rollout-2026-12-21T08-00-00-"+codexFixtureID+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := `{"id":"` + codexFixtureID + `","thread_name":"Codex 会话标题","updated_at":"2026-12-21T08:00:10Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func writeGeminiFixture(t *testing.T) (root string) {
+	t.Helper()
+	root = t.TempDir()
+	proj := filepath.Join(root, "abc123")
+	chats := filepath.Join(proj, "chats")
+	if err := os.MkdirAll(chats, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".project_root"), []byte("/tmp/gemdemo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := `{
+  "sessionId": "gem-1",
+  "startTime": "2026-12-21T09:00:00Z",
+  "lastUpdated": "2026-12-21T09:00:05Z",
+  "messages": [
+    {"id":"u1","timestamp":"2026-12-21T09:00:00Z","type":"user","content":"帮我看看 gemini 项目"},
+    {"id":"g1","timestamp":"2026-12-21T09:00:02Z","type":"gemini","model":"gemini-2.5-pro","content":"我来看看",
+     "thoughts":[{"subject":"思路","description":"先读文件"}],
+     "tokens":{"input":100,"cached":20,"output":10,"thoughts":5},
+     "toolCalls":[{"id":"tc1","name":"read_file","args":{"absolute_path":"/tmp/gem/readme.md"},"result":[{"functionResponse":{"name":"read_file","response":{"output":"file content"}}}],"status":"success"}]}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(chats, "session-1.json"), []byte(session), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestScanSourcesCodexAndGemini(t *testing.T) {
+	claudeRoot := filepath.Join(t.TempDir(), "none")
+	codexRoot := writeCodexFixture(t)
+	geminiRoot := writeGeminiFixture(t)
+	cache := filepath.Join(t.TempDir(), "idx.json")
+	projects, _, err := ScanSources([]Source{
+		{Agent: AgentClaude, Root: claudeRoot},
+		{Agent: AgentCodex, Root: codexRoot, IndexPath: filepath.Join(filepath.Dir(codexRoot), "session_index.jsonl")},
+		{Agent: AgentGemini, Root: geminiRoot},
+	}, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 2 {
+		t.Fatalf("projects = %+v", projects)
+	}
+	var codex, gemini *Project
+	for i := range projects {
+		if len(projects[i].Agents) != 1 {
+			continue
+		}
+		switch projects[i].Agents[0] {
+		case AgentCodex:
+			codex = &projects[i]
+		case AgentGemini:
+			gemini = &projects[i]
+		}
+	}
+	if codex == nil || gemini == nil {
+		t.Fatalf("missing agents: %+v", projects)
+	}
+	if codex.Name != "codexdemo" || len(codex.Sessions) != 1 {
+		t.Fatalf("codex project = %+v", codex)
+	}
+	cs := codex.Sessions[0]
+	if cs.Agent != AgentCodex || cs.Title != "Codex 会话标题" || cs.UserCount != 1 || cs.AssistantCount != 1 {
+		t.Fatalf("codex meta = %+v", cs)
+	}
+	if cs.Usage.Input != 800 || cs.Usage.Output != 30 || cs.Usage.CacheRead != 200 {
+		t.Fatalf("codex usage = %+v", cs.Usage)
+	}
+	if len(cs.Models) != 1 || cs.Models[0] != "gpt-6-codex" {
+		t.Fatalf("codex models = %v", cs.Models)
+	}
+	tr, err := ParseCodexSession(cs.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Agent != AgentCodex || len(tr.Entries) != 5 {
+		t.Fatalf("codex transcript entries = %d (%+v)", len(tr.Entries), tr.Entries)
+	}
+	var shell, patch *Block
+	thinking := false
+	for i := range tr.Entries {
+		for bi := range tr.Entries[i].Blocks {
+			b := &tr.Entries[i].Blocks[bi]
+			switch b.Kind {
+			case "thinking":
+				if b.Text == "先查看参数" {
+					thinking = true
+				}
+			case "tool_use":
+				if b.ToolName == "shell" {
+					shell = b
+				}
+				if b.ToolName == "apply_patch" {
+					patch = b
+				}
+			}
+		}
+	}
+	if !thinking || shell == nil || shell.Result != "ok\n" || shell.Summary != "go test ./..." {
+		t.Fatalf("codex tool parsing failed: thinking=%v shell=%+v", thinking, shell)
+	}
+	if patch == nil || patch.FilePath != "/tmp/codexdemo/a.go" || len(patch.Diff) == 0 {
+		t.Fatalf("codex patch = %+v", patch)
+	}
+	if tr.Title != "Codex 会话标题" || tr.CWD != "/tmp/codexdemo" {
+		t.Fatalf("codex transcript meta: title=%q cwd=%q", tr.Title, tr.CWD)
+	}
+
+	if gemini.Name != "gemdemo" || len(gemini.Sessions) != 1 {
+		t.Fatalf("gemini project = %+v", gemini)
+	}
+	gs := gemini.Sessions[0]
+	if gs.Agent != AgentGemini || gs.UserCount != 1 || gs.AssistantCount != 1 || gs.Prompt != "帮我看看 gemini 项目" {
+		t.Fatalf("gemini meta = %+v", gs)
+	}
+	if gs.Usage.Input != 80 || gs.Usage.Output != 15 || gs.Usage.CacheRead != 20 {
+		t.Fatalf("gemini usage = %+v", gs.Usage)
+	}
+	gtr, err := ParseGeminiSession(AgentGemini, gs.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gtr.Entries) != 2 || len(gtr.Entries[1].Blocks) != 3 {
+		t.Fatalf("gemini transcript = %+v", gtr.Entries)
+	}
+	tool := gtr.Entries[1].Blocks[2]
+	if tool.Kind != "tool_use" || tool.ToolName != "read_file" || tool.Result != "file content" {
+		t.Fatalf("gemini tool = %+v", tool)
+	}
+}
+
+func TestAgentFilterAndResumeCommands(t *testing.T) {
+	claudeRoot, _ := writeFixture(t)
+	codexRoot := writeCodexFixture(t)
+	geminiRoot := writeGeminiFixture(t)
+	cache := filepath.Join(t.TempDir(), "idx.json")
+	prefs := filepath.Join(t.TempDir(), "history.json")
+	m := NewWithRoots(Roots{Claude: claudeRoot, Codex: codexRoot, Gemini: geminiRoot}, cache, prefs, nil, nil)
+	if err := m.ReloadSync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Projects()) != 3 {
+		t.Fatalf("projects = %d, want 3", len(m.Projects()))
+	}
+	choices, labels := m.AgentChoices()
+	if len(choices) != 4 || labels(AgentCodex) != "Codex (1)" {
+		t.Fatalf("agent choices = %v", choices)
+	}
+	metaOf := func(agent string) SessionMeta {
+		t.Helper()
+		for _, p := range m.Projects() {
+			for _, s := range p.Sessions {
+				if s.Agent == agent {
+					return s
+				}
+			}
+		}
+		t.Fatalf("no session for %s", agent)
+		return SessionMeta{}
+	}
+	m.SetAgentFilter(AgentCodex)
+	// The project list is not filtered by tool; only the session rows are.
+	if len(m.Projects()) != 3 {
+		t.Fatalf("projects after tool filter = %d, want 3", len(m.Projects()))
+	}
+	if len(m.rows) != 2 || !m.rows[0].header || m.rows[1].header || m.rows[1].meta.Agent != AgentCodex {
+		t.Fatalf("rows after codex filter = %+v", m.rows)
+	}
+	if got := m.ResumeCommand(metaOf(AgentCodex)); got != "cd '/tmp/codexdemo' && codex resume "+codexFixtureID {
+		t.Fatalf("codex resume = %q", got)
+	}
+	m.SetAgentFilter(AgentGemini)
+	if len(m.rows) != 2 || !m.rows[0].header || m.rows[1].meta.Agent != AgentGemini {
+		t.Fatalf("rows after gemini filter = %+v", m.rows)
+	}
+	if got := m.ResumeCommand(metaOf(AgentGemini)); got != "cd '/tmp/gemdemo' && gemini --resume gem-1" {
+		t.Fatalf("gemini resume = %q", got)
+	}
+	// The filter is persisted.
+	m2 := NewWithRoots(Roots{Claude: claudeRoot, Codex: codexRoot, Gemini: geminiRoot}, cache, prefs, nil, nil)
+	if m2.AgentFilter() != AgentGemini {
+		t.Fatalf("agent filter after reload = %q", m2.AgentFilter())
+	}
+}
+
+func TestProjectsMergeAcrossAgents(t *testing.T) {
+	claudeRoot, _ := writeFixture(t) // cwd /tmp/demo
+	home := t.TempDir()
+	codexRoot := filepath.Join(home, "sessions")
+	day := filepath.Join(codexRoot, "2026", "12", "22")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`{"timestamp":"2026-12-22T08:00:00.000Z","type":"session_meta","payload":{"session_id":"22222222-2222-3333-4444-555555555555","cwd":"/tmp/demo"}}`,
+		`{"timestamp":"2026-12-22T08:00:01.000Z","type":"turn_context","payload":{"cwd":"/tmp/demo","model":"gpt-6-codex"}}`,
+		`{"timestamp":"2026-12-22T08:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"同一个项目里的 Codex 会话"}]}}`,
+		`{"timestamp":"2026-12-22T08:00:04.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Codex 回答"}]}}`,
+	}
+	sessionPath := filepath.Join(day, "rollout-2026-12-22T08-00-00.jsonl")
+	if err := os.WriteFile(sessionPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(t.TempDir(), "idx.json")
+	m := NewWithRoots(Roots{Claude: claudeRoot, Codex: codexRoot}, cache, filepath.Join(t.TempDir(), "h.json"), nil, nil)
+	if err := m.ReloadSync(); err != nil {
+		t.Fatal(err)
+	}
+	projects := m.Projects()
+	if len(projects) != 1 {
+		t.Fatalf("projects = %d, want 1 merged project: %+v", len(projects), projects)
+	}
+	p := projects[0]
+	if p.Name != "demo" || len(p.Sessions) != 2 {
+		t.Fatalf("merged project = %+v", p)
+	}
+	if len(p.Agents) != 2 || p.Agents[0] != AgentClaude || p.Agents[1] != AgentCodex {
+		t.Fatalf("project agents = %v", p.Agents)
+	}
+	for _, s := range p.Sessions {
+		if s.ProjectDir != p.Dir {
+			t.Fatalf("session ProjectDir = %q, want %q", s.ProjectDir, p.Dir)
+		}
+	}
+	// Filtering to Codex keeps the project in the project list, and narrows
+	// only the session rows to its Codex session.
+	m.SetAgentFilter(AgentCodex)
+	if len(m.Projects()) != 1 || len(m.Projects()[0].Sessions) != 2 {
+		t.Fatalf("project list should stay unfiltered: %+v", m.Projects())
+	}
+	if len(m.rows) != 2 || !m.rows[0].header || m.rows[1].header || m.rows[1].meta.Agent != AgentCodex {
+		t.Fatalf("session rows after filter = %+v", m.rows)
+	}
+	filtered := m.filteredProjects()
+	if len(filtered) != 1 || len(filtered[0].Sessions) != 1 || filtered[0].Sessions[0].Agent != AgentCodex {
+		t.Fatalf("filtered search projects = %+v", filtered)
+	}
+}
