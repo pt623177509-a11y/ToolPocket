@@ -117,11 +117,12 @@ type model struct {
 	failNoted     map[string]bool
 	scrollToError bool
 
-	editOpen   bool
-	editSvc    Service
-	editPort   string
-	editIsNew  bool
-	jdkOptions []string
+	editOpen      bool
+	editSvc       Service
+	editPort      string
+	editIsNew     bool
+	editGroupMenu bool
+	jdkOptions    []string
 
 	npmScripts  []string
 	npmCommands map[string]string
@@ -483,6 +484,7 @@ func (m *model) openEdit(svc Service) {
 	} else {
 		m.npmScripts, m.npmCommands = nil, nil
 	}
+	m.editGroupMenu = false
 	m.editOpen = true
 }
 
@@ -490,6 +492,7 @@ func (m *model) openAddNpm() {
 	m.editSvc = Service{Kind: "npm", CompileMode: "auto"}
 	m.editPort = ""
 	m.editIsNew = true
+	m.editGroupMenu = false
 	m.npmScripts, m.npmCommands = nil, nil
 	m.editOpen = true
 }
@@ -2057,7 +2060,7 @@ func (m *model) renderEditModal() {
 				ui.TextField(&m.editSvc.Name, "显示名称", "").Grow(1)
 			})
 			formRow("分组", func() {
-				ui.TextField(&m.editSvc.Group, "分组", "未分组").Grow(1)
+				m.renderGroupField()
 			})
 			formRow("Profile", func() {
 				ui.TextField(&m.editSvc.Profile, "Profile", "dev / uat / fat / pro").Grow(1)
@@ -2107,7 +2110,7 @@ func (m *model) renderNpmEditModal() {
 				ui.TextField(&m.editSvc.Name, "显示名称", "留空自动生成").Grow(1)
 			})
 			formRow("分组", func() {
-				ui.TextField(&m.editSvc.Group, "分组", "未分组").Grow(1)
+				m.renderGroupField()
 			})
 			formRow("目录", func() {
 				ui.TextField(&m.editSvc.ModuleDir, "目录", "请选择或填写含 package.json 的目录").Grow(1)
@@ -2272,4 +2275,62 @@ func safeInitialDir(candidates ...string) string {
 		}
 	}
 	return ""
+}
+
+// existingGroupNames returns distinct non-empty service group names ordered by
+// m.groupOrder first, then by discovery order.
+func (m *model) existingGroupNames() []string {
+	present := map[string]bool{}
+	var discovered []string
+	if m.eng != nil {
+		for _, s := range m.eng.Services() {
+			g := strings.TrimSpace(s.Group)
+			if g == "" || g == "未分组" || present[g] {
+				continue
+			}
+			present[g] = true
+			discovered = append(discovered, g)
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(discovered))
+	for _, g := range m.groupOrder {
+		if present[g] && !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	for _, g := range discovered {
+		if !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func (m *model) renderGroupField() {
+	ui.TextField(&m.editSvc.Group, "分组", "留空为未分组，可输入或从右侧选择").Grow(1)
+	groups := m.existingGroupNames()
+	if len(groups) == 0 {
+		return
+	}
+	btn := ui.Button("选择分组").Outline()
+	if btn.Clicked() {
+		m.editGroupMenu = !m.editGroupMenu
+	}
+	cur := strings.TrimSpace(m.editSvc.Group)
+	ui.Menu(btn, &m.editGroupMenu, func(menu *ui.MenuItems) {
+		menu.Label("现有分组")
+		for _, g := range groups {
+			name := g
+			if menu.Item(name).Checked(name == cur).Clicked() {
+				m.editSvc.Group = name
+			}
+		}
+		menu.Separator()
+		if menu.Item("未分组（清空）").Checked(cur == "").Clicked() {
+			m.editSvc.Group = ""
+		}
+	})
 }
