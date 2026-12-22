@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -594,7 +595,7 @@ func TestCurlPasteImportAndExport(t *testing.T) {
 	rightClickLabel(t, driver, "接口 GET 示例")
 	clickLabel(t, driver, "复制为 cURL")
 	clip := driver.Clipboard()
-	if !strings.Contains(clip, "curl -X POST") || !strings.Contains(clip, "/from-curl?a=1") {
+	if !strings.Contains(clip, curlPostPrefix()) || !strings.Contains(clip, "/from-curl?a=1") {
 		t.Fatalf("clipboard curl = %q", clip)
 	}
 
@@ -2551,7 +2552,7 @@ func TestResponseActualRequestTabAndCurl(t *testing.T) {
 		"X-Test: tok-321",
 		"Content-Type: application/json",
 		`{"user":"tok-321"}`,
-		"curl -X POST",
+		curlPostPrefix(),
 		"-H 'Authorization: Bearer tok-321'",
 		`-d '{"user":"tok-321"}'`,
 	} {
@@ -2560,7 +2561,7 @@ func TestResponseActualRequestTabAndCurl(t *testing.T) {
 		}
 	}
 	clickLabel(t, driver, "复制 cURL")
-	if got := driver.Clipboard(); got != resp.Actual.Curl || !strings.Contains(got, "curl -X POST") {
+	if got := driver.Clipboard(); got != resp.Actual.Curl || !strings.Contains(got, curlPostPrefix()) {
 		t.Fatalf("clipboard cURL = %q", got)
 	}
 	clickLabel(t, driver, "复制 URL")
@@ -2914,4 +2915,11 @@ func TestWindowSizePersistsAcrossRestart(t *testing.T) {
 	if cfg.Width != 1440 || cfg.Height != 900 {
 		t.Fatalf("restored window size = %dx%d", cfg.Width, cfg.Height)
 	}
+}
+
+func curlPostPrefix() string {
+	if runtime.GOOS == "windows" {
+		return "curl.exe -X POST"
+	}
+	return "curl -X POST"
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"runtime"
 	"strings"
 
 	"toolpocket/internal/store"
@@ -18,7 +19,7 @@ func ParseCurl(command string) (store.Request, error) {
 	if err != nil {
 		return req, err
 	}
-	if len(tokens) == 0 || !strings.EqualFold(tokens[0], "curl") {
+	if len(tokens) == 0 || !strings.EqualFold(tokens[0], "curl") && !strings.EqualFold(tokens[0], "curl.exe") {
 		return req, errors.New("不是 cURL 命令（需要以 curl 开头）")
 	}
 
@@ -330,7 +331,7 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 		}
 	}
 
-	var bodyArgs []string
+	var bodyArgs [][2]string
 	bodyType := req.Body.Type
 	if bodyType != store.BodyNone && bodyType != "" {
 		switch bodyType {
@@ -345,7 +346,7 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 				headers = append(headers, [2]string{"Content-Type", "application/x-www-form-urlencoded"})
 			}
 			if encoded := values.Encode(); encoded != "" {
-				bodyArgs = append(bodyArgs, "-d "+shellQuote(encoded))
+				bodyArgs = append(bodyArgs, [2]string{"-d", encoded})
 			}
 		case store.BodyMultipart:
 			for _, kv := range req.Body.Form {
@@ -353,37 +354,41 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 					continue
 				}
 				if kv.IsFile {
-					bodyArgs = append(bodyArgs, "-F "+shellQuote(kv.Key+"=@"+kv.Value))
+					bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=@" + kv.Value})
 				} else {
-					bodyArgs = append(bodyArgs, "-F "+shellQuote(kv.Key+"="+kv.Value))
+					bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=" + kv.Value})
 				}
 			}
 		case store.BodyBinary:
 			if req.Body.File != "" {
-				bodyArgs = append(bodyArgs, "--data-binary "+shellQuote("@"+req.Body.File))
+				bodyArgs = append(bodyArgs, [2]string{"--data-binary", "@" + req.Body.File})
 			}
 		default:
 			if !hasContentType {
 				headers = append(headers, [2]string{"Content-Type", rawContentType(bodyType)})
 			}
 			if req.Body.Raw != "" {
-				bodyArgs = append(bodyArgs, "-d "+shellQuote(req.Body.Raw))
+				bodyArgs = append(bodyArgs, [2]string{"-d", req.Body.Raw})
 			}
 		}
 	}
 
-	var b strings.Builder
-	b.WriteString("curl -X ")
-	b.WriteString(method)
-	b.WriteString(" ")
-	b.WriteString(shellQuote(target))
-	for _, h := range headers {
-		b.WriteString(" \\\n  -H ")
-		b.WriteString(shellQuote(h[0] + ": " + h[1]))
+	return formatCurl(runtime.GOOS, method, target, headers, bodyArgs)
+}
+
+func formatCurl(goos, method, target string, headers, body [][2]string) string {
+	program, continuation, quote := "curl", " \\\n  ", shellQuote
+	if goos == "windows" {
+		program, continuation = "curl.exe", " `\n  "
+		quote = func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 	}
-	for _, arg := range bodyArgs {
-		b.WriteString(" \\\n  ")
-		b.WriteString(arg)
+	var b strings.Builder
+	b.WriteString(program + " -X " + method + " " + quote(target))
+	for _, h := range headers {
+		b.WriteString(continuation + "-H " + quote(h[0]+": "+h[1]))
+	}
+	for _, arg := range body {
+		b.WriteString(continuation + arg[0] + " " + quote(arg[1]))
 	}
 	return b.String()
 }
@@ -404,6 +409,7 @@ func shellSplit(input string) ([]string, error) {
 		cur     strings.Builder
 		inToken bool
 	)
+	powershell := strings.HasPrefix(strings.ToLower(strings.TrimSpace(input)), "curl.exe")
 	runes := []rune(input)
 	for i := 0; i < len(runes); i++ {
 		c := runes[i]
@@ -420,6 +426,18 @@ func shellSplit(input string) ([]string, error) {
 				cur.Reset()
 				inToken = false
 			}
+		case '`':
+			if powershell && i+1 < len(runes) {
+				if runes[i+1] == '\r' && i+2 < len(runes) && runes[i+2] == '\n' {
+					i++
+				}
+				if runes[i+1] == '\n' {
+					i++
+					continue
+				}
+			}
+			inToken = true
+			cur.WriteRune(c)
 		case '\\':
 			if i+1 < len(runes) {
 				if runes[i+1] == '\n' || (runes[i+1] == '\r' && i+2 < len(runes) && runes[i+2] == '\n') {
@@ -439,6 +457,11 @@ func shellSplit(input string) ([]string, error) {
 			i++
 			for ; i < len(runes); i++ {
 				if runes[i] == '\'' {
+					if powershell && i+1 < len(runes) && runes[i+1] == '\'' {
+						cur.WriteRune('\'')
+						i++
+						continue
+					}
 					break
 				}
 				cur.WriteRune(runes[i])

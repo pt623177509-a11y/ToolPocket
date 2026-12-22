@@ -1,3 +1,34 @@
 build/
 *.tmp
 .DS_Store
+
+# 本机配置、签名材料和 AI 工具目录
+/.claude/
+/.codex/
+/.gemini/
+/.qwen/
+/.local/
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+*.keychain
+*.keychain-db
+
+# 工具运行时数据（含会话索引、项目路径和请求配置）
+/workspace.json
+/history.json
+/history-index.json
+/settings.json
+/toolbox.json
+/pdma-files.json
+/services.json
+/vivaapi/workspace.json
+/ignite/
+secrets.vault
+*.jsonl
+*.log

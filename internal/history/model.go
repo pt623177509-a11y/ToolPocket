@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -613,18 +614,36 @@ func (m *Model) applyJump() {
 // ResumeCommand builds the shell command that resumes the session in its own
 // tool.
 func (m *Model) ResumeCommand(meta SessionMeta) string {
-	var cmd string
+	return resumeCommand(meta, runtime.GOOS)
+}
+
+func resumeCommand(meta SessionMeta, goos string) string {
+	cmd := "claude --resume"
 	switch meta.Agent {
 	case AgentCodex:
-		cmd = "codex resume " + meta.ID
+		cmd = "codex resume"
 	case AgentGemini:
-		cmd = "gemini --resume " + meta.ID
+		cmd = "gemini --resume"
 	case AgentQwen:
-		cmd = "qwen --resume " + meta.ID
-	default:
-		cmd = "claude --resume " + meta.ID
+		cmd = "qwen --resume"
 	}
-	if cwd := strings.TrimSpace(meta.CWD); cwd != "" {
+	cwd := strings.TrimSpace(meta.CWD)
+	if goos == "windows" {
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+		cmd += " " + quote(meta.ID)
+		if cwd != "" {
+			return "Set-Location -LiteralPath " + quote(cwd) + " -ErrorAction Stop; " + cmd
+		}
+		return cmd
+	}
+	id := meta.ID
+	if strings.ContainsFunc(id, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+	}) {
+		id = "'" + strings.ReplaceAll(id, "'", `'\''`) + "'"
+	}
+	cmd += " " + id
+	if cwd != "" {
 		return "cd '" + strings.ReplaceAll(cwd, "'", `'\''`) + "' && " + cmd
 	}
 	return cmd

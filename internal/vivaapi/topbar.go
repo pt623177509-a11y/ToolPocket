@@ -138,7 +138,7 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 		} else {
 			closeBtn := ui.Column().Size(16, 16).Radius(3).Items(ui.Center).Justify(ui.Center).
 				Hit(ui.ID(), "关闭 "+title).Transition().Hover(ui.Look{}.Background(theme.Border)).
-				Tooltip("关闭标签 (⌘W)").Children(func() {
+				Tooltip("关闭标签 (" + shortcutLabel("W") + ")").Children(func() {
 				ui.Text("×").FontSize(9).Color(theme.MutedForeground)
 			})
 			if closeBtn.Clicked() {

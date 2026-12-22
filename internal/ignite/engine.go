@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -602,57 +603,86 @@ func (e *Engine) sendNotify(title, text string) {
 }
 
 func defaultNotify(title, text string) {
-	script := fmt.Sprintf("display notification %s with title %s", strconv.Quote(text), strconv.Quote(title))
-	cmd := exec.Command("osascript", "-e", script)
-	_ = cmd.Run()
+	_ = app.SendNotification(app.Notification{Title: title, Body: text})
 }
 
 func (e *Engine) mvnPath() string {
-	for _, p := range []string{"/opt/homebrew/bin/mvn", "/usr/local/bin/mvn"} {
-		if fileExists(p) {
-			return p
-		}
-	}
-	if p, err := exec.LookPath("mvn"); err == nil {
-		return p
-	}
-	return "mvn"
+	return mvnPathResolve(runtime.GOOS, os.Getenv, homeDir(), fileExists, func(pattern string) []string {
+		matches, _ := filepath.Glob(pattern)
+		return matches
+	}, exec.LookPath)
 }
 
 // buildEnv is the environment for compiling and running svc: the user's own
 // environment plus JAVA_HOME/PATH for the chosen JDK, PROFILES_ACTIVE and the
 // service's own KEY=VALUE lines.
 func (e *Engine) buildEnv(svc Service) []string {
-	m := map[string]string{}
-	for _, kv := range os.Environ() {
-		if i := strings.IndexByte(kv, '='); i > 0 {
-			m[kv[:i]] = kv[i+1:]
+	npm := ""
+	if svc.isNPM() {
+		npm = e.npmPathFor(svc)
+	}
+	return buildEnvFor(runtime.GOOS, os.Environ(), svc, npm)
+}
+
+func buildEnvFor(goos string, environ []string, svc Service, npm string) []string {
+	fold := goos == "windows"
+	vals := map[string]string{}
+	canonical := map[string]string{}
+	setVal := func(k, v string) {
+		if fold {
+			lk := strings.ToLower(k)
+			if old, ok := canonical[lk]; ok && old != k {
+				delete(vals, old)
+			}
+			canonical[lk] = k
+		}
+		vals[k] = v
+	}
+	getVal := func(k string) (string, bool) {
+		if fold {
+			if actual, ok := canonical[strings.ToLower(k)]; ok {
+				v, ok := vals[actual]
+				return v, ok
+			}
+			return "", false
+		}
+		v, ok := vals[k]
+		return v, ok
+	}
+	for _, kv := range environ {
+		i := strings.IndexByte(kv, '=')
+		if i > 0 {
+			setVal(kv[:i], kv[i+1:])
 		}
 	}
-	path := m["PATH"]
-	if !strings.Contains(path, "/opt/homebrew/bin") {
-		path = "/opt/homebrew/bin:/usr/local/bin:" + path
-	}
-	if !strings.Contains(path, "/usr/bin") {
-		path += ":/usr/bin:/bin:/usr/sbin:/sbin"
+	path, _ := getVal("PATH")
+	if goos == "windows" {
+		if sr, ok := getVal("SystemRoot"); ok && strings.TrimSpace(sr) != "" {
+			path = appendPathDirs(path, goos, joinPathFor(goos, sr, "System32"), sr)
+		}
+	} else {
+		path = appendPathDirs(path, goos, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+		if goos == "darwin" {
+			path = prependPathDirs(path, goos, "/opt/homebrew/bin", "/usr/local/bin")
+		} else {
+			path = prependPathDirs(path, goos, "/usr/local/bin")
+		}
 	}
 	if svc.JDK != "" {
-		m["JAVA_HOME"] = svc.JDK
-		path = filepath.Join(svc.JDK, "bin") + ":" + path
+		setVal("JAVA_HOME", svc.JDK)
+		path = prependPathDirs(path, goos, joinPathFor(goos, svc.JDK, "bin"))
 	}
 	if svc.isNPM() {
-		if npm := e.npmPathFor(svc); strings.ContainsRune(npm, filepath.Separator) {
-			if dir := filepath.Dir(npm); !strings.Contains(path, dir) {
-				path = dir + ":" + path
-			}
+		if dir := dirForPath(goos, npm); dir != "" {
+			path = prependPathDirs(path, goos, dir)
 		}
 	}
-	m["PATH"] = path
+	setVal("PATH", path)
 	if svc.Profile != "" {
-		m["PROFILES_ACTIVE"] = svc.Profile
+		setVal("PROFILES_ACTIVE", svc.Profile)
 	}
 	for _, line := range strings.Split(svc.Env, "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -660,12 +690,12 @@ func (e *Engine) buildEnv(svc Service) []string {
 			k := strings.TrimSpace(line[:i])
 			v := strings.TrimSpace(line[i+1:])
 			if k != "" {
-				m[k] = v
+				setVal(k, v)
 			}
 		}
 	}
-	out := make([]string, 0, len(m))
-	for k, v := range m {
+	out := make([]string, 0, len(vals))
+	for k, v := range vals {
 		out = append(out, k+"="+v)
 	}
 	sort.Strings(out)
@@ -801,16 +831,13 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	}
 
 	// 4. the java process
-	javaBin := "java"
-	if svc.JDK != "" {
-		javaBin = filepath.Join(svc.JDK, "bin", "java")
-	}
+	javaBin := javaExecutableFor(runtime.GOOS, svc.JDK)
 	var args []string
 	if strings.TrimSpace(svc.VMOptions) != "" {
 		args = append(args, splitArgs(svc.VMOptions)...)
 	}
 	args = append(args, "-cp", cp, svc.MainClass)
-	cmd := exec.Command(javaBin, args...)
+	cmd := command(javaBin, args...)
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env
 	setProcessGroup(cmd)
@@ -1086,7 +1113,7 @@ func (e *Engine) buildClasspath(ctx context.Context, svc Service, env []string, 
 		args = append(args, "-pl", svc.MavenModule)
 	}
 	args = append(args, "dependency:build-classpath", "-Dmdep.outputFile="+outFile, "-DincludeScope="+scope)
-	cmd := exec.CommandContext(ctx, e.mvnPath(), args...)
+	cmd := commandContext(ctx, e.mvnPath(), args...)
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env
 	setProcessGroup(cmd)
@@ -1120,7 +1147,7 @@ func readClasspathFile(path string) []string {
 
 // runStream runs a command with output streamed into rt's log.
 func runStream(ctx context.Context, bin string, args []string, dir string, env []string, rt *Runtime, capture *[]string) error {
-	cmd := exec.Command(bin, args...)
+	cmd := command(bin, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	setProcessGroup(cmd)
@@ -1452,7 +1479,7 @@ func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []str
 	e.invalidate()
 	args := []string{"run", svc.NpmScript}
 	rt.append(">>> " + npm + " " + strings.Join(args, " "))
-	cmd := exec.Command(npm, args...)
+	cmd := command(npm, args...)
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env
 	setProcessGroup(cmd)

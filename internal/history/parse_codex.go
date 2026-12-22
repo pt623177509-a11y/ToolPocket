@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,13 +50,15 @@ type codexTokenInfo struct {
 type codexPayload struct {
 	Type string `json:"type"`
 	// session_meta
-	ID            string `json:"id"`
-	SessionID     string `json:"session_id"`
-	Timestamp     string `json:"timestamp"`
-	CWD           string `json:"cwd"`
-	Originator    string `json:"originator"`
-	ModelProvider string `json:"model_provider"`
-	Model         string `json:"model"`
+	ID            string          `json:"id"`
+	SessionID     string          `json:"session_id"`
+	Timestamp     string          `json:"timestamp"`
+	CWD           string          `json:"cwd"`
+	Originator    string          `json:"originator"`
+	ModelProvider string          `json:"model_provider"`
+	Model         string          `json:"model"`
+	ThreadSource  string          `json:"thread_source"`
+	Source        json.RawMessage `json:"source"`
 	// response_item message / reasoning
 	Role    string             `json:"role"`
 	Phase   string             `json:"phase"`
@@ -270,7 +273,7 @@ func parseCodexIndex(path string, st os.FileInfo, threadNames map[string]string)
 	var usage TokenUsage
 	var lastTotal *codexUsage
 	found := false
-	_ = readLines(path, func(line []byte) error {
+	err := readLines(path, func(line []byte) error {
 		var l codexLine
 		if json.Unmarshal(line, &l) != nil {
 			return nil
@@ -289,6 +292,13 @@ func parseCodexIndex(path string, st os.FileInfo, threadNames map[string]string)
 		}
 		switch l.Type {
 		case "session_meta":
+			var source struct {
+				Subagent json.RawMessage `json:"subagent"`
+			}
+			_ = json.Unmarshal(p.Source, &source)
+			if p.ThreadSource == "guardian_review" || p.ThreadSource == "subagent" || len(source.Subagent) != 0 {
+				return io.EOF
+			}
 			found = true
 			if p.SessionID != "" {
 				meta.ID = p.SessionID
@@ -359,7 +369,7 @@ func parseCodexIndex(path string, st os.FileInfo, threadNames map[string]string)
 		}
 		return nil
 	})
-	if !found || (meta.UserCount == 0 && meta.AssistantCount == 0) {
+	if err == io.EOF || !found || (meta.UserCount == 0 && meta.AssistantCount == 0) {
 		return SessionMeta{}
 	}
 	// Files without token_usage_record carry the cumulative total in

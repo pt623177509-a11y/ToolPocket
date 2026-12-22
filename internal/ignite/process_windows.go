@@ -15,7 +15,10 @@ const createNewProcessGroup = 0x00000200
 // setProcessGroup starts the command in a new process group, so its process
 // tree can be terminated together with taskkill /T.
 func setProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewProcessGroup}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup
 }
 
 // terminateGroup ends the process and every child it started.

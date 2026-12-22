@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const indexCacheVersion = 3
+const indexCacheVersion = 4
 
 type cacheEntry struct {
 	Size    int64       `json:"size"`
@@ -210,6 +210,17 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 	wg.Wait()
 
 	newCache := &indexCache{Version: indexCacheVersion, Entries: make(map[string]cacheEntry, len(jobs))}
+	// 同一个 Codex 会话可能有多个日志，保留内容更新的副本。
+	codexSessions := make(map[string]int)
+	for i, out := range results {
+		if out.meta.Agent != AgentCodex || out.meta.Path == "" {
+			continue
+		}
+		prev, exists := codexSessions[out.meta.ID]
+		if !exists || newerCodexSession(out.meta, results[prev].meta) {
+			codexSessions[out.meta.ID] = i
+		}
+	}
 	// Group sessions by their real working directory, so one project holds
 	// Claude Code, Codex, Gemini, ... sessions from that same folder.
 	byProject := map[string][]SessionMeta{}
@@ -219,6 +230,9 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 			continue
 		}
 		newCache.Entries[j.path] = out.ce
+		if out.meta.Agent == AgentCodex && codexSessions[out.meta.ID] != i {
+			continue
+		}
 		key := projectKey(&out.meta, j.project)
 		byProject[key] = append(byProject[key], out.meta)
 	}
@@ -264,6 +278,19 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 		return latestOf(projects[i]).After(latestOf(projects[j]))
 	})
 	return projects, newCache, nil
+}
+
+func newerCodexSession(a, b SessionMeta) bool {
+	if !a.Ended.Equal(b.Ended) {
+		return a.Ended.After(b.Ended)
+	}
+	if a.Size != b.Size {
+		return a.Size > b.Size
+	}
+	if !a.ModTime.Equal(b.ModTime) {
+		return a.ModTime.After(b.ModTime)
+	}
+	return a.Path < b.Path
 }
 
 // projectKey returns the canonical project identity of a session: its working

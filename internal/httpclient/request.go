@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -409,19 +410,14 @@ func captureActual(httpReq *http.Request, req store.Request) *ActualRequest {
 // use -F fields so curl builds its own boundary; every other request keeps the
 // exact headers and body that BuildRequest produced.
 func actualCurl(a *ActualRequest, req store.Request, multipartBody bool) string {
-	var b strings.Builder
-	b.WriteString("curl -X ")
-	b.WriteString(a.Method)
-	b.WriteString(" ")
-	b.WriteString(shellQuote(a.URL))
+	var headers [][2]string
 	for _, h := range a.Headers {
 		if multipartBody && strings.EqualFold(h[0], "Content-Type") {
 			continue
 		}
-		b.WriteString(" \\\n  -H ")
-		b.WriteString(shellQuote(h[0] + ": " + h[1]))
+		headers = append(headers, h)
 	}
-	var bodyArgs []string
+	var bodyArgs [][2]string
 	switch {
 	case multipartBody:
 		for _, kv := range req.Body.Form {
@@ -429,25 +425,21 @@ func actualCurl(a *ActualRequest, req store.Request, multipartBody bool) string 
 				continue
 			}
 			if kv.IsFile {
-				bodyArgs = append(bodyArgs, "-F "+shellQuote(kv.Key+"=@"+kv.Value))
+				bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=@" + kv.Value})
 			} else {
-				bodyArgs = append(bodyArgs, "-F "+shellQuote(kv.Key+"="+kv.Value))
+				bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=" + kv.Value})
 			}
 		}
 	case req.Body.Type == store.BodyBinary:
 		if a.BodyFile != "" {
-			bodyArgs = append(bodyArgs, "--data-binary "+shellQuote("@"+a.BodyFile))
+			bodyArgs = append(bodyArgs, [2]string{"--data-binary", "@" + a.BodyFile})
 		}
 	case a.Body != "":
 		body := a.Body
 		if a.BodyTruncated {
 			body = body + "\n…（请求体过长，已截断）"
 		}
-		bodyArgs = append(bodyArgs, "-d "+shellQuote(body))
+		bodyArgs = append(bodyArgs, [2]string{"-d", body})
 	}
-	for _, arg := range bodyArgs {
-		b.WriteString(" \\\n  ")
-		b.WriteString(arg)
-	}
-	return b.String()
+	return formatCurl(runtime.GOOS, a.Method, a.URL, headers, bodyArgs)
 }

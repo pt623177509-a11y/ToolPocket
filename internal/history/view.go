@@ -2,6 +2,7 @@ package history
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,6 +16,13 @@ const (
 	paneRadius   float32 = 14
 	paneSplitter float32 = 1
 )
+
+func shortcutLabel(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + key
+	}
+	return "Ctrl+" + key
+}
 
 func isDarkTheme(t gfx.Theme) bool { return t.Background.Red < 0.5 }
 
@@ -537,7 +545,7 @@ func (m *Model) centerPane(t gfx.Theme) {
 				}
 				ui.Paragraph(sub, 1).FontSize(11).Muted()
 			})
-			find := ui.TextField(&m.findQuery, "会话内查找", "⌘F 查找…").Small().Width(170)
+			find := ui.TextField(&m.findQuery, "会话内查找", shortcutLabel("F")+" 查找…").Small().Width(170)
 			ui.FocusBind(find, &m.findFocus, m.findFocusReq)
 			if find.Changed() {
 				m.recomputeFind()

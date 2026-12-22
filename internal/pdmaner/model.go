@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -495,7 +496,7 @@ func (m *Model) askDeleteEntity(id string) {
 	if e := m.entityByID(id); e != nil {
 		name = titleOf(e.DefName, e.DefKey)
 	}
-	m.askDelete("删除表", "确定删除表「"+name+"」吗？删除后可通过「撤回」或 ⌘Z 恢复。", func() { m.removeEntity(id) })
+	m.askDelete("删除表", "确定删除表「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeEntity(id) })
 }
 
 func (m *Model) askDeleteField(entityID, fieldID string) {
@@ -508,7 +509,7 @@ func (m *Model) askDeleteField(entityID, fieldID string) {
 			}
 		}
 	}
-	m.askDelete("删除字段", "确定删除字段「"+name+"」吗？删除后可通过「撤回」或 ⌘Z 恢复。", func() { m.removeField(entityID, fieldID) })
+	m.askDelete("删除字段", "确定删除字段「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeField(entityID, fieldID) })
 }
 
 func (m *Model) askDeleteDict(id string) {
@@ -516,7 +517,7 @@ func (m *Model) askDeleteDict(id string) {
 	if d := m.dictByID(id); d != nil {
 		name = titleOf(d.DefName, d.DefKey)
 	}
-	m.askDelete("删除字典", "确定删除字典「"+name+"」吗？删除后可通过「撤回」或 ⌘Z 恢复。", func() { m.removeDict(id) })
+	m.askDelete("删除字典", "确定删除字典「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDict(id) })
 }
 
 func (m *Model) askDeleteDictItem(dictID, itemID string) {
@@ -529,7 +530,7 @@ func (m *Model) askDeleteDictItem(dictID, itemID string) {
 			}
 		}
 	}
-	m.askDelete("删除选项", "确定删除选项「"+name+"」吗？删除后可通过「撤回」或 ⌘Z 恢复。", func() { m.removeDictItem(dictID, itemID) })
+	m.askDelete("删除选项", "确定删除选项「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDictItem(dictID, itemID) })
 }
 
 func (m *Model) askDeleteDomain(id string) {
@@ -542,7 +543,7 @@ func (m *Model) askDeleteDomain(id string) {
 			}
 		}
 	}
-	m.askDelete("删除域", "确定删除域「"+name+"」吗？删除后可通过「撤回」或 ⌘Z 恢复。", func() { m.removeDomain(id) })
+	m.askDelete("删除域", "确定删除域「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDomain(id) })
 }
 
 func (m *Model) pickFile() {
@@ -1287,3 +1288,10 @@ func (m *Model) removeDomain(id string) {
 }
 
 func (m *Model) markDirty() { m.dirty = true }
+
+func shortcutKey(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + key
+	}
+	return "Ctrl+" + key
+}

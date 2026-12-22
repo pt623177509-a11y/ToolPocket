@@ -171,7 +171,7 @@ func (m *Model) header(t gfx.Theme) {
 				ui.After(func() { m.newProject() })
 			}
 			if m.proj != nil {
-				if ui.Button("撤回").Outline().Disabled(!m.canUndo()).Tooltip("撤回上一操作 (⌘Z)").Clicked() {
+				if ui.Button("撤回").Outline().Disabled(!m.canUndo()).Tooltip("撤回上一操作 (" + shortcutKey("Z") + ")").Clicked() {
 					ui.After(func() { m.undo() })
 				}
 				if ui.Button("保存").Primary().Disabled(!m.dirty && m.path != "").Clicked() {

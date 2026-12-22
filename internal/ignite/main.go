@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -345,7 +344,7 @@ func (m *model) jdkLabel(home string) string {
 			return j.Name
 		}
 	}
-	return filepath.Base(filepath.Dir(filepath.Dir(home)))
+	return jdkDisplayName(home)
 }
 
 func (m *model) npmLabel(path string) string {
@@ -899,6 +898,37 @@ func (m *model) exportLog(svc Service) {
 // startCommandText is a copyable shell command that launches the service the
 // way the launcher does (best effort; uses the cached classpath when present).
 func (e *Engine) startCommandText(svc Service) string {
+	return e.startCommandTextFor(runtime.GOOS, svc)
+}
+
+func (e *Engine) startCommandTextFor(goos string, svc Service) string {
+	cp := "<classpath>"
+	rt := e.Runtime(svc.ID)
+	rt.mu.Lock()
+	if rt.classpath != "" {
+		cp = rt.classpath
+	}
+	rt.mu.Unlock()
+	if goos == "windows" {
+		var b strings.Builder
+		b.WriteString("cd /d " + quoteCmdToken(svc.ModuleDir) + "\n")
+		if svc.isNPM() {
+			b.WriteString(quoteCmdToken(e.npmPathFor(svc)) + " run " + quoteCmdToken(svc.NpmScript))
+			return b.String()
+		}
+		if svc.Profile != "" {
+			b.WriteString(`set "PROFILES_ACTIVE=` + svc.Profile + `"` + "\n")
+		}
+		if svc.JDK != "" {
+			b.WriteString(`set "JAVA_HOME=` + svc.JDK + `"` + "\n")
+		}
+		b.WriteString(quoteCmdToken(javaExecutableFor(goos, svc.JDK)))
+		if strings.TrimSpace(svc.VMOptions) != "" {
+			b.WriteString(" " + strings.TrimSpace(svc.VMOptions))
+		}
+		b.WriteString(" -cp " + quoteCmdToken(cp) + " " + svc.MainClass)
+		return b.String()
+	}
 	var b strings.Builder
 	b.WriteString("cd " + shellQuote(svc.ModuleDir) + "\n")
 	if svc.isNPM() {
@@ -911,17 +941,7 @@ func (e *Engine) startCommandText(svc Service) string {
 	if svc.JDK != "" {
 		b.WriteString("JAVA_HOME=" + shellQuote(svc.JDK) + " ")
 	}
-	cp := "<classpath>"
-	rt := e.Runtime(svc.ID)
-	rt.mu.Lock()
-	if rt.classpath != "" {
-		cp = rt.classpath
-	}
-	rt.mu.Unlock()
-	java := "java"
-	if svc.JDK != "" {
-		java = filepath.Join(svc.JDK, "bin", "java")
-	}
+	java := javaExecutableFor(goos, svc.JDK)
 	b.WriteString(shellQuote(java))
 	if strings.TrimSpace(svc.VMOptions) != "" {
 		b.WriteString(" " + strings.TrimSpace(svc.VMOptions))
@@ -935,26 +955,28 @@ func shellQuote(s string) string {
 }
 
 func openURL(url string) {
-	_ = exec.Command("/usr/bin/open", url).Start()
+	_ = app.OpenURL(url)
 }
 
-func openPath(path string) {
-	if strings.TrimSpace(path) == "" {
-		return
+// openPath reveals a directory in the file manager or opens a file with its
+// default application. RevealPath can wait for the file manager, so it runs
+// away from the window thread; callers may wait on the returned channel.
+func openPath(path string) <-chan struct{} {
+	done := make(chan struct{})
+	path = strings.TrimSpace(path)
+	if path == "" {
+		close(done)
+		return done
 	}
-	_ = exec.Command("/usr/bin/open", path).Start()
-}
-
-// openInIDEA opens the IDEA project in the installed IntelliJ IDEA.
-func openInIDEA(projectDir string) {
-	if strings.TrimSpace(projectDir) == "" {
-		return
-	}
-	appName := "IntelliJ IDEA"
-	if matches, _ := filepath.Glob("/Applications/IntelliJ IDEA*.app"); len(matches) > 0 {
-		appName = strings.TrimSuffix(filepath.Base(matches[0]), ".app")
-	}
-	_ = exec.Command("/usr/bin/open", "-a", appName, projectDir).Start()
+	go func() {
+		defer close(done)
+		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+			_ = app.OpenPath(path)
+			return
+		}
+		_ = app.RevealPath(path)
+	}()
+	return done
 }
 
 func indexFoldASCII(s, sub string) int {

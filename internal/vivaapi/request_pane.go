@@ -51,7 +51,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			urlField := ui.TextField(&req.URL, "URL", "输入请求 URL，或粘贴 cURL 命令").Grow(1).Mono()
 			if urlField.Changed() {
 				trimmed := strings.TrimSpace(req.URL)
-				if strings.HasPrefix(strings.ToLower(trimmed), "curl ") {
+				if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, "curl ") || strings.HasPrefix(lower, "curl.exe ") {
 					if !m.pasteCurlInto(item, trimmed) {
 						m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
 						store.ParseURLIntoParams(req)
@@ -75,7 +75,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 					m.cancelRequest(item.ID)
 				}
 			} else {
-				if ui.Button("发送").Primary().Width(88).Tooltip("发送 (⌘↵)").Clicked() {
+				if ui.Button("发送").Primary().Width(88).Tooltip("发送 (" + shortcutLabel("↵") + ")").Clicked() {
 					m.send(item)
 				}
 			}

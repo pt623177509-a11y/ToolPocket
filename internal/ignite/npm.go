@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -95,31 +96,103 @@ type NpmOption struct {
 	Label string
 }
 
-// discoverNpms lists npm binaries: every nvm node version (newest first), plus
-// Homebrew/system npm.
+// discoverNpms lists npm binaries: nvm/node versions, Volta and system npm.
 func discoverNpms() []NpmOption {
+	return discoverNpmsFor(runtime.GOOS, os.Getenv, homeDir(), fileExists, exec.LookPath)
+}
+
+func discoverNpmsFor(goos string, getenv func(string) string, home string, isFile func(string) bool, lookPath func(string) (string, error)) []NpmOption {
 	seen := map[string]bool{}
 	var out []NpmOption
 	add := func(path, label string) {
-		if !fileExists(path) || seen[path] {
+		if path == "" || !isFile(path) {
 			return
 		}
-		seen[path] = true
+		key := filepath.Clean(path)
+		if goos == "windows" {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
 		out = append(out, NpmOption{Path: path, Label: label})
 	}
-	if h, err := os.UserHomeDir(); err == nil {
-		matches, _ := filepath.Glob(filepath.Join(h, ".nvm", "versions", "node", "*", "bin", "npm"))
+	for _, o := range npmCandidates(goos, getenv, home) {
+		add(o.Path, o.Label)
+	}
+	if p, err := lookPath("npm"); err == nil {
+		add(p, "当前 PATH")
+	}
+	return out
+}
+
+func npmCandidates(goos string, getenv func(string) string, home string) []NpmOption {
+	var out []NpmOption
+	add := func(path, label string) {
+		if path != "" {
+			out = append(out, NpmOption{Path: path, Label: label})
+		}
+	}
+	if goos == "windows" {
+		if v := strings.TrimSpace(getenv("NVM_SYMLINK")); v != "" {
+			add(filepath.Join(v, "npm.cmd"), "nvm-windows")
+		}
+		if v := strings.TrimSpace(getenv("NVM_BIN")); v != "" {
+			add(filepath.Join(v, "npm.cmd"), "nvm")
+		}
+		var nvmRoots []string
+		if v := strings.TrimSpace(getenv("NVM_HOME")); v != "" {
+			nvmRoots = append(nvmRoots, v)
+		}
+		if v := strings.TrimSpace(getenv("APPDATA")); v != "" {
+			nvmRoots = append(nvmRoots, filepath.Join(v, "nvm"))
+		}
+		for _, root := range nvmRoots {
+			matches, _ := filepath.Glob(filepath.Join(root, "v*", "npm.cmd"))
+			sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+			for _, m := range matches {
+				add(m, filepath.Base(filepath.Dir(m))+" (nvm)")
+			}
+		}
+		if la := strings.TrimSpace(getenv("LocalAppData")); la != "" {
+			add(filepath.Join(la, "Volta", "bin", "npm.exe"), "Volta")
+			add(filepath.Join(la, "Programs", "Volta", "bin", "npm.exe"), "Volta")
+			add(filepath.Join(la, "Programs", "nodejs", "npm.cmd"), "系统 npm")
+		}
+		if home != "" {
+			add(filepath.Join(home, ".volta", "bin", "npm.exe"), "Volta")
+		}
+		if pf := strings.TrimSpace(getenv("ProgramFiles")); pf != "" {
+			add(filepath.Join(pf, "nodejs", "npm.cmd"), "系统 npm")
+		}
+		if pf := strings.TrimSpace(getenv("ProgramFiles(x86)")); pf != "" {
+			add(filepath.Join(pf, "nodejs", "npm.cmd"), "系统 npm")
+		}
+		if ad := strings.TrimSpace(getenv("APPDATA")); ad != "" {
+			add(filepath.Join(ad, "npm", "npm.cmd"), "全局 npm")
+		}
+		return out
+	}
+	if v := strings.TrimSpace(getenv("NVM_BIN")); v != "" {
+		add(filepath.Join(v, "npm"), "nvm")
+	}
+	if home != "" {
+		matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "npm"))
 		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
 		for _, m := range matches {
 			ver := filepath.Base(filepath.Dir(filepath.Dir(m)))
 			add(m, ver+" (nvm)")
 		}
-		add(filepath.Join(h, ".volta", "bin", "npm"), "Volta")
+		add(filepath.Join(home, ".volta", "bin", "npm"), "Volta")
+		add(filepath.Join(home, ".local", "bin", "npm"), "本地 npm")
 	}
-	add("/opt/homebrew/bin/npm", "Homebrew")
+	if goos == "darwin" {
+		add("/opt/homebrew/bin/npm", "Homebrew")
+	}
 	add("/usr/local/bin/npm", "系统 npm")
-	if p, err := exec.LookPath("npm"); err == nil {
-		add(p, "当前 PATH")
+	if goos == "linux" {
+		add("/usr/bin/npm", "系统 npm")
 	}
 	return out
 }
@@ -137,26 +210,16 @@ func (e *Engine) npmPathFor(svc Service) string {
 // npmPath finds the npm binary, including nvm/Volta installs that are not on
 // the PATH of an app started from Finder.
 func (e *Engine) npmPath() string {
-	var candidates []string
-	if v := os.Getenv("NVM_BIN"); v != "" {
-		candidates = append(candidates, filepath.Join(v, "npm"))
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		matches, _ := filepath.Glob(filepath.Join(h, ".nvm", "versions", "node", "*", "bin", "npm"))
-		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
-		candidates = append(candidates, matches...)
-		candidates = append(candidates,
-			filepath.Join(h, ".volta", "bin", "npm"),
-			filepath.Join(h, ".local", "bin", "npm"),
-		)
-	}
-	candidates = append(candidates, "/opt/homebrew/bin/npm", "/usr/local/bin/npm")
-	for _, p := range candidates {
-		if fileExists(p) {
-			return p
+	return npmPathResolve(runtime.GOOS, os.Getenv, homeDir(), fileExists, exec.LookPath)
+}
+
+func npmPathResolve(goos string, getenv func(string) string, home string, isFile func(string) bool, lookPath func(string) (string, error)) string {
+	for _, o := range npmCandidates(goos, getenv, home) {
+		if isFile(o.Path) {
+			return o.Path
 		}
 	}
-	if p, err := exec.LookPath("npm"); err == nil {
+	if p, err := lookPath("npm"); err == nil {
 		return p
 	}
 	return "npm"

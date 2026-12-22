@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -332,8 +333,12 @@ func TestSendCapturesActualRequestAndCurl(t *testing.T) {
 	if gotAuth != "Bearer tok-9" || gotBody != `{"name":"x"}` {
 		t.Fatalf("server saw auth=%q body=%q", gotAuth, gotBody)
 	}
+	program := "curl"
+	if runtime.GOOS == "windows" {
+		program = "curl.exe"
+	}
 	for _, want := range []string{
-		"curl -X POST '" + srv.URL + "/items?a=1'",
+		program + " -X POST '" + srv.URL + "/items?a=1'",
 		"-H 'Authorization: Bearer tok-9'",
 		"-H 'User-Agent: VivaAPI-Test'",
 		`-d '{"name":"x"}'`,

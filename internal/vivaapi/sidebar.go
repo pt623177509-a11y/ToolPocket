@@ -165,7 +165,7 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 			ui.FocusBind(search, &m.ifaceFocus, m.ifaceFocusReq)
 		})
 		ui.Flow().PadSides(0, 6, 8, 6).Gap(4).Children(func() {
-			if ui.Button("＋接口").Small().Primary().Tooltip("新建接口 (⌘N)").Clicked() {
+			if ui.Button("＋接口").Small().Primary().Tooltip("新建接口 (" + shortcutLabel("N") + ")").Clicked() {
 				m.newRequestDialog("")
 			}
 			if ui.Button("＋文件夹").Small().Outline().Tooltip("新建文件夹").Clicked() {

@@ -27,7 +27,38 @@ const (
 )
 
 type settings struct {
-	LastTab string `json:"lastTab"`
+	LastTab  string   `json:"lastTab"`
+	TabOrder []string `json:"tabOrder,omitempty"`
+}
+
+var defaultTabOrder = []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox}
+
+func validTab(tab string) bool {
+	switch tab {
+	case tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeTabOrder(saved []string) []string {
+	order := make([]string, 0, len(defaultTabOrder))
+	seen := make(map[string]bool, len(defaultTabOrder))
+	for _, tab := range saved {
+		if !validTab(tab) || seen[tab] {
+			continue
+		}
+		order = append(order, tab)
+		seen[tab] = true
+	}
+	for _, tab := range defaultTabOrder {
+		if !seen[tab] {
+			order = append(order, tab)
+			seen[tab] = true
+		}
+	}
+	return order
 }
 
 type paths struct {
@@ -45,13 +76,17 @@ type paths struct {
 }
 
 type model struct {
-	tab     string
-	ignite  *ignite.App
-	api     *vivaapi.App
-	hist    *history.Model
-	pdma    *pdmaner.Model
-	toolbox *toolbox.Model
-	paths   paths
+	tab        string
+	tabOrder   []string
+	tabHits    []gfx.ID
+	tabTargets map[gfx.ID]string
+	tabDrag    ui.DragState
+	ignite     *ignite.App
+	api        *vivaapi.App
+	hist       *history.Model
+	pdma       *pdmaner.Model
+	toolbox    *toolbox.Model
+	paths      paths
 
 	themeInit        bool
 	histNeedActivate bool
@@ -121,10 +156,20 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 	box := toolbox.NewWithPrefs(p.toolboxPrefs)
 	s := loadSettings(p.settingsPath)
 	tab := s.LastTab
-	if tab != tabIgnite && tab != tabAPI && tab != tabPDMA && tab != tabHistory && tab != tabToolbox {
+	if !validTab(tab) {
 		tab = tabAPI
 	}
-	m := &model{tab: tab, ignite: ign, api: api, hist: hist, pdma: pd, toolbox: box, paths: p}
+	m := &model{
+		tab:        tab,
+		tabOrder:   normalizeTabOrder(s.TabOrder),
+		tabTargets: map[gfx.ID]string{},
+		ignite:     ign,
+		api:        api,
+		hist:       hist,
+		pdma:       pd,
+		toolbox:    box,
+		paths:      p,
+	}
 	if tab == tabHistory {
 		m.histNeedActivate = true
 	}
@@ -132,7 +177,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 }
 
 func (m *model) saveSettings() {
-	saveSettings(m.paths.settingsPath, settings{LastTab: m.tab})
+	saveSettings(m.paths.settingsPath, settings{LastTab: m.tab, TabOrder: normalizeTabOrder(m.tabOrder)})
 }
 
 func (m *model) setTab(tab string) {
@@ -167,6 +212,9 @@ func (m *model) config() app.Config {
 			m.ignite.OnFrameChange(frame)
 		},
 		OnKey: func(event gfx.KeyEvent) gfx.EventResult {
+			if result, handled := m.handleTabKey(event); handled {
+				return result
+			}
 			if m.tab == tabAPI {
 				return m.api.HandleKey(event)
 			}
@@ -239,26 +287,34 @@ func (m *model) page() {
 	})
 }
 
+func tabLabel(tab string) string {
+	switch tab {
+	case tabIgnite:
+		return "Ignite"
+	case tabAPI:
+		return "VivaAPI"
+	case tabPDMA:
+		return "Pdma"
+	case tabHistory:
+		return "AI 历史"
+	default:
+		return "工具箱"
+	}
+}
+
 func (m *model) topTabs(t gfx.Theme) {
 	ui.Row().FillWidth().MarginX(8).MarginTop(8).Height(42).Radius(12).Border(1, t.Border).
 		Background(t.Card).Shadow(gfx.ShadowSM).PadSides(0, 12, 0, 12).Gap(10).Items(ui.Center).Children(func() {
 		ui.Text("ToolPocket").FontSize(13).Bold().Color(t.Foreground)
 		ui.Divider().Height(20)
 		before := m.tab
-		ui.Tabs(&m.tab, []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox}, func(v string) string {
-			switch v {
-			case tabIgnite:
-				return "Ignite"
-			case tabAPI:
-				return "VivaAPI"
-			case tabPDMA:
-				return "Pdma"
-			case tabHistory:
-				return "AI 历史"
-			default:
-				return "工具箱"
+		m.tabTargets = map[gfx.ID]string{}
+		m.tabHits = m.tabHits[:0]
+		ui.Row().Gap(2).Items(ui.Center).Children(func() {
+			for _, tab := range m.tabOrder {
+				m.topTab(t, tab)
 			}
-		}).Line().FontSize(12).PadY(0).Gap(2)
+		})
 		if m.tab != before {
 			m.onTabWidgetChanged(before)
 		}
@@ -269,6 +325,122 @@ func (m *model) topTabs(t gfx.Theme) {
 			m.api.SetThemeMode(mode)
 		}
 	})
+}
+
+func (m *model) topTab(t gfx.Theme, tab string) {
+	selected := m.tab == tab
+	label := tabLabel(tab)
+	ui.Key("tab:" + tab)
+	hitID := ui.ID()
+	m.tabHits = append(m.tabHits, hitID)
+	m.tabTargets[hitID] = tab
+	ink := t.Foreground
+	if !selected {
+		ink.Alpha *= 0.60
+	}
+	row := ui.Row().Height(30).PadX(9).Center().Radius(t.Metrics.RadiusControl).
+		Hover(ui.Look{}.Background(t.Hover)).
+		Focus(ui.Look{}.Ring(2, t.Ring.WithAlpha(0.5))).
+		HitWith(hitID, label, gfx.HitOptions{
+			Role: gfx.RoleTab, Value: label, Selected: selected, SkipTab: !selected,
+		}).Children(func() {
+		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
+	})
+	row = row.DragSource(&m.tabDrag).DropTarget(&m.tabDrag, m.canDropTab, m.dropTab)
+	if m.tabDrag.Dragging() && m.tabDrag.Target() == hitID {
+		row = row.Ring(2, t.Ring)
+	}
+	if selected {
+		row = row.DrawOver(func(d *ui.DrawContext) {
+			r := d.Rect
+			d.Canvas.Rounded(gfx.Rect{X: r.X, Y: r.Y + r.Height - 2, Width: r.Width, Height: 2}, 1, t.Foreground)
+		})
+	}
+	if row.Clicked() {
+		m.tab = tab
+	}
+}
+
+func (m *model) canDropTab(source, target gfx.ID) bool {
+	if source == target {
+		return false
+	}
+	_, okS := m.tabTargets[source]
+	_, okT := m.tabTargets[target]
+	return okS && okT
+}
+
+func (m *model) dropTab(source, target gfx.ID) {
+	src, okS := m.tabTargets[source]
+	dst, okT := m.tabTargets[target]
+	if !okS || !okT || src == dst {
+		return
+	}
+	srcIdx, dstIdx := -1, -1
+	for i, tab := range m.tabOrder {
+		if tab == src {
+			srcIdx = i
+		}
+		if tab == dst {
+			dstIdx = i
+		}
+	}
+	if srcIdx < 0 || dstIdx < 0 {
+		return
+	}
+	item := m.tabOrder[srcIdx]
+	rest := make([]string, 0, len(m.tabOrder)-1)
+	rest = append(rest, m.tabOrder[:srcIdx]...)
+	rest = append(rest, m.tabOrder[srcIdx+1:]...)
+	if srcIdx < dstIdx {
+		dstIdx--
+	}
+	if dstIdx < 0 {
+		dstIdx = 0
+	}
+	if dstIdx > len(rest) {
+		dstIdx = len(rest)
+	}
+	order := make([]string, 0, len(m.tabOrder))
+	order = append(order, rest[:dstIdx]...)
+	order = append(order, item)
+	order = append(order, rest[dstIdx:]...)
+	m.tabOrder = normalizeTabOrder(order)
+	m.saveSettings()
+}
+
+// handleTabKey keeps the top tabs' roving keyboard behavior: Left/Right move
+// between tabs in their current order, Home/End jump to the ends, and moving
+// activates the tab reached. Global shortcuts stay mapped to tab identities.
+func (m *model) handleTabKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Release || event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
+	current := -1
+	for i, id := range m.tabHits {
+		if id == event.Target {
+			current = i
+			break
+		}
+	}
+	if current < 0 || len(m.tabHits) == 0 {
+		return gfx.EventResult{}, false
+	}
+	next := -1
+	switch event.Key {
+	case gfx.KeyLeft:
+		next = (current - 1 + len(m.tabHits)) % len(m.tabHits)
+	case gfx.KeyRight:
+		next = (current + 1) % len(m.tabHits)
+	case gfx.KeyHome:
+		next = 0
+	case gfx.KeyEnd:
+		next = len(m.tabHits) - 1
+	default:
+		return gfx.EventResult{}, false
+	}
+	target := m.tabHits[next]
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: target, FocusVisible: true, Activate: target}, true
 }
 
 func (m *model) onTabWidgetChanged(prev string) {

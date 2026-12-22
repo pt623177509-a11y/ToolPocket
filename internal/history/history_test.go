@@ -246,6 +246,45 @@ func writeCodexFixture(t *testing.T) (root string) {
 	return root
 }
 
+func TestCodexScanShowsOneRowPerSession(t *testing.T) {
+	root := writeCodexFixture(t)
+	day := filepath.Join(root, "2026", "12", "21")
+	mainPath := filepath.Join(day, "rollout-2026-12-21T08-00-00-"+codexFixtureID+".jsonl")
+	write := func(path, id, sessionID, extra, timestamp, prompt string) {
+		t.Helper()
+		data := `{"timestamp":"` + timestamp + `","type":"session_meta","payload":{"id":"` + id + `","session_id":"` + sessionID + `","cwd":"/tmp/codexdemo"` + extra + `}}` + "\n" +
+			`{"timestamp":"` + timestamp + `","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + prompt + `"}]}}` + "\n"
+		if err := os.WriteFile(filepath.Join(day, path), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("older-copy.jsonl", codexFixtureID, codexFixtureID, `,"thread_source":"user"`, "2026-12-21T08:00:00Z", "旧副本")
+	write("review.jsonl", "review-id", codexFixtureID, `,"thread_source":"guardian_review"`, "2026-12-21T09:00:00Z", "内部审查")
+	write("subagent.jsonl", "child-id", codexFixtureID, `,"source":{"subagent":{"thread_spawn":{}}}`, "2026-12-21T09:00:00Z", "内部子代理")
+	write("another.jsonl", "another-id", "another-id", "", "2026-12-21T07:00:00Z", "独立会话")
+	cache := filepath.Join(t.TempDir(), "index.json")
+	for range 2 {
+		projects, _, err := ScanSources([]Source{{Agent: AgentCodex, Root: root}}, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(projects) != 1 || len(projects[0].Sessions) != 2 {
+			t.Fatalf("期望一个项目下只有主会话和独立会话，实际有 %d 个项目、%d 条会话", len(projects), countSessions(projects))
+		}
+		if sessions := projects[0].Sessions; sessions[0].Path != mainPath || sessions[1].ID != "another-id" {
+			t.Fatal("去重不应保留旧副本或影响独立会话")
+		}
+	}
+}
+
+func countSessions(projects []Project) int {
+	total := 0
+	for _, p := range projects {
+		total += len(p.Sessions)
+	}
+	return total
+}
+
 func writeGeminiFixture(t *testing.T) (root string) {
 	t.Helper()
 	root = t.TempDir()
@@ -416,14 +455,14 @@ func TestAgentFilterAndResumeCommands(t *testing.T) {
 	if len(m.rows) != 2 || !m.rows[0].header || m.rows[1].header || m.rows[1].meta.Agent != AgentCodex {
 		t.Fatalf("rows after codex filter = %+v", m.rows)
 	}
-	if got := m.ResumeCommand(metaOf(AgentCodex)); got != "cd '/tmp/codexdemo' && codex resume "+codexFixtureID {
+	if got := resumeCommand(metaOf(AgentCodex), "darwin"); got != "cd '/tmp/codexdemo' && codex resume "+codexFixtureID {
 		t.Fatalf("codex resume = %q", got)
 	}
 	m.SetAgentFilter(AgentGemini)
 	if len(m.rows) != 2 || !m.rows[0].header || m.rows[1].meta.Agent != AgentGemini {
 		t.Fatalf("rows after gemini filter = %+v", m.rows)
 	}
-	if got := m.ResumeCommand(metaOf(AgentGemini)); got != "cd '/tmp/gemdemo' && gemini --resume gem-1" {
+	if got := resumeCommand(metaOf(AgentGemini), "darwin"); got != "cd '/tmp/gemdemo' && gemini --resume gem-1" {
 		t.Fatalf("gemini resume = %q", got)
 	}
 	// The filter is persisted.
@@ -484,5 +523,13 @@ func TestProjectsMergeAcrossAgents(t *testing.T) {
 	filtered := m.filteredProjects()
 	if len(filtered) != 1 || len(filtered[0].Sessions) != 1 || filtered[0].Sessions[0].Agent != AgentCodex {
 		t.Fatalf("filtered search projects = %+v", filtered)
+	}
+}
+
+func TestWindowsResumeCommand(t *testing.T) {
+	meta := SessionMeta{Agent: AgentCodex, ID: "demo-id", CWD: `C:\Users\Test User\Team's Project`}
+	want := `Set-Location -LiteralPath 'C:\Users\Test User\Team''s Project' -ErrorAction Stop; codex resume 'demo-id'`
+	if got := resumeCommand(meta, "windows"); got != want {
+		t.Fatalf("恢复命令 = %q, 期望 %q", got, want)
 	}
 }

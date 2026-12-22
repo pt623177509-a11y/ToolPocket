@@ -123,6 +123,7 @@ go tool viva package -C cmd/history        # build/AI 历史.app
 
 scripts/package.sh all                     # 一次打包全部
 scripts/package.sh ignite                  # 只打包指定 App（suite/ignite/vivaapi/pdma/history）
+scripts/package.sh suite --sign-identity "Ignite Local Sign"   # 本地固定签名，避免重装后重复授权
 
 # 跨平台打包（默认 target 为当前系统；macOS 默认 .app）
 go tool viva package -C cmd/ignite --target windows --format zip    # Windows 安装包/zip（nsis/zip）
@@ -133,21 +134,18 @@ go tool viva package -C cmd/ignite --target linux --format tar.gz   # Linux 包�
 
 主开发和发布环境是 macOS（`viva package` 默认产出 `.app`）。各模块的平台相关点检查如下：
 
-- **已兼容 Windows 的部分**
-  - Ignite 端口检查：占用查询、运行中端口探测、结束占用进程在 macOS / Linux（`lsof`、`ps`、`SIGTERM`/`SIGKILL`）与 Windows（`netstat`、`tasklist`、`taskkill`、Toolhelp32 进程树）都有对应实现，见上文 Ignite 小节
-  - VivaAPI（HTTP 请求用 Go `net/http`，JS 脚本用纯 Go 引擎）、Pdma（`.pdma.json` 读写）、AI 历史（本地文件解析）、工具箱（纯计算）与合并版页面**不调用任何外部命令**；文件对话框、剪贴板、系统主题监听、揭示文件均由 Viva 的跨平台 API 提供
+- **Windows 支持**
+  - 页面、拖放、剪贴板、文件对话框、主题、通知、打开浏览器/文件/目录/IDEA 均使用 Viva 跨平台 API 或按 `runtime.GOOS` 分派，全部功能在 Windows 有对应实现
+  - 合并版顶部标签支持鼠标拖动调整顺序，顺序写入 `settings.json` 的 `tabOrder`，重启保持；`Cmd/Ctrl+1..5` 仍绑定原来的工具
+  - Ignite：Windows 下通过 `netstat`、`tasklist`、`taskkill`、Toolhelp32 查询端口与结束进程树；`mvn`/`npm` 支持 `MAVEN_HOME`、`M2_HOME`、`NVM_*`、Chocolatey、Scoop、Program Files 等常见位置；`PATH` 使用 `;` 并保留大小写不敏感去重；JDK 扫描覆盖 Oracle、Adoptium、Microsoft、Zulu、Corretto、BellSoft、`JAVA_HOME`、`~/.jdks`；`.cmd`/`.bat` 通过 `cmd.exe /d /s /c` 启动
+  - AI 历史：读取 Windows 用户目录下的 Claude Code、Codex、Gemini CLI、Qwen Code 历史；恢复命令生成 PowerShell `Set-Location -LiteralPath '…' -ErrorAction Stop; … --resume '…'`
+  - VivaAPI：HTTP 请求用 Go `net/http`，JS 脚本用纯 Go 引擎；cURL 导入支持 `curl ` 与 `curl.exe `，导出按平台生成 POSIX shell 或 PowerShell 语法
+  - Pdma（`.pdma.json` 读写）、工具箱（纯计算）不在功能上依赖外部命令
+  - 验证情况：已通过全量测试及 `GOOS=windows GOARCH=amd64` 全项目编译、`go vet` 和测试编译；真实 Windows 环境下的进程启动/结束、`cmd.exe` 批处理引号、通知弹窗仍建议在实机回归
 - **数据目录**：macOS 且启用 iCloud Drive 时使用 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/`；其他平台（或无 iCloud）回退到 `os.UserConfigDir()/ToolPocket`（Windows `%AppData%\ToolPocket`，Linux `~/.config/ToolPocket`）。`appdir.go` 与 `secrets.go` 中 `~/Library/Application Support` 的写法仅是 `os.UserConfigDir()` 失败时的 macOS 遗留兜底
 - **VivaAPI 保密值**：同样基于 `os.UserConfigDir()`（Windows `%AppData%\VivaAPI`），不访问系统钥匙串
-- **AI 历史恢复命令**：生成的恢复命令是 POSIX shell 形式（`cd '…' && claude --resume …`），Windows 下复制后需按 PowerShell/cmd 语法调整
-- **VivaAPI cURL 导出**：「复制为 cURL」与「实际请求」生成的 cURL 命令使用 POSIX shell 单引号与 `\` 续行，Windows 下建议在 Git Bash / WSL 中执行，或自行改为 PowerShell 语法
-- **快捷键提示**：快捷键绑定使用 `ui.Primary`（macOS 为 ⌘，Windows/Linux 为 Ctrl），功能跨平台；但部分界面提示文案写死了 `⌘`（VivaAPI：`internal/vivaapi/sidebar.go`、`request_pane.go`、`topbar.go`；Pdma：`internal/pdmaner/view.go`、`model.go`；AI 历史：`internal/history/view.go`；以及本文档和 `docs/VivaAPI.md` 的快捷键说明），Windows 下仅文案不准确
+- **快捷键提示**：快捷键绑定使用 `ui.Primary`（macOS 为 ⌘，Windows/Linux 为 Ctrl），界面提示文案会按系统显示 `⌘` 或 `Ctrl+`；本文档和 `docs/VivaAPI.md` 的快捷键说明仍以 macOS 为例
 - **打包**：`scripts/package.sh` 是 POSIX sh 脚本；`cmd/<app>/viva.toml` 的 `[mac]` 段是 macOS bundle 配置；Windows / Linux 包用 `go tool viva package --target windows|linux`（见上节）
-- **Ignite 其余 macOS 专属点（尚未适配 Windows）**
-  - 系统通知：`osascript`（`defaultNotify`）
-  - 打开浏览器 / 文件 / IDEA：`/usr/bin/open`、`/Applications/IntelliJ IDEA*.app`
-  - 可执行文件查找：`mvn`、`npm` 优先查 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.nvm`、`~/.volta`；启动环境的 `PATH` 按 Unix 冒号规则拼接
-  - JDK 扫描：`/Library/Java/JavaVirtualMachines` 与 `~/Library/Java/JavaVirtualMachines`
-  - 工程根目录默认 `~/IdeaProjects`
 
 ## 快捷键
 

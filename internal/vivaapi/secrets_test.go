@@ -104,7 +104,7 @@ func TestAppSecretsUsesPrivateKeyFile(t *testing.T) {
 	if err := v.Put("env:prod:TOKEN", "file-key-secret"); err != nil {
 		t.Fatal(err)
 	}
-	keyPath := filepath.Join(home, "Library", "Application Support", appName, "secrets.key")
+	keyPath := appSupportPath("secrets.key")
 	info, err := os.Stat(keyPath)
 	if err != nil {
 		t.Fatalf("key file: %v", err)

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -684,6 +685,9 @@ func TestSessionContextMenuCopiesIDAndResumeCommand(t *testing.T) {
 	rightClickSession()
 	rootClick(t, driver, "复制恢复命令")
 	want := "cd '/tmp/demo' && claude --resume s1"
+	if runtime.GOOS == "windows" {
+		want = "Set-Location -LiteralPath '/tmp/demo' -ErrorAction Stop; claude --resume 's1'"
+	}
 	if got := driver.Clipboard(); got != want {
 		t.Fatalf("clipboard after copy resume = %q, want %q", got, want)
 	}
@@ -746,4 +750,192 @@ func TestHistoryMultiAgentFilterAndTags(t *testing.T) {
 	rootClick(t, driver, "全部工具")
 	rootWaitFor(t, driver, "修复登录 bug", 2*time.Second)
 	rootWaitFor(t, driver, "Codex 会话标题", 2*time.Second)
+}
+
+func topTabHit(t *testing.T, driver *app.Driver, label string) gfx.Hit {
+	t.Helper()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Role == gfx.RoleTab && hit.Label == label && hit.Bounds.Y < 70 {
+			return hit
+		}
+	}
+	t.Fatalf("top tab %q not found; hits: %s", label, rootLabels(driver))
+	return gfx.Hit{}
+}
+
+func assertOrderEqual(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %v, want %v", what, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s = %v, want %v", what, got, want)
+		}
+	}
+}
+
+func assertTopTabVisualOrder(t *testing.T, driver *app.Driver, labels []string) {
+	t.Helper()
+	var prev gfx.Hit
+	for i, label := range labels {
+		hit := topTabHit(t, driver, label)
+		if hit.Bounds.Width <= 0 || hit.Bounds.Height <= 0 {
+			t.Fatalf("top tab %q has empty bounds: %+v", label, hit.Bounds)
+		}
+		if i > 0 {
+			if hit.Bounds.Y != prev.Bounds.Y {
+				t.Fatalf("top tabs %q and %q are not on one row: y=%g vs y=%g", labels[i-1], label, prev.Bounds.Y, hit.Bounds.Y)
+			}
+			if hit.Bounds.X < prev.Bounds.X+prev.Bounds.Width {
+				t.Fatalf("top tabs %q and %q overlap or are out of order: %q=%+v, %q=%+v; order = %v",
+					labels[i-1], label, labels[i-1], prev.Bounds, label, hit.Bounds, labels)
+			}
+		}
+		prev = hit
+	}
+}
+
+func dragTopTab(t *testing.T, driver *app.Driver, fromLabel, toLabel string) {
+	t.Helper()
+	from := topTabHit(t, driver, fromLabel)
+	to := topTabHit(t, driver, toLabel)
+	sx, sy := from.Bounds.X+from.Bounds.Width/2, from.Bounds.Y+from.Bounds.Height/2
+	tx, ty := to.Bounds.X+to.Bounds.Width/2, to.Bounds.Y+to.Bounds.Height/2
+	if err := driver.Press(sx, sy, gfx.PointerButtonPrimary); err != nil {
+		t.Fatalf("press %q: %v", fromLabel, err)
+	}
+	if err := driver.Move(tx, ty); err != nil {
+		t.Fatalf("drag %q toward %q: %v", fromLabel, toLabel, err)
+	}
+	if err := driver.Release(tx, ty, gfx.PointerButtonPrimary); err != nil {
+		t.Fatalf("drop %q on %q: %v", fromLabel, toLabel, err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTopTabsDefaultOrderAndLegacySettings(t *testing.T) {
+	p := fixturePaths(t)
+	// An old settings.json has only lastTab; the default order must be kept.
+	if err := os.WriteFile(p.settingsPath, []byte(`{"lastTab":"pdma"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, driver := openAppForTest(t, p)
+	if m.tab != tabPDMA {
+		t.Fatalf("legacy lastTab opened %q, want %q", m.tab, tabPDMA)
+	}
+	assertOrderEqual(t, "default order", m.tabOrder, []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox})
+	assertTopTabVisualOrder(t, driver, []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "工具箱"})
+	rootWaitFor(t, driver, "从左侧文件列表选择文件", 2*time.Second)
+
+	// Unknown, duplicate, and partial saved orders are repaired safely.
+	if err := os.WriteFile(p.settingsPath,
+		[]byte(`{"lastTab":"ghost","tabOrder":["toolbox","ghost","toolbox","ignite"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m2 := newModelWith(p, store.NewMemorySecrets())
+	if m2.tab != tabAPI {
+		t.Fatalf("invalid lastTab = %q, want %q", m2.tab, tabAPI)
+	}
+	assertOrderEqual(t, "repaired order", m2.tabOrder, []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory})
+}
+
+func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+	if m.tab != tabAPI {
+		t.Fatalf("default tab = %q, want %q", m.tab, tabAPI)
+	}
+	rootWaitFor(t, driver, "发送", 2*time.Second)
+
+	// Drag the last tab onto the first one. The active tab stays VivaAPI.
+	dragTopTab(t, driver, "工具箱", "Ignite")
+	want := []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory}
+	assertOrderEqual(t, "order after drag", m.tabOrder, want)
+	if m.tab != tabAPI {
+		t.Fatalf("drag changed active tab to %q, want %q", m.tab, tabAPI)
+	}
+	assertTopTabVisualOrder(t, driver, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史"})
+	saved := loadSettings(p.settingsPath)
+	assertOrderEqual(t, "saved tabOrder", saved.TabOrder, want)
+	if saved.LastTab != tabAPI {
+		t.Fatalf("saved lastTab = %q, want %q", saved.LastTab, tabAPI)
+	}
+
+	// Clicking a reordered tab still switches to that app.
+	rootClick(t, driver, "Ignite")
+	if m.tab != tabIgnite {
+		t.Fatalf("tab after click = %q, want %q", m.tab, tabIgnite)
+	}
+	rootWaitFor(t, driver, "+ npm", 2*time.Second)
+
+	// Restart: reload from disk and check the order reaches the painted tabs.
+	driver.Close()
+	m2 := newModelWith(p, store.NewMemorySecrets())
+	assertOrderEqual(t, "reloaded order", m2.tabOrder, want)
+	page := ui.NewPage(ui.PageConfig{View: m2.page, Theme: m2.api.Theme()})
+	driver2, err := app.NewDriver(desktop.Configure(page, m2.config()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		m2.hist.SavePrefs()
+		driver2.Close()
+	})
+	if err := driver2.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史"})
+
+	// Cmd/Ctrl+1..5 keep their original tab identities after reordering.
+	shortcuts := []struct {
+		key  rune
+		want string
+	}{
+		{'1', tabIgnite},
+		{'2', tabAPI},
+		{'3', tabPDMA},
+		{'4', tabHistory},
+		{'5', tabToolbox},
+	}
+	for _, tc := range shortcuts {
+		if _, err := driver2.ShortcutChord(ui.Primary, tc.key); err != nil {
+			t.Fatalf("shortcut %c: %v", tc.key, err)
+		}
+		if err := driver2.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if m2.tab != tc.want {
+			t.Fatalf("shortcut %c selected %q, want %q", tc.key, m2.tab, tc.want)
+		}
+	}
+
+	// Arrow-key roving follows the visual order after reordering.
+	rootClick(t, driver2, "Pdma")
+	if m2.tab != tabPDMA {
+		t.Fatalf("tab after click = %q, want %q", m2.tab, tabPDMA)
+	}
+	if err := driver2.Key(gfx.KeyRight, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver2.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m2.tab != tabHistory {
+		t.Fatalf("Right from Pdma selected %q, want %q", m2.tab, tabHistory)
+	}
+	if err := driver2.Key(gfx.KeyLeft, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver2.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m2.tab != tabPDMA {
+		t.Fatalf("Left from AI 历史 selected %q, want %q", m2.tab, tabPDMA)
+	}
 }

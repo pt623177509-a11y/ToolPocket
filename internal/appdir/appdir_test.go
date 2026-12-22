@@ -3,6 +3,7 @@ package appdir
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -26,6 +27,9 @@ func readTestFile(t *testing.T, path string) string {
 }
 
 func TestDefaultMigratesLegacyICloudFolder(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("iCloud 目录迁移只在 macOS 生效")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	icloud := filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs")
@@ -57,6 +61,9 @@ func TestDefaultMigratesLegacyICloudFolder(t *testing.T) {
 }
 
 func TestDefaultWithoutICloudUsesApplicationSupport(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Application Support 回退只在 macOS 生效")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	base := filepath.Join(home, "Library", "Application Support")

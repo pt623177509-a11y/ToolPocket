@@ -1,6 +1,7 @@
 package httpclient
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -109,11 +110,15 @@ func TestExportCurl(t *testing.T) {
 		Auth:    store.Auth{Type: store.AuthBearer, Token: "t0k"},
 	}
 	cmd := ExportCurl(req, r)
-	for _, want := range []string{
+	wants := []string{
 		"curl -X POST", "'https://api.test/v1/x?a=1'",
 		`-H 'X-Test: it'\''s'`, `-H 'Authorization: Bearer t0k'`,
 		`-H 'Content-Type: application/json'`, `-d '{"a":1}'`,
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		wants[0], wants[2] = "curl.exe -X POST", "-H 'X-Test: it''s'"
+	}
+	for _, want := range wants {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("export missing %q:\n%s", want, cmd)
 		}
@@ -136,4 +141,16 @@ func headerValues(hs []store.KV) []string {
 		out = append(out, h.Key+": "+h.Value)
 	}
 	return out
+}
+
+func TestPowerShellCurlRoundTrip(t *testing.T) {
+	body := `{"name":"O'Reilly"}`
+	cmd := formatCurl("windows", "POST", "https://api.test/items", [][2]string{{"Content-Type", "application/json"}}, [][2]string{{"-d", body}})
+	if !strings.HasPrefix(cmd, "curl.exe -X POST") || !strings.Contains(cmd, " `\n  -H ") || !strings.Contains(cmd, "O''Reilly") {
+		t.Fatalf("PowerShell 格式不正确: %q", cmd)
+	}
+	parsed, err := ParseCurl(strings.ReplaceAll(cmd, "\n", "\r\n"))
+	if err != nil || parsed.Method != "POST" || parsed.Body.Raw != body {
+		t.Fatalf("PowerShell 命令导入失败: %v, 请求体 %q", err, parsed.Body.Raw)
+	}
 }
