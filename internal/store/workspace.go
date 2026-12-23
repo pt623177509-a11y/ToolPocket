@@ -111,6 +111,9 @@ type Module struct {
 	// Auth is the authentication inherited by the module's folders and
 	// requests unless they override it.
 	Auth Auth `json:"auth"`
+	// URLPrefix names the base URL variable (baseUrl, base_xxx) used as the
+	// URL prefix for relative request addresses in this module.
+	URLPrefix string `json:"urlPrefix,omitempty"`
 	// Items is a flat list; an item belongs to the folder named by ParentID
 	// (empty means the module root).
 	Items []Item `json:"items"`
@@ -130,8 +133,12 @@ type Item struct {
 	Name     string `json:"name"`
 	// Auth configures a folder's authentication: AuthInherit uses the parent
 	// folder or module, another type overrides it for the folder's requests.
-	Auth    *Auth    `json:"auth,omitempty"`
-	Request *Request `json:"request,omitempty"`
+	Auth *Auth `json:"auth,omitempty"`
+	// URLPrefix selects the URL prefix variable for a folder or interface:
+	// URLPrefixInherit follows the parent, URLPrefixNone disables it, and a
+	// variable name overrides it.
+	URLPrefix string   `json:"urlPrefix,omitempty"`
+	Request   *Request `json:"request,omitempty"`
 	// Cases are saved variations of this request (Apifox-style 接口用例): each
 	// keeps a full snapshot of the URL, parameters, headers, body, auth and
 	// operations so different parameter sets can be applied with one click.
@@ -1267,6 +1274,49 @@ func (w *Workspace) FindEnvironment(id string) *Environment {
 
 func authIsExplicit(t string) bool {
 	return t != "" && t != AuthInherit
+}
+
+// URL prefix settings for folders and interfaces.
+const (
+	URLPrefixInherit = "inherit"
+	URLPrefixNone    = "none"
+)
+
+// EffectiveURLPrefix resolves the base URL variable used as the prefix of a
+// relative request address, following the item, its parent folders and the
+// module. It returns the variable name (empty when no prefix is used) and
+// where the setting came from.
+func (m *Module) EffectiveURLPrefix(item *Item) (string, string) {
+	if m == nil || item == nil {
+		return "", "未配置"
+	}
+	visited := map[string]bool{}
+	for cur := item; cur != nil && !visited[cur.ID]; {
+		visited[cur.ID] = true
+		switch cur.URLPrefix {
+		case "", URLPrefixInherit:
+		case URLPrefixNone:
+			source := "接口"
+			if cur.Kind == KindFolder {
+				source = "文件夹「" + cur.Name + "」"
+			}
+			return "", source + "（不使用）"
+		default:
+			source := "接口"
+			if cur.Kind == KindFolder {
+				source = "文件夹「" + cur.Name + "」"
+			}
+			return cur.URLPrefix, source
+		}
+		if cur.ParentID == "" || cur.ParentID == cur.ID {
+			break
+		}
+		cur = m.FindItem(cur.ParentID)
+	}
+	if m.URLPrefix != "" && m.URLPrefix != URLPrefixNone && m.URLPrefix != URLPrefixInherit {
+		return m.URLPrefix, "模块「" + m.Name + "」"
+	}
+	return "", "未配置"
 }
 
 // EffectiveAuth resolves the authentication a request uses, following

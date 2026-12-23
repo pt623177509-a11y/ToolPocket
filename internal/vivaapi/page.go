@@ -5,6 +5,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/store"
 )
 
 // page declares the whole window. It runs again on every repaint and reads the
@@ -131,6 +133,16 @@ func islandPanel(theme gfx.Theme) ui.Box {
 
 // mainArea is the request/response work area for the active tab.
 func (m *model) mainArea(theme gfx.Theme) {
+	if m.editingFolderID != "" {
+		mod, folder := m.ws.FindItem(m.editingFolderID)
+		if mod != nil && folder != nil && folder.Kind == store.KindFolder {
+			islandPanel(theme).Grow(1).FillWidth().Children(func() {
+				m.folderEditor(theme, mod, folder)
+			})
+			return
+		}
+		m.editingFolderID = ""
+	}
 	item := m.ws.ActiveRequest()
 	if item == nil {
 		m.emptyMain(theme)

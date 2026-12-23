@@ -39,12 +39,13 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			})
 		}
 		// URL row.
-		baseToken, baseName, baseRest := splitBaseURLPrefix(req.URL)
+		baseToken, baseName, baseRest, baseInherited := m.urlPrefixState(item, req)
 		tabKey := m.activeTabKey()
-		if m.urlEditKey != tabKey || m.urlEditURL != req.URL || m.urlPrefix != baseToken {
+		if m.urlEditKey != tabKey || m.urlEditURL != req.URL || m.urlPrefix != baseToken || m.urlInherited != baseInherited {
 			m.urlEditKey = tabKey
 			m.urlEditURL = req.URL
 			m.urlPrefix = baseToken
+			m.urlInherited = baseInherited
 			m.urlEdit = baseRest
 		}
 		ui.Row().FillWidth().PadSides(10, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
@@ -71,41 +72,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			}
 			urlField := ui.TextField(&m.urlEdit, "URL", urlPlaceholder).Grow(1).Mono()
 			if urlField.Changed() {
-				prefixBefore := m.urlPrefix
-				typed := m.urlEdit
-				trimmed := strings.TrimSpace(typed)
-				lower := strings.ToLower(trimmed)
-				if strings.HasPrefix(lower, "curl ") || strings.HasPrefix(lower, "curl.exe ") {
-					m.urlPrefix = ""
-					req.URL = trimmed
-					m.urlEdit = trimmed
-					m.urlEditURL = trimmed
-					if !m.pasteCurlInto(item, trimmed) {
-						m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
-						store.ParseURLIntoParams(req)
-						m.persist()
-					}
-				} else {
-					full := m.urlPrefix + typed
-					if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-						full = typed
-					} else if token, _, _ := splitBaseURLPrefix(typed); token != "" {
-						full = typed
-					}
-					if token, _, rest := splitBaseURLPrefix(full); token != "" {
-						if token != m.urlPrefix || rest != typed {
-							m.urlEdit = rest
-						}
-						m.urlPrefix = token
-					} else {
-						m.urlPrefix = ""
-					}
-					req.URL = full
-					m.urlEditURL = full
-					store.ParseURLIntoParams(req)
-					m.persist()
-				}
-				if m.urlPrefix != prefixBefore {
+				if m.commitURLEdit(item, req) {
 					// The tag beside the field was declared before the field
 					// changed; repaint so it appears or disappears at once.
 					m.notify()
@@ -132,7 +99,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 		// Sub tabs.
 		ui.Row().PadX(8).Children(func() {
 			reqTabBefore := m.reqTab
-			ui.Tabs(&m.reqTab, []string{"参数", "请求头", "请求体", "认证", "前置操作", "后置操作"}, nil).Line().FontSize(12).PadY(0).Gap(2)
+			ui.Tabs(&m.reqTab, []string{"编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作"}, nil).Line().FontSize(12).PadY(0).Gap(2)
 			if m.reqTab != reqTabBefore {
 				m.rememberReqTab()
 				m.persist()
@@ -141,6 +108,8 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 		ui.Divider()
 		ui.Column().Grow(1).FillWidth().Children(func() {
 			switch m.reqTab {
+			case "编辑":
+				m.editTab(theme, item, req, selectedCase)
 			case "请求头":
 				m.headersTab(theme, req)
 			case "请求体":
@@ -442,6 +411,344 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			}
 		})
 	})
+}
+
+// editTab edits the interface's basic details: its name and request URL.
+func (m *model) editTab(theme gfx.Theme, item *store.Item, req *store.Request, selectedCase *store.Case) {
+	ui.Scroll().Grow(1).PadSides(10, 12, 12, 12).Children(func() {
+		ui.Column().Gap(14).Children(func() {
+			ui.Column().Gap(5).Children(func() {
+				ui.Text("接口名称").FontSize(12).Color(theme.MutedForeground)
+				nameField := ui.TextField(&item.Name, "接口名称", "输入接口名称").FillWidth()
+				if nameField.Changed() {
+					m.persist()
+				}
+			})
+			ui.Column().Gap(5).Children(func() {
+				ui.Text("接口地址").FontSize(12).Color(theme.MutedForeground)
+				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					token, name, _, _ := m.urlPrefixState(item, req)
+					if token != "" {
+						m.baseURLTag(theme, name)
+					}
+					placeholder := "输入请求地址，支持 {{变量}}"
+					if token != "" {
+						placeholder = "输入接口路径，例如 /users/1"
+					}
+					urlField := ui.TextField(&m.urlEdit, "接口地址", placeholder).Grow(1).Mono()
+					if urlField.Changed() {
+						if m.commitURLEdit(item, req) {
+							m.notify()
+						}
+					}
+				})
+				if mod, it := m.ws.FindItem(item.ID); mod != nil && it != nil {
+					m.urlPrefixSummary(theme, mod, it)
+				}
+			})
+			if mod, it := m.ws.FindItem(item.ID); mod != nil && it != nil {
+				m.urlPrefixSelector(theme, mod, it, "前置URL", func() {
+					m.urlEditKey = ""
+					m.persist()
+					m.notify()
+				})
+			}
+			if selectedCase != nil {
+				ui.Text("当前是用例「" + selectedCase.Name + "」标签，地址修改只保存到该用例，接口本身不变。").FontSize(12).Muted()
+			}
+			ui.Text("修改立即生效；地址中的 {{变量}} 会在发送时按当前环境或全局变量解析。").FontSize(12).Color(theme.MutedForeground)
+		})
+	})
+}
+
+// explicitURLPrefixName returns the base URL variable at the start of an
+// address, such as baseUrl in {{baseUrl}}/users.
+func explicitURLPrefixName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{{") {
+		return ""
+	}
+	end := strings.Index(s, "}}")
+	if end < 0 {
+		return ""
+	}
+	name := strings.TrimSpace(s[2:end])
+	if !isBaseURLVar(name) {
+		return ""
+	}
+	return name
+}
+
+// dominantModuleURLPrefix returns the 前置URL variable used explicitly by the
+// largest number of request addresses in a module.
+func dominantModuleURLPrefix(mod *store.Module) (string, int) {
+	if mod == nil {
+		return "", 0
+	}
+	counts := map[string]int{}
+	var order []string
+	for i := range mod.Items {
+		it := &mod.Items[i]
+		if it.Kind != store.KindRequest || it.Request == nil {
+			continue
+		}
+		name := explicitURLPrefixName(it.Request.URL)
+		if name == "" {
+			continue
+		}
+		if counts[name] == 0 {
+			order = append(order, name)
+		}
+		counts[name]++
+	}
+	best, bestCount := "", 0
+	for _, name := range order {
+		if counts[name] > bestCount {
+			best, bestCount = name, counts[name]
+		}
+	}
+	return best, bestCount
+}
+
+// alignItemURLPrefix gives an interface whose explicit address prefix differs
+// from the module's 前置URL its own configuration instead of inheriting.
+func (m *model) alignItemURLPrefix(mod *store.Module, item *store.Item) bool {
+	if mod == nil || item == nil || item.Kind != store.KindRequest || item.Request == nil {
+		return false
+	}
+	explicit := explicitURLPrefixName(item.Request.URL)
+	if explicit == "" {
+		return false
+	}
+	if item.URLPrefix != "" && item.URLPrefix != store.URLPrefixInherit {
+		return false
+	}
+	modulePrefix := mod.URLPrefix
+	if modulePrefix == store.URLPrefixInherit || modulePrefix == store.URLPrefixNone {
+		modulePrefix = ""
+	}
+	if explicit != modulePrefix {
+		item.URLPrefix = explicit
+		return true
+	}
+	return false
+}
+
+// alignModuleURLPrefixes applies the module's 前置URL to interfaces and gives
+// differing ones their own configuration.
+func (m *model) alignModuleURLPrefixes(mod *store.Module) bool {
+	if mod == nil {
+		return false
+	}
+	changed := false
+	if mod.URLPrefix == "" {
+		if name, _ := dominantModuleURLPrefix(mod); name != "" {
+			mod.URLPrefix = name
+			changed = true
+		}
+	}
+	for i := range mod.Items {
+		if m.alignItemURLPrefix(mod, &mod.Items[i]) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// syncModuleURLPrefixes configures every module from its most used 前置URL and
+// aligns interface overrides when a workspace is opened.
+func (m *model) syncModuleURLPrefixes() bool {
+	changed := false
+	for pi := range m.ws.Projects {
+		for mi := range m.ws.Projects[pi].Modules {
+			if m.alignModuleURLPrefixes(&m.ws.Projects[pi].Modules[mi]) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// urlPrefixState describes the URL prefix shown beside the URL field: an
+// explicit leading {{baseUrl}} variable in req.URL, or the inherited module /
+// folder prefix for a relative address. rest is the part the field edits.
+func (m *model) urlPrefixState(item *store.Item, req *store.Request) (token, name, rest string, inherited bool) {
+	if req == nil {
+		return "", "", "", false
+	}
+	if token, name, rest := splitBaseURLPrefix(req.URL); token != "" {
+		return token, name, rest, false
+	}
+	if item == nil {
+		return "", "", req.URL, false
+	}
+	trimmed := strings.TrimSpace(req.URL)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(trimmed, "{{") {
+		return "", "", req.URL, false
+	}
+	mod, it := m.ws.FindItem(item.ID)
+	if mod == nil || it == nil {
+		return "", "", req.URL, false
+	}
+	name, _ = mod.EffectiveURLPrefix(it)
+	if name == "" {
+		return "", "", req.URL, false
+	}
+	return "{{" + name + "}}", name, req.URL, true
+}
+
+// commitURLEdit applies the path typed into the URL field to req, keeping an
+// explicit prefix token or treating the stored address as relative when the
+// prefix is inherited. It reports whether the shown prefix changed.
+func (m *model) commitURLEdit(item *store.Item, req *store.Request) bool {
+	oldToken, oldInherited := m.urlPrefix, m.urlInherited
+	typed := m.urlEdit
+	trimmed := strings.TrimSpace(typed)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "curl ") || strings.HasPrefix(lower, "curl.exe ") {
+		m.urlPrefix, m.urlInherited = "", false
+		req.URL = trimmed
+		m.urlEdit = trimmed
+		m.urlEditURL = trimmed
+		if !m.pasteCurlInto(item, trimmed) {
+			m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
+			store.ParseURLIntoParams(req)
+			m.persist()
+		}
+		return oldToken != "" || oldInherited
+	}
+	full := typed
+	absolute := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	explicit := false
+	if token, _, _ := splitBaseURLPrefix(typed); token != "" {
+		explicit = true
+	}
+	if !absolute && !explicit && oldToken != "" && !oldInherited {
+		full = oldToken + typed
+	}
+	req.URL = full
+	token, _, rest, inherited := m.urlPrefixState(item, req)
+	if (token != oldToken || inherited != oldInherited) && rest != typed {
+		m.urlEdit = rest
+	}
+	m.urlPrefix, m.urlInherited = token, inherited
+	m.urlEditURL = full
+	if mod, it := m.ws.FindItem(item.ID); mod != nil && it != nil {
+		m.alignItemURLPrefix(mod, it)
+	}
+	store.ParseURLIntoParams(req)
+	m.persist()
+	return token != oldToken || inherited != oldInherited
+}
+
+// applyURLPrefix prepends the effective URL prefix variable to a relative
+// request address when the interface, folder or module configures one.
+func (m *model) applyURLPrefix(item *store.Item, req *store.Request) {
+	if item == nil || req == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(req.URL)
+	if trimmed == "" {
+		return
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(trimmed, "{{") {
+		return
+	}
+	mod, it := m.ws.FindItem(item.ID)
+	if mod == nil || it == nil {
+		return
+	}
+	name, _ := mod.EffectiveURLPrefix(it)
+	if name == "" {
+		return
+	}
+	req.URL = "{{" + name + "}}" + req.URL
+}
+
+// urlPrefixChoices lists the URL prefix options for a module, folder or
+// interface: 继承上级 (when allowed), 不使用, and every base URL variable of the
+// active environment and the global scope.
+func (m *model) urlPrefixChoices(includeInherit bool, current string) ([]string, func(string) string) {
+	values := make([]string, 0, 8)
+	if includeInherit {
+		values = append(values, store.URLPrefixInherit)
+	}
+	values = append(values, store.URLPrefixNone)
+	seen := map[string]bool{}
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" || !isBaseURLVar(k) || seen[k] {
+			return
+		}
+		seen[k] = true
+		values = append(values, k)
+	}
+	if env := m.ws.ActiveEnvironment(); env != nil {
+		for i := range env.Vars {
+			if env.Vars[i].Enabled {
+				add(env.Vars[i].Key)
+			}
+		}
+	}
+	for i := range m.ws.Globals {
+		if m.ws.Globals[i].Enabled {
+			add(m.ws.Globals[i].Key)
+		}
+	}
+	if current != "" && current != store.URLPrefixInherit && current != store.URLPrefixNone && !seen[current] {
+		seen[current] = true
+		values = append(values, current)
+	}
+	r := m.resolver()
+	label := func(v string) string {
+		switch v {
+		case store.URLPrefixInherit:
+			return "继承上级"
+		case store.URLPrefixNone:
+			return "不使用"
+		}
+		if val, ok := r.Lookup(v); ok && strings.TrimSpace(val) != "" {
+			return "{{" + v + "}} · " + val
+		}
+		return "{{" + v + "}}（未配置值）"
+	}
+	return values, label
+}
+
+// urlPrefixSelector edits the 前置URL setting of a folder or interface.
+func (m *model) urlPrefixSelector(theme gfx.Theme, mod *store.Module, item *store.Item, label string, onChange func()) {
+	if item.URLPrefix == "" {
+		item.URLPrefix = store.URLPrefixInherit
+	}
+	values, labelFn := m.urlPrefixChoices(true, item.URLPrefix)
+	ui.Column().Gap(5).Children(func() {
+		ui.Text(label).FontSize(12).Color(theme.MutedForeground)
+		if ui.Select(&item.URLPrefix, values, labelFn).Width(300).Label("前置URL").Changed() {
+			if onChange != nil {
+				onChange()
+			}
+		}
+		m.urlPrefixSummary(theme, mod, item)
+	})
+}
+
+// urlPrefixSummary shows which URL prefix is in effect and where it comes from.
+func (m *model) urlPrefixSummary(theme gfx.Theme, mod *store.Module, item *store.Item) {
+	name, source := mod.EffectiveURLPrefix(item)
+	text := "当前未使用前置URL（" + source + "）"
+	color := theme.MutedForeground
+	if name != "" {
+		text = "当前生效的前置URL：{{" + name + "}}"
+		if val, ok := m.resolver().Lookup(name); ok && strings.TrimSpace(val) != "" {
+			text += " → " + val
+		}
+		text += "（来源：" + source + "）"
+	} else if strings.Contains(source, "不使用") {
+		color = theme.Warning
+	}
+	ui.Text(text).FontSize(11).Color(color).Ellipsis()
 }
 
 var bodyTypes = []string{

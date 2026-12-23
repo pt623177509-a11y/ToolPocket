@@ -114,19 +114,21 @@ type model struct {
 	focusSeq        int64
 	envSelect       string
 
-	collapsed      map[string]bool
-	caseExpanded   map[string]bool
-	caseCollapsed  map[string]string // item ID -> search query during which the user hid auto-shown cases
-	sideAutoKey    string
-	selectedFolder string
+	collapsed       map[string]bool
+	caseExpanded    map[string]bool
+	caseCollapsed   map[string]string // item ID -> search query during which the user hid auto-shown cases
+	sideAutoKey     string
+	selectedFolder  string
+	editingFolderID string
 
 	// URL bar state: when the URL starts with a base URL variable
 	// ({{baseUrl}}/path) the editable field holds only the path and the
 	// resolved base URL is shown as a tag.
-	urlEditKey string
-	urlEditURL string
-	urlEdit    string
-	urlPrefix  string
+	urlEditKey   string
+	urlEditURL   string
+	urlEdit      string
+	urlPrefix    string
+	urlInherited bool
 
 	kvMenus map[string]*bool
 
@@ -199,6 +201,10 @@ type model struct {
 	authEditorFolderID string
 	authDraft          store.Auth
 	authVarMenus       map[string]*bool
+
+	urlPrefixOpen     bool
+	urlPrefixModuleID string
+	urlPrefixDraft    string
 
 	settingsOpen     bool
 	timeoutText      string
@@ -436,7 +442,7 @@ func (m *model) resolver() *httpclient.Resolver {
 }
 
 func validReqTab(tab string) bool {
-	return oneOf(tab, "参数", "请求头", "请求体", "认证", "前置操作", "后置操作")
+	return oneOf(tab, "编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作")
 }
 
 // activeReqKey identifies the interface or case shown by the active tab for
@@ -524,6 +530,7 @@ func (m *model) resetRequestView() {
 
 // openRequest focuses the interface tab of a request, opening it when needed.
 func (m *model) openRequest(id string) {
+	m.editingFolderID = ""
 	m.ws.OpenTab(id)
 	m.resetRequestView()
 	m.persist()
@@ -532,6 +539,7 @@ func (m *model) openRequest(id string) {
 // openNewTab opens a fresh independent tab for an interface (caseID empty) or
 // a saved case so both interfaces and cases can be opened multiple times.
 func (m *model) openNewTab(itemID, caseID string) {
+	m.editingFolderID = ""
 	if m.ws.OpenNewTab(itemID, caseID) == nil {
 		return
 	}
@@ -541,6 +549,7 @@ func (m *model) openNewTab(itemID, caseID string) {
 
 // openCaseTab focuses the case tab of an interface or opens a new one.
 func (m *model) openCaseTab(itemID, caseID string) {
+	m.editingFolderID = ""
 	if m.ws.OpenCaseTab(itemID, caseID) == nil {
 		return
 	}
@@ -549,6 +558,7 @@ func (m *model) openCaseTab(itemID, caseID string) {
 }
 
 func (m *model) activateTab(tabID string) {
+	m.editingFolderID = ""
 	if m.ws.ActiveTabKey() == tabID {
 		return
 	}
@@ -686,6 +696,7 @@ func (m *model) switchProject(id string) {
 	m.ws.ActiveModuleID = ""
 	m.ws.EnsureActiveModule()
 	m.selectedFolder = ""
+	m.editingFolderID = ""
 	m.bodyKey = ""
 	m.persist()
 }
@@ -821,6 +832,7 @@ func (m *model) switchModule(id string) {
 	}
 	m.ws.ActiveModuleID = id
 	m.selectedFolder = ""
+	m.editingFolderID = ""
 	m.persist()
 }
 
@@ -970,6 +982,9 @@ func (m *model) deleteItem(moduleID, itemID, name string) {
 		if m.selectedFolder == itemID {
 			m.selectedFolder = ""
 		}
+		if m.editingFolderID == itemID {
+			m.editingFolderID = ""
+		}
 		m.cleanupRuns()
 		m.persist()
 	})
@@ -979,6 +994,7 @@ func (m *model) deleteModule(moduleID, name string) {
 	m.askConfirm("删除模块「"+name+"」？", "模块里的所有文件夹和接口都会删除，已打开的标签也会关闭。", "删除", func() {
 		m.ws.RemoveModule(moduleID)
 		m.selectedFolder = ""
+		m.editingFolderID = ""
 		m.cleanupRuns()
 		m.persist()
 	})
@@ -1110,7 +1126,9 @@ func (m *model) send(reqItem *store.Item) {
 	tab := m.ws.CurrentTab()
 	if tab != nil && tab.ItemID == reqItem.ID && tab.CaseID != "" {
 		if cs := reqItem.FindCase(tab.CaseID); cs != nil {
-			m.startSend(tab.ID, m.effectiveCaseRequest(reqItem, *cs), cs.ID, cs.Name)
+			req := m.effectiveCaseRequest(reqItem, *cs)
+			m.applyURLPrefix(reqItem, &req)
+			m.startSend(tab.ID, req, cs.ID, cs.Name)
 			return
 		}
 	}
@@ -1118,7 +1136,9 @@ func (m *model) send(reqItem *store.Item) {
 	if tab != nil && tab.ItemID == reqItem.ID {
 		id = tab.ID
 	}
-	m.startSend(id, m.effectiveRequest(reqItem), "", "")
+	req := m.effectiveRequest(reqItem)
+	m.applyURLPrefix(reqItem, &req)
+	m.startSend(id, req, "", "")
 }
 
 // startSend runs the pre-operations and sends req for the tab id. caseID and

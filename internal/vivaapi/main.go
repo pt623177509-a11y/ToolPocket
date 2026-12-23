@@ -87,7 +87,7 @@ func newModel(path string, sec store.SecretStore) *model {
 	}
 	ws.Normalize()
 	uiState := ws.UI
-	if !oneOf(uiState.ReqTab, "参数", "请求头", "请求体", "认证", "前置操作", "后置操作") {
+	if !oneOf(uiState.ReqTab, "编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作") {
 		uiState.ReqTab = "参数"
 	}
 	if !oneOf(uiState.RespTab, "美化", "原始", "响应头", "Cookies", "实际请求", "测试") {
@@ -139,6 +139,9 @@ func newModel(path string, sec store.SecretStore) *model {
 	m.applyTheme()
 	m.syncDialogFields()
 	m.restoreReqTabForActiveTab()
+	if m.syncModuleURLPrefixes() {
+		m.persist()
+	}
 	if loadErr != nil {
 		m.pendingToast = [3]string{"读取工作区失败", loadErr.Error() + "，已使用默认数据", "error"}
 	}

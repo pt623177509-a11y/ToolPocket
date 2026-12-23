@@ -16,6 +16,7 @@ func (m *model) dialogs(theme gfx.Theme) {
 	m.settingsDialog(theme)
 	m.envDialog(theme)
 	m.authDialog(theme)
+	m.urlPrefixDialog(theme)
 	// Confirmation sits above any dialog that asked for it.
 	m.confirmDialog(theme)
 }
@@ -449,6 +450,75 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 			ui.Text(empty).Muted().FontSize(12).Pad(8)
 		} else if shown == 0 {
 			ui.Text("没有匹配的变量").Muted().FontSize(12).Pad(8)
+		}
+	})
+}
+
+// openModuleURLPrefixDialog opens the URL prefix setting of a module.
+func (m *model) openModuleURLPrefixDialog(moduleID string) {
+	mod := m.ws.FindModule(moduleID)
+	if mod == nil {
+		return
+	}
+	draft := mod.URLPrefix
+	if draft == "" || draft == store.URLPrefixInherit {
+		// 未配置时按模块中接口使用最多的前置URL给出建议。
+		if name, _ := dominantModuleURLPrefix(mod); name != "" {
+			draft = name
+		} else {
+			draft = store.URLPrefixNone
+		}
+	}
+	m.urlPrefixOpen = true
+	m.urlPrefixModuleID = moduleID
+	m.urlPrefixDraft = draft
+}
+
+// urlPrefixDialog edits the module-level URL prefix variable. Folders and
+// interfaces inherit it unless they choose another prefix or disable it.
+func (m *model) urlPrefixDialog(theme gfx.Theme) {
+	if !m.urlPrefixOpen {
+		return
+	}
+	mod := m.ws.FindModule(m.urlPrefixModuleID)
+	if mod == nil {
+		m.urlPrefixOpen = false
+		return
+	}
+	values, labelFn := m.urlPrefixChoices(false, m.urlPrefixDraft)
+	if !containsString(values, m.urlPrefixDraft) {
+		m.urlPrefixDraft = store.URLPrefixNone
+	}
+	ui.Modal(&m.urlPrefixOpen, "前置URL设置 · "+mod.Name, ui.ModalSpec{Width: 520}, func() {
+		ui.Column().Gap(12).Children(func() {
+			ui.Paragraph("模块下的文件夹和接口使用相对地址（不以 http:// 或 https:// 开头）时，会自动拼上这里选择的前置URL；文件夹和接口也可以单独覆盖或选择继承上级。前置URL 变量在环境管理器的「前置URL」中维护。", 5).Muted().FontSize(12)
+			if name, count := dominantModuleURLPrefix(mod); name != "" {
+				ui.Text(fmt.Sprintf("模块中接口使用最多的前置URL是 {{%s}}（%d 个接口）%s", name, count, map[bool]string{true: "，已自动选择", false: ""}[mod.URLPrefix == ""])).FontSize(11).Color(theme.MutedForeground)
+			}
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("前置URL").Muted().FontSize(12)
+				ui.Select(&m.urlPrefixDraft, values, labelFn).Width(320).Label("模块前置URL")
+			})
+			m.urlPrefixSummary(theme, mod, &store.Item{ID: mod.ID})
+		})
+	}, func() {
+		if ui.Button("取消").Outline().Clicked() {
+			m.urlPrefixOpen = false
+		}
+		if ui.Button("保存").Primary().Clicked() {
+			if target := m.ws.FindModule(m.urlPrefixModuleID); target != nil {
+				if m.urlPrefixDraft == store.URLPrefixNone {
+					target.URLPrefix = store.URLPrefixNone
+				} else {
+					target.URLPrefix = m.urlPrefixDraft
+				}
+				m.alignModuleURLPrefixes(target)
+				m.toaster.Show("前置URL已保存", "模块「"+target.Name+"」", ui.ToastSuccess)
+			}
+			m.urlPrefixOpen = false
+			m.urlEditKey = ""
+			m.persist()
+			m.notify()
 		}
 	})
 }

@@ -3285,3 +3285,188 @@ func TestPinnedSMSRequestShowsLongJSONFieldName(t *testing.T) {
 	}
 	t.Fatal("未找到短信接口的字段名")
 }
+
+func TestEditTabEditsInterfaceNameAndAddress(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 GET 示例")
+	clickLabel(t, driver, "编辑")
+	item := m.ws.ActiveRequest()
+	typeInto(t, driver, "接口名称", "查询订单")
+	if item.Name != "查询订单" {
+		t.Fatalf("name edit = %q", item.Name)
+	}
+	if !shows(driver, "接口 查询订单") && !shows(driver, "查询订单") {
+		t.Fatal("sidebar did not reflect renamed interface")
+	}
+	typeInto(t, driver, "接口地址", "https://example.test/orders?page=2&size=10")
+	if item.Request.URL != "https://example.test/orders?page=2&size=10" {
+		t.Fatalf("address edit = %q", item.Request.URL)
+	}
+	var enabled []store.KV
+	for _, kv := range item.Request.Params {
+		if kv.Enabled {
+			enabled = append(enabled, kv)
+		}
+	}
+	if len(enabled) != 2 || enabled[0].Key != "page" || enabled[0].Value != "2" || enabled[1].Key != "size" || enabled[1].Value != "10" {
+		t.Fatalf("params not synced from edited address: %+v", item.Request.Params)
+	}
+	// The URL bar above reflects the edited address.
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !shows(driver, "https://example.test/orders?page=2&size=10") {
+		t.Fatalf("URL bar did not refresh: %v", driver.Snapshot().Labels)
+	}
+	m.flushSave()
+	reloaded := newModel(m.path, store.NewMemorySecrets())
+	rit := reloaded.ws.ActiveRequest()
+	if rit == nil || rit.Name != "查询订单" || rit.Request.URL != "https://example.test/orders?page=2&size=10" {
+		t.Fatalf("edits not persisted: %+v", rit)
+	}
+}
+
+func TestURLPrefixInheritanceAndEditTabTag(t *testing.T) {
+	srv := demoServer(t)
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	env := m.ws.ActiveEnvironment()
+	env.Vars = []store.Var{{ID: "v1", Key: "baseUrl", Value: srv.URL, Enabled: true}}
+	mod.URLPrefix = "baseUrl"
+	folder := m.ws.AddFolder(mod.ID, "", "用户目录")
+	item := m.ws.AddRequest(mod.ID, folder.ID, "查询用户")
+	item.Request.URL = "/users?page=1"
+	m.openRequest(item.ID)
+	clickLabel(t, driver, "编辑")
+
+	if !shows(driver, srv.URL) {
+		t.Fatalf("edit tab missing inherited URL prefix tag: %v", driver.Snapshot().Labels)
+	}
+	if !shows(driver, "/users?page=1") {
+		t.Fatalf("edit tab URL field should show the relative path only: %v", driver.Snapshot().Labels)
+	}
+	if !shows(driver, "模块「示例」") {
+		t.Fatalf("effective prefix source missing: %v", driver.Snapshot().Labels)
+	}
+	// Editing the path keeps the address relative and therefore inherits the prefix.
+	typeInto(t, driver, "接口地址", "/users?page=2")
+	if item.Request.URL != "/users?page=2" {
+		t.Fatalf("relative path edit stored %q", item.Request.URL)
+	}
+	// Sending resolves the inherited prefix.
+	clickLabel(t, driver, "发送")
+	waitUntil(t, driver, func() bool {
+		run := m.runs[m.activeTabKey()]
+		return run != nil && !run.sending && run.resp != nil
+	}, "prefix send response", 3*time.Second)
+	run := m.runs[m.activeTabKey()]
+	if run.resp.Error != "" || !strings.Contains(string(run.resp.Body), `"/users?page=2"`) {
+		t.Fatalf("relative URL was not sent with inherited prefix: err=%q body=%s", run.resp.Error, run.resp.Body)
+	}
+
+	// Clicking the folder opens its edit page; choosing 不使用 hides the prefix.
+	clickLabel(t, driver, "文件夹 用户目录")
+	if !shows(driver, "文件夹名称") {
+		t.Fatalf("clicking folder did not open folder editor: %v", driver.Snapshot().Labels)
+	}
+	clickLabel(t, driver, "前置URL")
+	clickLabel(t, driver, "不使用")
+	if folder.URLPrefix != store.URLPrefixNone {
+		t.Fatalf("folder prefix = %q, want none", folder.URLPrefix)
+	}
+	if !shows(driver, "当前未使用前置URL") {
+		t.Fatalf("folder prefix summary missing: %v", driver.Snapshot().Labels)
+	}
+	// Back to the interface: now no prefix tag is shown.
+	clickLabel(t, driver, "标签 查询用户")
+	if shows(driver, srv.URL) {
+		t.Fatalf("prefix tag still shown after folder disabled it: %v", driver.Snapshot().Labels)
+	}
+	// Choosing an explicit prefix on the folder overrides the module.
+	folder.URLPrefix = "baseUrl"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !shows(driver, srv.URL) {
+		t.Fatalf("folder override prefix tag missing: %v", driver.Snapshot().Labels)
+	}
+}
+
+func TestFolderEditorEditsAuthAndModulePrefixDialog(t *testing.T) {
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	mod.Auth = store.Auth{Type: store.AuthBearer, Token: "module-token"}
+	folder := m.ws.AddFolder(mod.ID, "", "订单")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "文件夹 订单")
+	if !shows(driver, "继承自模块「示例」") {
+		t.Fatalf("folder auth inherit summary missing: %v", driver.Snapshot().Labels)
+	}
+	if !shows(driver, "module-token") {
+		t.Fatalf("inherited auth value missing: %v", driver.Snapshot().Labels)
+	}
+	typeInto(t, driver, "文件夹名称", "订单管理")
+	if folder.Name != "订单管理" {
+		t.Fatalf("folder rename = %q", folder.Name)
+	}
+	clickLabel(t, driver, "文件夹认证类型")
+	clickLabel(t, driver, "Bearer Token")
+	if folder.Auth == nil || folder.Auth.Type != store.AuthBearer {
+		t.Fatalf("folder auth override = %+v", folder.Auth)
+	}
+	typeInto(t, driver, "Token", "folder-token")
+	if folder.Auth.Token != "folder-token" {
+		t.Fatalf("folder token = %q", folder.Auth.Token)
+	}
+
+	// Module bar right-click exposes URL 前缀设置.
+	rightClickLabel(t, driver, "模块 示例")
+	clickLabel(t, driver, "前置URL设置…")
+	clickLabel(t, driver, "模块前置URL")
+	clickLabel(t, driver, "{{baseUrl}} · https://httpbin.org")
+	clickLabel(t, driver, "保存")
+	if mod.URLPrefix != "baseUrl" {
+		t.Fatalf("module URL prefix = %q, want baseUrl", mod.URLPrefix)
+	}
+}
+
+func TestModulePrefixAutoFromMostUsedAndDifferentItemsOverride(t *testing.T) {
+	m, _ := openApp(t)
+	mod := m.ws.ActiveModule()
+	env := m.ws.ActiveEnvironment()
+	env.Vars = append(env.Vars, store.Var{ID: "v2", Key: "base_other", Value: "https://other.test", Enabled: true})
+	r1 := m.ws.AddRequest(mod.ID, "", "接口A")
+	r1.Request.URL = "{{baseUrl}}/a"
+	r2 := m.ws.AddRequest(mod.ID, "", "接口B")
+	r2.Request.URL = "{{baseUrl}}/b"
+	r3 := m.ws.AddRequest(mod.ID, "", "接口C")
+	r3.Request.URL = "{{base_other}}/c"
+	r4 := m.ws.AddRequest(mod.ID, "", "接口D")
+	r4.Request.URL = "https://direct.test/d"
+	m.flushSave()
+
+	reloaded := newModel(m.path, store.NewMemorySecrets())
+	rmod := reloaded.ws.ActiveModule()
+	if rmod.URLPrefix != "baseUrl" {
+		t.Fatalf("module prefix = %q, want most used baseUrl", rmod.URLPrefix)
+	}
+	byName := map[string]*store.Item{}
+	for i := range rmod.Items {
+		byName[rmod.Items[i].Name] = &rmod.Items[i]
+	}
+	if p := byName["接口A"].URLPrefix; p != "" && p != store.URLPrefixInherit {
+		t.Fatalf("same-prefix interface should inherit, got %q", p)
+	}
+	if p := byName["接口C"].URLPrefix; p != "base_other" {
+		t.Fatalf("different-prefix interface should keep its own prefix, got %q", p)
+	}
+	if p := byName["接口D"].URLPrefix; p != "" && p != store.URLPrefixInherit {
+		t.Fatalf("absolute URL interface should inherit, got %q", p)
+	}
+	reloaded.openModuleURLPrefixDialog(rmod.ID)
+	if reloaded.urlPrefixDraft != "baseUrl" {
+		t.Fatalf("module dialog should preselect most used prefix, got %q", reloaded.urlPrefixDraft)
+	}
+}

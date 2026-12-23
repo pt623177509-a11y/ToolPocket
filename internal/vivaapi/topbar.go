@@ -224,6 +224,9 @@ func (m *model) moduleMenu(theme gfx.Theme, anchor ui.Box) {
 			if menu.Item("模块认证设置…").Clicked() {
 				m.openModuleAuthDialog(id)
 			}
+			if menu.Item("前置URL设置…").Clicked() {
+				m.openModuleURLPrefixDialog(id)
+			}
 			if menu.Item("上移当前模块").Clicked() {
 				m.moveModule(id, -1)
 			}

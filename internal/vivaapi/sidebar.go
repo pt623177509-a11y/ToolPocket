@@ -156,6 +156,9 @@ func (m *model) moduleBar(theme gfx.Theme) {
 						if menu.Item("认证设置…").Clicked() {
 							m.openModuleAuthDialog(modID)
 						}
+						if menu.Item("前置URL设置…").Clicked() {
+							m.openModuleURLPrefixDialog(modID)
+						}
 						if menu.Item("导出为 Postman JSON").Clicked() {
 							m.exportModuleByID(modID)
 						}
@@ -556,6 +559,7 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 			m.collapsed[folder.ID] = true
 		}
 		m.selectedFolder = folder.ID
+		m.editingFolderID = folder.ID
 	}
 	ui.ContextMenu(row, func(menu *ui.MenuItems) {
 		if menu.Item("新建接口").Clicked() {
@@ -670,7 +674,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		m.paintDropLine(d, rowHit, m.drag.Dragging())
 	})
 	if row.Clicked() && !arrowToggled {
-		if m.ws.ActiveTabID() != item.ID || m.ws.ActiveCaseID() != "" {
+		if m.ws.ActiveTabID() != item.ID || m.ws.ActiveCaseID() != "" || m.editingFolderID != "" {
 			m.openRequest(item.ID)
 		}
 	}
