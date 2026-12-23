@@ -60,17 +60,29 @@ if /i "%APP%"=="history" (
     set "ICON=assets\icons\claude-history.png"
     set "NAME=AI History"
 )
+set "RAW_EXE=build\%APP%.raw.exe"
+set "OUT_EXE=build\%APP%.exe"
 echo [BUILD] Building %APP%.exe (Windows GUI)...
-"%GO_BIN%" build -ldflags "-H=windowsgui" -o "build\%APP%.exe" "./cmd/%APP%"
+"%GO_BIN%" build -ldflags "-H=windowsgui" -o "%RAW_EXE%" "./cmd/%APP%"
 if errorlevel 1 (
-    echo [ERROR] Failed to build %APP%.exe. If build\%APP%.exe is running, close it first and retry.
+    del /q "%RAW_EXE%" >nul 2>&1
+    echo [ERROR] Failed to build %APP%.exe.
     exit /b 1
 )
 if exist "%ICON%" (
     echo [ICON] Embedding Windows icon from %ICON%...
-    "%GO_BIN%" run ./scripts/winpatch "build\%APP%.exe" "%ICON%" "%NAME%"
+    "%GO_BIN%" run ./scripts/winpatch -out "%OUT_EXE%" "%RAW_EXE%" "%ICON%" "%NAME%"
     if errorlevel 1 (
-        echo [ERROR] Failed to embed Windows icon into build\%APP%.exe.
+        del /q "%RAW_EXE%" >nul 2>&1
+        echo [ERROR] Failed to embed Windows icon into %OUT_EXE%. If it is running, close it first and retry.
+        exit /b 1
+    )
+    del /q "%RAW_EXE%" >nul 2>&1
+) else (
+    move /y "%RAW_EXE%" "%OUT_EXE%" >nul
+    if errorlevel 1 (
+        del /q "%RAW_EXE%" >nul 2>&1
+        echo [ERROR] Failed to write %OUT_EXE%. If it is running, close it first and retry.
         exit /b 1
     )
 )
