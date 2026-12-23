@@ -319,6 +319,7 @@ type Engine struct {
 	projectsRoot string
 	mu           sync.RWMutex
 	services     []Service
+	folders      map[string][]string // project -> folder names in order
 	rt           map[string]*Runtime
 	inv          *app.Invalidator
 	extraMu      sync.Mutex
@@ -346,15 +347,18 @@ func newEngine(dataDir, projectsRoot string) *Engine {
 	if projectsRoot == "" {
 		projectsRoot = filepath.Join(homeDir(), "IdeaProjects")
 	}
+	svcs, folders := loadServiceStore(filepath.Join(dataDir, "services.json"))
 	e := &Engine{
 		dataDir:      dataDir,
 		projectsRoot: projectsRoot,
-		services:     loadServices(filepath.Join(dataDir, "services.json")),
+		services:     svcs,
+		folders:      folders,
 		rt:           map[string]*Runtime{},
 		jdks:         discoverJDKs(),
 		npms:         discoverNpms(),
 		notify:       defaultNotify,
 	}
+	e.reconcileFolders()
 	e.backfillPorts()
 	return e
 }
@@ -458,12 +462,72 @@ func (e *Engine) existingIDs() map[string]bool {
 	return m
 }
 
+// reconcileFolders keeps the folder lists valid: trimmed, unique, never the
+// reserved root title, and holding every folder a service points at.
+func (e *Engine) reconcileFolders() {
+	changed := false
+	if e.folders == nil {
+		e.folders = map[string][]string{}
+	}
+	for project, list := range e.folders {
+		clean := make([]string, 0, len(list))
+		for _, n := range list {
+			n = normalizeFolder(n)
+			if !validFolderName(n) || containsFolder(clean, n) {
+				changed = true
+				continue
+			}
+			clean = append(clean, n)
+		}
+		if len(clean) != len(list) {
+			changed = true
+		}
+		for i := range list {
+			if i < len(clean) && clean[i] != list[i] {
+				changed = true
+				break
+			}
+		}
+		if len(clean) == 0 {
+			delete(e.folders, project)
+		} else {
+			e.folders[project] = clean
+		}
+	}
+	for i := range e.services {
+		s := &e.services[i]
+		f := normalizeFolder(s.Folder)
+		if !validFolderName(f) {
+			f = ""
+		}
+		if s.Folder != f {
+			s.Folder = f
+			changed = true
+		}
+		if f != "" {
+			for _, project := range serviceGroupNames(*s) {
+				if !containsFolder(e.folders[project], f) {
+					e.folders[project] = append(e.folders[project], f)
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		_ = e.save()
+	}
+}
+
 func (e *Engine) save() error {
 	e.mu.RLock()
 	cp := make([]Service, len(e.services))
 	copy(cp, e.services)
+	folders := make(map[string][]string, len(e.folders))
+	for project, list := range e.folders {
+		folders[project] = append([]string(nil), list...)
+	}
 	e.mu.RUnlock()
-	return saveServices(filepath.Join(e.dataDir, "services.json"), cp)
+	return saveServiceStore(filepath.Join(e.dataDir, "services.json"), cp, folders)
 }
 
 func (e *Engine) AddServices(list []Service) int {
@@ -478,6 +542,19 @@ func (e *Engine) AddServices(list []Service) int {
 			continue
 		}
 		have[s.ID] = true
+		s.Folder = normalizeFolder(s.Folder)
+		if !validFolderName(s.Folder) {
+			s.Folder = ""
+		}
+		setServiceGroups(&s, serviceGroupNames(s))
+		if e.folders == nil {
+			e.folders = map[string][]string{}
+		}
+		for _, project := range serviceGroupNames(s) {
+			if s.Folder != "" && !containsFolder(e.folders[project], s.Folder) {
+				e.folders[project] = append(e.folders[project], s.Folder)
+			}
+		}
 		e.services = append(e.services, s)
 		n++
 	}
@@ -487,27 +564,230 @@ func (e *Engine) AddServices(list []Service) int {
 	return n
 }
 
-// RenameGroup gives every service in group oldName the group newName; it
-// returns how many services changed.
-func (e *Engine) RenameGroup(oldName, newName string) int {
+// Folders returns the folder names of a project in their display order.
+func (e *Engine) Folders(project string) []string {
+	project = projectKey(project)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return append([]string(nil), e.folders[project]...)
+}
+
+// AddFolder creates an empty folder in the project. It reports false when the
+// name is invalid or already used in that project.
+func (e *Engine) AddFolder(project, name string) bool {
+	project = projectKey(project)
+	name = normalizeFolder(name)
+	if !validFolderName(name) {
+		return false
+	}
 	e.mu.Lock()
-	n := 0
+	if containsFolder(e.folders[project], name) {
+		e.mu.Unlock()
+		return false
+	}
+	if e.folders == nil {
+		e.folders = map[string][]string{}
+	}
+	e.folders[project] = append(e.folders[project], name)
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+	return true
+}
+
+// RenameFolder renames a folder and moves every service in it along.
+func (e *Engine) RenameFolder(project, oldName, newName string) bool {
+	project = projectKey(project)
+	oldName = normalizeFolder(oldName)
+	newName = normalizeFolder(newName)
+	if !validFolderName(newName) || oldName == newName {
+		return false
+	}
+	e.mu.Lock()
+	list := e.folders[project]
+	idx := indexOfName(list, oldName)
+	if idx < 0 || containsFolder(list, newName) {
+		e.mu.Unlock()
+		return false
+	}
+	list[idx] = newName
+	if e.folders == nil {
+		e.folders = map[string][]string{}
+	}
 	for i := range e.services {
-		g := strings.TrimSpace(e.services[i].Group)
-		if g == "" {
-			g = "未分组"
-		}
-		if g == oldName {
-			e.services[i].Group = newName
-			n++
+		if serviceInGroup(e.services[i], project) && normalizeFolder(e.services[i].Folder) == oldName {
+			e.services[i].Folder = newName
+			e.ensureServiceFolderLocked(&e.services[i])
 		}
 	}
 	e.mu.Unlock()
-	if n > 0 {
+	_ = e.save()
+	e.invalidate()
+	return true
+}
+
+// RemoveFolder deletes a folder; services inside it stay in the project root.
+func (e *Engine) RemoveFolder(project, name string) bool {
+	project = projectKey(project)
+	name = normalizeFolder(name)
+	e.mu.Lock()
+	list := e.folders[project]
+	idx := indexOfName(list, name)
+	if idx < 0 {
+		e.mu.Unlock()
+		return false
+	}
+	list = append(list[:idx], list[idx+1:]...)
+	if len(list) == 0 {
+		delete(e.folders, project)
+	} else {
+		e.folders[project] = list
+	}
+	for i := range e.services {
+		if serviceInGroup(e.services[i], project) && normalizeFolder(e.services[i].Folder) == name {
+			e.services[i].Folder = ""
+		}
+	}
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+	return true
+}
+
+// MoveServiceToFolder sets a service's folder ("" for the project root). The
+// target folder must exist in the service's own project.
+func (e *Engine) MoveServiceToFolder(id, folder string) bool {
+	folder = normalizeFolder(folder)
+	if folder == rootFolderTitle {
+		folder = ""
+	}
+	e.mu.Lock()
+	idx := -1
+	for i := range e.services {
+		if e.services[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		e.mu.Unlock()
+		return false
+	}
+	allowed := folder == ""
+	for _, project := range serviceGroupNames(e.services[idx]) {
+		if containsFolder(e.folders[project], folder) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		e.mu.Unlock()
+		return false
+	}
+	if normalizeFolder(e.services[idx].Folder) == folder {
+		e.mu.Unlock()
+		return false
+	}
+	e.services[idx].Folder = folder
+	if e.folders == nil {
+		e.folders = map[string][]string{}
+	}
+	e.ensureServiceFolderLocked(&e.services[idx])
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+	return true
+}
+
+// ReorderFolders puts names (all in project) in their new order; any folder
+// missing from names keeps its relative place at the end.
+func (e *Engine) ReorderFolders(project string, names []string) {
+	project = projectKey(project)
+	e.mu.Lock()
+	cur := e.folders[project]
+	if len(cur) < 2 {
+		e.mu.Unlock()
+		return
+	}
+	out := make([]string, 0, len(cur))
+	for _, n := range names {
+		if containsFolder(cur, n) && !containsFolder(out, n) {
+			out = append(out, n)
+		}
+	}
+	for _, n := range cur {
+		if !containsFolder(out, n) {
+			out = append(out, n)
+		}
+	}
+	e.folders[project] = out
+	e.mu.Unlock()
+	_ = e.save()
+	e.invalidate()
+}
+
+// RenameGroup replaces oldName with newName in every service's groups; it
+// returns how many services changed.
+func (e *Engine) RenameGroup(oldName, newName string) int {
+	oldName, newName = projectKey(oldName), projectKey(newName)
+	if oldName == newName {
+		return 0
+	}
+	e.mu.Lock()
+	n := 0
+	for i := range e.services {
+		names := serviceGroupNames(e.services[i])
+		changed := false
+		for j, name := range names {
+			if name == oldName {
+				names[j] = newName
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		clean := make([]string, 0, len(names))
+		for _, name := range names {
+			if !containsFolder(clean, name) {
+				clean = append(clean, name)
+			}
+		}
+		setServiceGroups(&e.services[i], clean)
+		n++
+	}
+	moved := false
+	if list, ok := e.folders[oldName]; ok {
+		delete(e.folders, oldName)
+		dst := e.folders[newName]
+		for _, folder := range list {
+			if !containsFolder(dst, folder) {
+				dst = append(dst, folder)
+			}
+		}
+		e.folders[newName] = dst
+		moved = true
+	}
+	e.mu.Unlock()
+	if n > 0 || moved {
 		_ = e.save()
 		e.invalidate()
 	}
 	return n
+}
+
+func (e *Engine) ensureServiceFolderLocked(s *Service) {
+	if s == nil || s.Folder == "" {
+		return
+	}
+	if e.folders == nil {
+		e.folders = map[string][]string{}
+	}
+	for _, project := range serviceGroupNames(*s) {
+		if !containsFolder(e.folders[project], s.Folder) {
+			e.folders[project] = append(e.folders[project], s.Folder)
+		}
+	}
 }
 
 // ReorderServices puts ids (all belonging to the same group and kind, in
@@ -559,10 +839,25 @@ func (e *Engine) RemoveService(id string) {
 }
 
 func (e *Engine) UpdateService(svc Service) {
+	svc.Folder = normalizeFolder(svc.Folder)
+	setServiceGroups(&svc, serviceGroupNames(svc))
 	e.mu.Lock()
+	if svc.Folder != "" {
+		found := false
+		for _, project := range serviceGroupNames(svc) {
+			if containsFolder(e.folders[project], svc.Folder) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			svc.Folder = ""
+		}
+	}
 	for i := range e.services {
 		if e.services[i].ID == svc.ID {
 			e.services[i] = svc
+			e.ensureServiceFolderLocked(&e.services[i])
 			break
 		}
 	}

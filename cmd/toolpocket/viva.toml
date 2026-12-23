@@ -4,7 +4,7 @@ id = "io.toolpocket.toolpocket"
 version = "0.1.0"
 executable = "toolpocket"
 package = "."
-icon = "../../assets/icons/toolpocket.png"
+icon = "../../assets/icons/toolpocket-mac.png"
 
 [build]
 out = "../../build"

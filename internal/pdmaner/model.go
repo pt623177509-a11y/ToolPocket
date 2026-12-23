@@ -119,6 +119,7 @@ type Model struct {
 	midSplit     ui.SplitterState
 	cols         columnWidths
 	colResizers  map[string]*columnResizer
+	autoTypeW    float32
 	savedSession prefsState
 	restoring    bool
 
@@ -368,17 +369,26 @@ func (m *Model) dropFile(source, target gfx.ID) {
 		return
 	}
 	item := m.fileList[srcIdx]
+	after := srcIdx < dstIdx
 	m.fileList = append(m.fileList[:srcIdx], m.fileList[srcIdx+1:]...)
-	if srcIdx < dstIdx {
-		dstIdx--
+	insertAt := -1
+	for i, p := range m.fileList {
+		if p == dstPath {
+			insertAt = i
+			break
+		}
 	}
-	if dstIdx < 0 {
-		dstIdx = 0
+	if insertAt < 0 {
+		return
 	}
-	if dstIdx > len(m.fileList) {
-		dstIdx = len(m.fileList)
+	if after {
+		insertAt++
 	}
-	m.fileList = append(m.fileList[:dstIdx], append([]string{item}, m.fileList[dstIdx:]...)...)
+	out := make([]string, 0, len(m.fileList)+1)
+	out = append(out, m.fileList[:insertAt]...)
+	out = append(out, item)
+	out = append(out, m.fileList[insertAt:]...)
+	m.fileList = out
 	m.persistState()
 }
 

@@ -160,6 +160,10 @@ func TestEditAndSave(t *testing.T) {
 	m, _ := setupModel(t)
 	driver := open(t, m)
 	click(t, driver, "编辑")
+	if m.editSvc.FolderRestart {
+		t.Fatal("已有服务默认不参与文件夹批量重启")
+	}
+	click(t, driver, folderRestartLabel)
 	m.editSvc.Name = "订单服务-新"
 	m.editPort = "8080"
 	click(t, driver, "保存")
@@ -167,8 +171,12 @@ func TestEditAndSave(t *testing.T) {
 	if !ok {
 		t.Fatal("service lost")
 	}
-	if svc.Name != "订单服务-新" || svc.Port != 8080 {
+	if svc.Name != "订单服务-新" || svc.Port != 8080 || !svc.FolderRestart {
 		t.Fatalf("edit not saved: %+v", svc)
+	}
+	reloaded, _ := newEngine(m.eng.dataDir, m.eng.projectsRoot).Service(svc.ID)
+	if !reloaded.FolderRestart {
+		t.Fatal("文件夹批量重启设置应写入服务配置")
 	}
 	if m.editOpen {
 		t.Fatal("save should close the modal")

@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/uistyle"
 )
 
 // locateIcon is a crosshair target for the locate-current-interface button.
@@ -113,6 +114,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 				ui.Text("点击下方按钮新建").FontSize(11).Color(theme.MutedForeground)
 			})
 		} else {
+			m.moduleTargets = map[gfx.ID]string{}
 			ui.Scroll().Grow(1).Gap(2).PadSides(0, 10, 4, 10).Children(func() {
 				for i := range proj.Modules {
 					mod := &proj.Modules[i]
@@ -127,17 +129,26 @@ func (m *model) moduleBar(theme gfx.Theme) {
 						hoverBg = m.accentSoft(0.2)
 					}
 					modID, modName := mod.ID, mod.Name
+					rowHit := ui.ID()
+					m.moduleTargets[rowHit] = modID
+					dragging := m.moduleDrag.Dragging()
+					targeted := dragging && m.moduleDrag.Target() == rowHit
+					if targeted {
+						hoverBg = bg
+					}
 					row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(7).Items(ui.Center).
 						Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg))
 					if selected {
 						row = row.Border(1, m.accentSoft(0.3))
 					}
-					row = row.Hit(ui.ID(), "模块 "+modName).Children(func() {
+					row = row.Hit(rowHit, "模块 "+modName).
+						DragSource(&m.moduleDrag).
+						DropTarget(&m.moduleDrag, m.canDropModule, m.dropModule).Children(func() {
 						ui.Row().Size(20, 20).Radius(5).Shrink(0).Items(ui.Center).Justify(ui.Center).
 							Background(theme.Muted.WithAlpha(0.6)).Children(func() {
 							ui.Text(firstRune(modName)).FontSize(10).Bold().Color(fg)
 						})
-						text := ui.Paragraph(modName, 3).FontSize(12).Color(fg).Grow(1)
+						text := ui.Text(modName).FontSize(12).Color(fg).Grow(1).Ellipsis()
 						if selected {
 							text = text.Weight(600)
 						}
@@ -146,6 +157,23 @@ func (m *model) moduleBar(theme gfx.Theme) {
 							m.authTag()
 						}
 					}).Tooltip(modName)
+					if dragging && m.moduleDrag.Source() == rowHit {
+						row = row.Opacity(uistyle.DragSourceOpacity)
+					}
+					if targeted {
+						srcID := m.moduleTargets[m.moduleDrag.Source()]
+						srcIdx := -1
+						for mi := range proj.Modules {
+							if proj.Modules[mi].ID == srcID {
+								srcIdx = mi
+								break
+							}
+						}
+						lineBottom := srcIdx >= 0 && srcIdx < i
+						row = row.DrawOver(func(d *ui.DrawContext) {
+							uistyle.DrawInsertionLine(d, lineBottom)
+						})
+					}
 					if row.Clicked() {
 						m.switchModule(modID)
 					}
@@ -530,7 +558,7 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 		hoverBg = m.accentSoft(0.12)
 	}
 	if targeted {
-		bg = m.accentSoft(0.18)
+		hoverBg = bg
 	}
 	var folderRowRect gfx.Rect
 	nameColor, nameWeight := theme.Foreground, float32(gfx.WeightRegular)
@@ -552,6 +580,11 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 		folderRowRect = d.Rect
 		m.dragRects[folderHit] = d.Rect
 	})
+	if targeted {
+		row = row.DrawOver(func(d *ui.DrawContext) {
+			uistyle.DrawInsertionLine(d, true)
+		})
+	}
 	if row.Clicked() {
 		if m.collapsed[folder.ID] {
 			delete(m.collapsed, folder.ID)
@@ -617,7 +650,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 	draggingSource := m.draggingRequestID() == item.ID
 	rowOpacity := float32(1)
 	if draggingSource {
-		rowOpacity = 0.45
+		rowOpacity = uistyle.DragSourceOpacity
 	}
 	hasCases := len(item.Cases) > 0
 	autoCases := query != "" && m.caseCollapsed[item.ID] != query && caseMatchesQuery(item, query)

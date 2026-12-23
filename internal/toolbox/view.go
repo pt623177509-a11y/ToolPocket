@@ -5,6 +5,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/uistyle"
 )
 
 const (
@@ -87,15 +89,15 @@ func (m *Model) sidebar(t gfx.Theme) {
 		ui.Divider()
 		ui.Scroll().Grow(1).FillWidth().PadSides(6, 6, 8, 6).Gap(2).Children(func() {
 			m.targets = map[gfx.ID]string{}
-			for _, tool := range m.toolList {
+			for ti, tool := range m.toolList {
 				tool := tool
-				m.toolRow(t, tool)
+				m.toolRow(t, tool, ti)
 			}
 		})
 	})
 }
 
-func (m *Model) toolRow(t gfx.Theme, tool toolDef) {
+func (m *Model) toolRow(t gfx.Theme, tool toolDef, order int) {
 	selected := m.active == tool.id
 	bg := gfx.Color{}
 	if selected {
@@ -103,17 +105,37 @@ func (m *Model) toolRow(t gfx.Theme, tool toolDef) {
 	}
 	ui.Key("tool:" + tool.id)
 	hitID := ui.ID()
+	m.targets[hitID] = tool.id
+	dragging := m.toolDrag.Dragging()
+	targeted := dragging && m.toolDrag.Target() == hitID
+	hoverBg := accentSoft(t, 0.09)
+	if targeted {
+		hoverBg = bg
+	}
 	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Gap(8).Items(ui.Center).
-		Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Hit(hitID, tool.name).Children(func() {
+		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hitID, tool.name).Children(func() {
 		ui.Column().Grow(1).Gap(2).Children(func() {
 			ui.Text(tool.name).FontSize(12).Color(t.Foreground)
 			ui.Paragraph(tool.desc, 1).FontSize(10).Muted()
 		})
 	})
-	m.targets[hitID] = tool.id
 	row = row.DragSource(&m.toolDrag).DropTarget(&m.toolDrag, m.canDropTool, m.dropTool)
-	if m.toolDrag.Dragging() && m.toolDrag.Target() == hitID {
-		row = row.Ring(2, accentColor(t))
+	if dragging && m.toolDrag.Source() == hitID {
+		row = row.Opacity(uistyle.DragSourceOpacity)
+	}
+	if targeted {
+		srcID := m.targets[m.toolDrag.Source()]
+		srcIdx := -1
+		for i, tool := range m.toolList {
+			if tool.id == srcID {
+				srcIdx = i
+				break
+			}
+		}
+		lineBottom := srcIdx >= 0 && srcIdx < order
+		row = row.DrawOver(func(d *ui.DrawContext) {
+			uistyle.DrawInsertionLine(d, lineBottom)
+		})
 	}
 	if row.Clicked() {
 		m.active = tool.id

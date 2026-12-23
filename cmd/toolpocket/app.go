@@ -18,6 +18,7 @@ import (
 	"toolpocket/internal/store"
 	"toolpocket/internal/toolbox"
 	"toolpocket/internal/tray"
+	"toolpocket/internal/uistyle"
 	"toolpocket/internal/vivaapi"
 )
 
@@ -411,9 +412,6 @@ func (m *model) topTab(t gfx.Theme, tab string, shortcut int) {
 		}).Children(func() {
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
-	if m.tabDragActive && m.tabDragSource == tab {
-		row = row.Ring(2, t.Primary.WithAlpha(0.55)).Shadow(gfx.ShadowMD)
-	}
 	row = row.Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		m.tabRects[tab] = r
@@ -436,6 +434,11 @@ func (m *model) topTab(t gfx.Theme, tab string, shortcut int) {
 		row = row.DrawOver(func(d *ui.DrawContext) {
 			r := d.Rect
 			d.Canvas.Rounded(gfx.Rect{X: r.X, Y: r.Y + r.Height - 2, Width: r.Width, Height: 2}, 1, t.Foreground)
+		})
+	}
+	if m.tabDragActive && m.tabDragSource == tab {
+		row = row.Opacity(uistyle.DragSourceOpacity).DrawOver(func(d *ui.DrawContext) {
+			uistyle.DrawInsertionLine(d, true)
 		})
 	}
 	if row.Clicked() {

@@ -247,8 +247,8 @@ func TestToolListDragReorder(t *testing.T) {
 		t.Fatal("canDropTool should allow two different tools")
 	}
 	m.dropTool(src, dst)
-	if m.toolList[0].id != toolIDCard || m.toolList[1].id != toolBase64 || m.toolList[2].id != toolCommon {
-		t.Fatalf("order after dropping first before 通用信息 = %v", m.toolList)
+	if m.toolList[0].id != toolIDCard || m.toolList[1].id != toolCommon || m.toolList[2].id != toolBase64 {
+		t.Fatalf("order after dropping first after 通用信息 = %v", m.toolList)
 	}
 	// Moving the last tool to the top puts it first.
 	src, dst = gfx.Item(3), gfx.Item(4)

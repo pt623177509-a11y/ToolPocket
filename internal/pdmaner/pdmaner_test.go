@@ -347,6 +347,12 @@ func TestFileListKeepsOrderAndDragReorders(t *testing.T) {
 	if len(m2.fileList) != 2 || m2.fileList[0] != b {
 		t.Fatalf("reordered list not persisted: %v", m2.fileList)
 	}
+	// Dragging downward inserts after the target row.
+	m2.fileTargets = map[gfx.ID]string{idB: b, idA: a}
+	m2.dropFile(idB, idA)
+	if len(m2.fileList) != 2 || m2.fileList[0] != a || m2.fileList[1] != b {
+		t.Fatalf("downward drag should insert after target: %v", m2.fileList)
+	}
 }
 
 func TestEntityFiltersAndFileDisplayName(t *testing.T) {
@@ -714,5 +720,56 @@ func TestTabTitleUsesDisplayNameOnly(t *testing.T) {
 	e.DefName = ""
 	if got := m.tabTitle(tabRef{Kind: selEntity, ID: e.ID}); got != "T_USER" {
 		t.Fatalf("empty display name fallback = %q, want T_USER", got)
+	}
+}
+
+func TestTypeColumnAutoFitsLongTypeLabels(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	longType := "LONG_VARCHAR_EXTENDED_TYPE"
+	m.typeOptions = append(m.typeOptions, typeOption{ID: "BT-LONG", Label: "超长类型", SQLType: longType})
+	m.typeIDs = append(m.typeIDs, "BT-LONG")
+	e := m.proj.Entities[0]
+	e.Fields[0].BaseType = "BT-LONG"
+	m.openTab(selEntity, "E1")
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	typeWidth := func() float32 {
+		for _, hit := range driver.Snapshot().Hits {
+			if !hit.IsLabel && hit.Label == "字段类型" {
+				return hit.Bounds.Width
+			}
+		}
+		t.Fatal("字段类型 selector not found")
+		return 0
+	}
+	width := typeWidth()
+	if width <= defaultColumnWidths().Type {
+		t.Fatalf("type column width = %v, should grow past default %v for %q", width, defaultColumnWidths().Type, longType)
+	}
+	visible := false
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == longType {
+			visible = true
+		}
+	}
+	if !visible {
+		t.Fatal("the long type label should be fully visible in the selector")
+	}
+	// A narrower saved width cannot clip the selector; it still auto-fits.
+	m.cols.Type = 60
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := typeWidth(); got != width {
+		t.Fatalf("auto type width changed after shrinking configured width: got %v want %v", got, width)
 	}
 }

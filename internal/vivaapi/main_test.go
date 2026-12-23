@@ -3614,3 +3614,41 @@ func TestExternalWorkspaceChangeReloadsBeforeSend(t *testing.T) {
 		t.Fatalf("external folder auth change not applied before send: err=%q body=%s", run.resp.Error, run.resp.Body)
 	}
 }
+
+func TestDragReordersModulesAndEllipsizesLongNames(t *testing.T) {
+	m, driver := openApp(t)
+	first := m.ws.ActiveModule().ID
+	second := m.ws.AddModule("用户模块").ID
+	longName := "一个非常非常长的模块名称用于验证单行省略不折行显示"
+	third := m.ws.AddModule(longName).ID
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	ellipsized := false
+	for _, label := range driver.Snapshot().Labels {
+		if strings.HasPrefix(label.Value, "一个非常") && strings.HasSuffix(label.Value, "…") {
+			ellipsized = true
+		}
+	}
+	if !ellipsized {
+		t.Fatal("long module name should stay on one line and end with an ellipsis")
+	}
+	row, ok := findHit(driver, func(l string) bool { return l == "模块 "+longName })
+	if !ok {
+		t.Fatal("long module should keep its full accessible name")
+	}
+	if row.Height > 40 {
+		t.Fatalf("long module name wrapped onto several lines: row height=%v", row.Height)
+	}
+
+	dragOnto(t, driver, "模块 示例", "模块 用户模块", true)
+	mods := m.ws.ActiveProject().Modules
+	if len(mods) != 3 || mods[0].ID != second || mods[1].ID != first || mods[2].ID != third {
+		t.Fatalf("order after dragging downward: %+v", mods)
+	}
+	dragOnto(t, driver, "模块 "+longName, "模块 用户模块", false)
+	mods = m.ws.ActiveProject().Modules
+	if len(mods) != 3 || mods[0].ID != third || mods[1].ID != second || mods[2].ID != first {
+		t.Fatalf("order after dragging upward: %+v", mods)
+	}
+}

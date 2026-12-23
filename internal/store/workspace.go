@@ -821,6 +821,55 @@ func (w *Workspace) MoveModule(id string, dir int) bool {
 	return false
 }
 
+// MoveModuleTo moves srcID before or after dstID inside the same project.
+func (w *Workspace) MoveModuleTo(srcID, dstID string, after bool) bool {
+	for pi := range w.Projects {
+		mods := w.Projects[pi].Modules
+		srcIdx, dstIdx := -1, -1
+		for i := range mods {
+			if mods[i].ID == srcID {
+				srcIdx = i
+			}
+			if mods[i].ID == dstID {
+				dstIdx = i
+			}
+		}
+		if srcIdx < 0 {
+			continue
+		}
+		if dstIdx < 0 || srcIdx == dstIdx {
+			return false
+		}
+		item := mods[srcIdx]
+		rest := make([]Module, 0, len(mods)-1)
+		for i := range mods {
+			if i != srcIdx {
+				rest = append(rest, mods[i])
+			}
+		}
+		insertAt := -1
+		for i := range rest {
+			if rest[i].ID == dstID {
+				insertAt = i
+				break
+			}
+		}
+		if insertAt < 0 {
+			return false
+		}
+		if after {
+			insertAt++
+		}
+		out := make([]Module, 0, len(mods))
+		out = append(out, rest[:insertAt]...)
+		out = append(out, item)
+		out = append(out, rest[insertAt:]...)
+		w.Projects[pi].Modules = out
+		return true
+	}
+	return false
+}
+
 // AddFolder appends a folder inside parentID (empty = module root).
 func (w *Workspace) AddFolder(moduleID, parentID, name string) *Item {
 	m := w.FindModule(moduleID)

@@ -144,6 +144,8 @@ type model struct {
 	locateRow      gfx.Rect
 
 	// Drag and drop of interface rows in the tree.
+	moduleDrag    ui.DragState
+	moduleTargets map[gfx.ID]string
 	drag          ui.DragState
 	dragSources   map[gfx.ID]string
 	dragTargets   map[gfx.ID]dragTargetInfo

@@ -239,27 +239,30 @@ func serviceOrder(e *Engine, group string, npm bool) []string {
 	return ids
 }
 
-func TestDragReordersServicesWithinSameKind(t *testing.T) {
+func serviceIDs(e *Engine) []string {
+	var ids []string
+	for _, s := range e.Services() {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+func TestDragReordersServicesAcrossKinds(t *testing.T) {
 	m, _ := setupModel(t)
 	m.eng.AddServices([]Service{{ID: "svc-npm", Name: "前端", Kind: "npm", Group: "demo", ModuleDir: "/tmp/web", NpmScript: "dev", CompileMode: "direct"}})
 	driver := open(t, m)
 
-	// dragging a Java service onto an npm service must do nothing
+	// npm 与 Java 之间也能拖动调整顺序
 	dragLabel(t, driver, "选择 库存服务", "选择 前端")
-	if got := serviceOrder(m.eng, "demo", false); !equalStrings(got, []string{"订单服务", "库存服务"}) {
-		t.Fatalf("cross-kind drop changed Java order: %v", got)
-	}
-	// dragging 库存服务 onto 订单服务 swaps them within Java
-	dragLabel(t, driver, "选择 库存服务", "选择 订单服务")
 	waitFor(t, driver, func() bool {
-		return equalStrings(serviceOrder(m.eng, "demo", false), []string{"库存服务", "订单服务"})
+		return equalStrings(serviceIDs(m.eng), []string{"svc-aaa", "svc-npm", "svc-bbb"})
 	})
-	if got := serviceOrder(m.eng, "demo", true); !equalStrings(got, []string{"前端"}) {
-		t.Fatalf("npm order changed: %v", got)
-	}
-	// persisted: a fresh model keeps the new order
+	dragLabel(t, driver, "选择 前端", "选择 订单服务")
+	waitFor(t, driver, func() bool {
+		return equalStrings(serviceIDs(m.eng), []string{"svc-npm", "svc-aaa", "svc-bbb"})
+	})
 	m2 := newModel(m.eng)
-	if got := serviceOrder(m2.eng, "demo", false); !equalStrings(got, []string{"库存服务", "订单服务"}) {
+	if got := serviceIDs(m2.eng); !equalStrings(got, []string{"svc-npm", "svc-aaa", "svc-bbb"}) {
 		t.Fatalf("order not persisted: %v", got)
 	}
 }
@@ -465,5 +468,23 @@ func TestSwitchServiceScrollsLogToEnd(t *testing.T) {
 	_, last := m.logView.Visible()
 	if len(m.logSource) == 0 || last < len(m.logSource) {
 		t.Fatalf("log view not at end after switch: visible end=%d of %d", last, len(m.logSource))
+	}
+}
+
+func TestDragReordersMixedKindsInFolder(t *testing.T) {
+	for _, folderView := range []bool{true, false} {
+		m, _ := setupModel(t)
+		m.eng.AddFolder("demo", "后端")
+		m.eng.MoveServiceToFolder("svc-aaa", "后端")
+		m.eng.MoveServiceToFolder("svc-bbb", "后端")
+		m.eng.AddServices([]Service{{ID: "svc-npm", Name: "前端", Kind: "npm", Group: "demo", Folder: "后端", ModuleDir: "/tmp/web", NpmScript: "dev", CompileMode: "direct"}})
+		driver := open(t, m)
+		if folderView {
+			click(t, driver, "选择文件夹 后端")
+		}
+		dragLabel(t, driver, "选择 库存服务", "选择 前端")
+		waitFor(t, driver, func() bool {
+			return equalStrings(serviceIDs(m.eng), []string{"svc-aaa", "svc-npm", "svc-bbb"})
+		})
 	}
 }

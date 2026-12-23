@@ -279,6 +279,28 @@ func TestMoveModule(t *testing.T) {
 	}
 }
 
+func TestMoveModuleTo(t *testing.T) {
+	ws := New()
+	first := ws.ActiveModuleID
+	second := ws.AddModule("第二个").ID
+	third := ws.AddModule("第三个").ID
+	if !ws.MoveModuleTo(first, second, true) {
+		t.Fatal("move first after second failed")
+	}
+	if got := ws.ActiveProject().Modules; got[0].ID != second || got[1].ID != first || got[2].ID != third {
+		t.Fatalf("order after downward move: %+v", got)
+	}
+	if !ws.MoveModuleTo(third, second, false) {
+		t.Fatal("move third before second failed")
+	}
+	if got := ws.ActiveProject().Modules; got[0].ID != third || got[1].ID != second || got[2].ID != first {
+		t.Fatalf("order after upward move: %+v", got)
+	}
+	if ws.MoveModuleTo(first, first, true) || ws.MoveModuleTo("missing", second, false) {
+		t.Fatal("same or missing module should not move")
+	}
+}
+
 func TestProjectsKeepModulesSeparate(t *testing.T) {
 	ws := New()
 	first := ws.ActiveProject()

@@ -155,7 +155,7 @@ func TestSyncAutoNpmName(t *testing.T) {
 	}
 }
 
-func TestGroupSortsNpmAboveJava(t *testing.T) {
+func TestGroupPreservesServiceOrder(t *testing.T) {
 	svcs := []Service{
 		{ID: "a", Name: "Java服务", Group: "demo"},
 		{ID: "b", Name: "前端1", Group: "demo", Kind: "npm"},
@@ -167,11 +167,10 @@ func TestGroupSortsNpmAboveJava(t *testing.T) {
 		t.Fatalf("groups = %+v", groups)
 	}
 	got := groups[0].svcs
-	if !got[0].isNPM() || !got[1].isNPM() || got[2].isNPM() || got[3].isNPM() {
-		t.Fatalf("npm services must come first: %+v", got)
-	}
-	if got[0].ID != "b" || got[1].ID != "d" || got[2].ID != "a" || got[3].ID != "c" {
-		t.Fatalf("order inside kinds changed: %+v", got)
+	for i, want := range []string{"a", "b", "c", "d"} {
+		if got[i].ID != want {
+			t.Fatalf("manual order changed: %+v", got)
+		}
 	}
 }
 
@@ -204,10 +203,21 @@ func TestNpmEditDialogShowsNpmVersion(t *testing.T) {
 	if !hasHit(driver, "npm 版本") {
 		t.Fatal("npm edit dialog should offer an npm 版本 selector")
 	}
+	if m.editSvc.FolderRestart {
+		t.Fatal("npm 服务默认不参与文件夹批量重启")
+	}
+	click(t, driver, folderRestartLabel)
+	if !m.editSvc.FolderRestart {
+		t.Fatal("npm 服务应可勾选参与文件夹批量重启")
+	}
 	m.editSvc.NpmBin = "/usr/bin/true"
 	click(t, driver, "取消")
 	if m.editOpen {
 		t.Fatal("cancel should close the dialog")
+	}
+	svc, _ := m.eng.Service("svc-npm")
+	if svc.FolderRestart {
+		t.Fatal("取消编辑不应保存重启设置")
 	}
 }
 

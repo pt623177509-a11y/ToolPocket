@@ -64,7 +64,7 @@ func (m *Model) colWidth(key string) float32 {
 	case "name":
 		return m.cols.Name
 	case "type":
-		return m.cols.Type
+		return max(m.cols.Type, m.autoTypeW)
 	case "len":
 		return m.cols.Len
 	case "scale":

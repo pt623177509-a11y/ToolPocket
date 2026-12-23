@@ -8,19 +8,93 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/multiselect"
 	"github.com/vivaui/viva/ui/textview"
 
 	"toolpocket/internal/tray"
+	"toolpocket/internal/uistyle"
 )
 
 func init() { runtime.LockOSThread() }
+
+var chevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(6, 9), gfx.LineTo(12, 15), gfx.LineTo(18, 9),
+}}
+
+var chevronRightIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(9, 6), gfx.LineTo(15, 12), gfx.LineTo(9, 18),
+}}
+
+var playIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(7, 5), gfx.LineTo(19, 12), gfx.LineTo(7, 19), gfx.ClosePath(),
+}}
+
+var stopIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(6, 6), gfx.LineTo(18, 6), gfx.LineTo(18, 18), gfx.LineTo(6, 18), gfx.ClosePath(),
+}}
+
+var restartIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(21, 12),
+	gfx.CubicTo(21, 16.97, 16.97, 21, 12, 21),
+	gfx.CubicTo(7.03, 21, 3, 16.97, 3, 12),
+	gfx.CubicTo(3, 7.03, 7.03, 3, 12, 3),
+	gfx.CubicTo(14.52, 3, 16.93, 4, 18.74, 5.74),
+	gfx.LineTo(21, 8),
+	gfx.MoveTo(21, 3), gfx.LineTo(21, 8), gfx.LineTo(16, 8),
+}}
+
+// folderIconButton renders one of the compact folder action buttons. It uses
+// ButtonBase with an Icon child rather than Button(label).Icon().IconOnly():
+// the button would measure the long accessible label and clip the icon.
+// applyDragLook paints the source and drop target above each row's own
+// background and children, so adjacent rows and list edges cannot cover it.
+func applyDragLook(b ui.Box, _ *ui.Theme, source, target, lineBottom bool) ui.Box {
+	if target {
+		b = b.DrawOver(func(d *ui.DrawContext) {
+			uistyle.DrawInsertionLine(d, lineBottom)
+		})
+	}
+	if source {
+		b = b.Opacity(uistyle.DragSourceOpacity)
+	}
+	return b
+}
+
+func treeChevronButton(t *ui.Theme, label string, icon gfx.Icon, onClick func()) {
+	b := ui.ButtonBase(label).Size(16, 16).Shrink(0).Radius(4).Center().Tooltip(label).
+		Hover(ui.Look{}.Background(t.Hover))
+	b.Children(func() {
+		ui.Icon(icon).Size(12, 12).Color(t.Foreground)
+	})
+	if b.Clicked() {
+		ui.After(onClick)
+	}
+}
+
+func folderIconButton(t *ui.Theme, label string, icon gfx.Icon, tip string, disabled bool, color gfx.Color, onClick func()) {
+	b := ui.ButtonBase(label).Size(24, 24).Shrink(0).Radius(6).Center().Tooltip(tip)
+	if disabled {
+		b = b.Disabled(true)
+		color = t.MutedForeground
+	} else {
+		b = b.Hover(ui.Look{}.Background(t.Hover))
+	}
+	b.Children(func() {
+		ui.Icon(icon).Size(16, 16).Color(color)
+	})
+	if b.Clicked() && !disabled {
+		ui.After(onClick)
+	}
+}
 
 type portConflict struct {
 	ServiceName string
@@ -36,9 +110,11 @@ type portCheckState struct {
 
 // dragItem is what a sidebar row or group header represents in a drag.
 type dragItem struct {
-	Kind string // "group" or "service"
-	Name string // group name
-	Svc  Service
+	Kind    string // "group", "folder" or "service"
+	Name    string // group or folder name
+	Project string // project a folder or service row belongs to
+	Svc     Service
+	Order   int // visual position among the rows of its own list
 }
 
 type scanKey struct {
@@ -110,6 +186,14 @@ type model struct {
 	dragItems  map[gfx.ID]dragItem
 	groupOrder []string
 
+	selectedFolder string
+
+	folderModalOpen    bool
+	folderModalMode    string // "new" or "rename"
+	folderModalProject string
+	folderModalOld     string
+	folderModalText    string
+
 	renameOpen bool
 	renameFrom string
 	renameText string
@@ -121,12 +205,13 @@ type model struct {
 	failNoted     map[string]bool
 	scrollToError bool
 
-	editOpen      bool
-	editSvc       Service
-	editPort      string
-	editIsNew     bool
-	editGroupMenu bool
-	jdkOptions    []string
+	editOpen    bool
+	editSvc     Service
+	editPort    string
+	editIsNew   bool
+	editGroups  multiselect.State
+	groupPicker *multiselect.Picker
+	jdkOptions  []string
 
 	npmScripts  []string
 	npmCommands map[string]string
@@ -177,6 +262,9 @@ func newModel(eng *Engine) *model {
 		}
 		return scanOut{Items: items}, nil
 	})
+	m.groupPicker = multiselect.New(&m.editGroups)
+	m.editGroups.AllowCreate = true
+	m.editGroups.MatchCaseInsensitive = true
 	m.jdkOptions = []string{""}
 	for _, j := range eng.JDKs() {
 		m.jdkOptions = append(m.jdkOptions, j.Home)
@@ -193,7 +281,7 @@ func newModel(eng *Engine) *model {
 func (m *model) firstServiceOfGroup(name string) (Service, bool) {
 	var javaSvc *Service
 	for _, s := range m.eng.Services() {
-		if groupNameOf(s) != name {
+		if !serviceInGroup(s, name) {
 			continue
 		}
 		if s.isNPM() {
@@ -217,6 +305,7 @@ func (m *model) ensureSelection() {
 	if len(svcs) == 0 {
 		m.selectedProject = ""
 		m.selected = ""
+		m.selectedFolder = ""
 		return
 	}
 	all := groupServices(svcs)
@@ -239,13 +328,44 @@ func (m *model) ensureSelection() {
 		m.selectedProject = all[0].name
 		svc, ok = m.eng.Service(m.selected)
 	}
-	if !ok || groupNameOf(svc) != m.selectedProject {
+	// A remembered folder that no longer exists falls back to the project.
+	if m.selectedFolder != "" && !containsFolder(m.eng.Folders(m.selectedProject), m.selectedFolder) {
+		m.selectedFolder = ""
+	}
+	if !ok || !serviceInGroup(svc, m.selectedProject) {
 		if s, ok2 := m.firstServiceOfGroup(m.selectedProject); ok2 {
 			m.selected = s.ID
 		} else {
 			m.selected = ""
 		}
 	}
+}
+
+func (m *model) firstServiceInFolder(project, folder string) (Service, bool) {
+	var javaSvc *Service
+	for _, s := range m.eng.Services() {
+		if !serviceInGroup(s, project) || normalizeFolder(s.Folder) != folder {
+			continue
+		}
+		if s.isNPM() {
+			return s, true
+		}
+		if javaSvc == nil {
+			cp := s
+			javaSvc = &cp
+		}
+	}
+	if javaSvc != nil {
+		return *javaSvc, true
+	}
+	return Service{}, false
+}
+
+func (m *model) toggleProjectCollapsed(name string) {
+	expanded, saved := m.expanded[name]
+	collapsed := saved && !expanded
+	m.expanded[name] = collapsed
+	m.saveUIState()
 }
 
 type frameState struct {
@@ -256,18 +376,19 @@ type frameState struct {
 }
 
 type uiState struct {
-	Expanded     map[string]bool `json:"expanded"`
-	Selected     string          `json:"selected"`
-	SelectedProj string          `json:"selected_project"`
-	DetailTab    string          `json:"detail_tab"`
-	Query        string          `json:"query"`
-	SvcFilter    string          `json:"service_filter"`
-	OnlyProblems bool            `json:"only_problems"`
-	LogNoWrap    bool            `json:"log_no_wrap"`
-	SidebarWidth float32         `json:"sidebar_width"`
-	ProjectWidth float32         `json:"project_width"`
-	GroupOrder   []string        `json:"group_order"`
-	Frame        *frameState     `json:"frame,omitempty"`
+	Expanded       map[string]bool `json:"expanded"`
+	Selected       string          `json:"selected"`
+	SelectedProj   string          `json:"selected_project"`
+	DetailTab      string          `json:"detail_tab"`
+	Query          string          `json:"query"`
+	SvcFilter      string          `json:"service_filter"`
+	OnlyProblems   bool            `json:"only_problems"`
+	LogNoWrap      bool            `json:"log_no_wrap"`
+	SidebarWidth   float32         `json:"sidebar_width"`
+	ProjectWidth   float32         `json:"project_width"`
+	GroupOrder     []string        `json:"group_order"`
+	SelectedFolder string          `json:"selected_folder,omitempty"`
+	Frame          *frameState     `json:"frame,omitempty"`
 }
 
 func (m *model) uiStatePath() string {
@@ -306,6 +427,7 @@ func (m *model) loadUIState() {
 		m.savedFrame = st.Frame
 	}
 	m.groupOrder = st.GroupOrder
+	m.selectedFolder = st.SelectedFolder
 	if st.Selected != "" {
 		if _, ok := m.eng.Service(st.Selected); ok {
 			m.selected = st.Selected
@@ -320,18 +442,19 @@ func (m *model) saveUIState() {
 		frame = m.savedFrame
 	}
 	st := uiState{
-		Expanded:     m.expanded,
-		Selected:     m.selected,
-		SelectedProj: m.selectedProject,
-		DetailTab:    m.detailTab,
-		Query:        m.query,
-		SvcFilter:    m.svcFilter,
-		OnlyProblems: m.onlyProblems,
-		LogNoWrap:    !m.logWrap,
-		SidebarWidth: m.split.Pos,
-		ProjectWidth: m.splitProj.Pos,
-		GroupOrder:   m.groupOrder,
-		Frame:        frame,
+		Expanded:       m.expanded,
+		Selected:       m.selected,
+		SelectedProj:   m.selectedProject,
+		DetailTab:      m.detailTab,
+		Query:          m.query,
+		SvcFilter:      m.svcFilter,
+		OnlyProblems:   m.onlyProblems,
+		LogNoWrap:      !m.logWrap,
+		SidebarWidth:   m.split.Pos,
+		ProjectWidth:   m.splitProj.Pos,
+		GroupOrder:     m.groupOrder,
+		SelectedFolder: m.selectedFolder,
+		Frame:          frame,
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -365,22 +488,40 @@ func (m *model) npmLabel(path string) string {
 }
 
 func (m *model) selectProject(name string) {
-	if m.selectedProject == name {
-		return
-	}
 	m.selectedProject = name
-	if svc, ok := m.eng.Service(m.selected); !ok || groupNameOf(svc) != name {
+	m.selectedFolder = ""
+	if svc, ok := m.eng.Service(m.selected); !ok || !serviceInGroup(svc, name) {
 		if s, ok2 := m.firstServiceOfGroup(name); ok2 {
 			m.selected = s.ID
-			m.logSvc = ""
-			m.logView = textview.View{}
-			m.follow = true
-			m.logJumpEnd = true
-			m.sqlSvc = ""
-			m.sqlView = textview.View{}
+			m.resetDetailViews()
 		}
 	}
 	m.saveUIState()
+}
+
+func (m *model) selectFolder(project, folder string) {
+	if m.selectedProject == project && m.selectedFolder == folder {
+		return
+	}
+	m.selectedProject = project
+	m.selectedFolder = folder
+	if svc, ok := m.eng.Service(m.selected); !ok || !serviceInGroup(svc, project) || normalizeFolder(svc.Folder) != folder {
+		if s, ok2 := m.firstServiceInFolder(project, folder); ok2 {
+			m.selected = s.ID
+			m.resetDetailViews()
+		}
+	}
+	m.saveUIState()
+}
+
+// resetDetailViews clears the log/SQL panes after the selected service changes.
+func (m *model) resetDetailViews() {
+	m.logSvc = ""
+	m.logView = textview.View{}
+	m.follow = true
+	m.logJumpEnd = true
+	m.sqlSvc = ""
+	m.sqlView = textview.View{}
 }
 
 func (m *model) selectSvc(id string) {
@@ -389,14 +530,15 @@ func (m *model) selectSvc(id string) {
 	}
 	if svc, ok := m.eng.Service(id); ok {
 		m.selectedProject = groupNameOf(svc)
+		if m.selectedFolder != "" && normalizeFolder(svc.Folder) != m.selectedFolder {
+			m.selectedFolder = normalizeFolder(svc.Folder)
+			if m.selectedFolder != "" && !containsFolder(m.eng.Folders(m.selectedProject), m.selectedFolder) {
+				m.selectedFolder = ""
+			}
+		}
 	}
 	m.selected = id
-	m.logSvc = ""
-	m.logView = textview.View{}
-	m.follow = true
-	m.logJumpEnd = true
-	m.sqlSvc = ""
-	m.sqlView = textview.View{}
+	m.resetDetailViews()
 	m.saveUIState()
 }
 
@@ -488,7 +630,7 @@ func (m *model) openEdit(svc Service) {
 	} else {
 		m.npmScripts, m.npmCommands = nil, nil
 	}
-	m.editGroupMenu = false
+	m.prepareEditGroups(svc)
 	m.editOpen = true
 }
 
@@ -496,9 +638,27 @@ func (m *model) openAddNpm() {
 	m.editSvc = Service{Kind: "npm", CompileMode: "auto"}
 	m.editPort = ""
 	m.editIsNew = true
-	m.editGroupMenu = false
+	m.prepareEditGroups(m.editSvc)
 	m.npmScripts, m.npmCommands = nil, nil
 	m.editOpen = true
+}
+
+func (m *model) prepareEditGroups(svc Service) {
+	groups := m.existingGroupNames()
+	options := make([]multiselect.Option, 0, len(groups))
+	for _, g := range groups {
+		options = append(options, multiselect.Option{Value: g, Label: g})
+	}
+	m.editGroups.SetOptions(options)
+	values := make([]string, 0, len(svc.Groups)+1)
+	for _, g := range serviceGroupNames(svc) {
+		if g != "未分组" {
+			values = append(values, g)
+		}
+	}
+	m.editGroups.SetValues(values)
+	m.editGroups.Query = text.Editor{}
+	m.editGroups.Open = false
 }
 
 // loadNpmScripts reads the scripts of the edit dialog's directory package.json.
@@ -540,7 +700,7 @@ func (m *model) saveEdit() {
 		}
 	}
 	svc.Name = strings.TrimSpace(svc.Name)
-	svc.Group = strings.TrimSpace(svc.Group)
+	setServiceGroups(&svc, m.editGroups.Values())
 	svc.Profile = strings.TrimSpace(svc.Profile)
 	svc.CompileMode = strings.TrimSpace(svc.CompileMode)
 	if svc.CompileMode == "" {
@@ -620,11 +780,7 @@ func isDir(path string) bool {
 func (m *model) startGroup(name string) {
 	var list []Service
 	for _, s := range m.eng.Services() {
-		g := strings.TrimSpace(s.Group)
-		if g == "" {
-			g = "未分组"
-		}
-		if g == name {
+		if serviceInGroup(s, name) {
 			if st, _ := m.eng.StatusOf(s.ID); !statusActive(st) {
 				list = append(list, s)
 			}
@@ -718,13 +874,78 @@ func (m *model) killCheckedHolder(svcID string, port int) {
 
 func (m *model) stopGroup(name string) {
 	for _, s := range m.eng.Services() {
-		g := strings.TrimSpace(s.Group)
-		if g == "" {
-			g = "未分组"
-		}
-		if g == name {
+		if serviceInGroup(s, name) {
 			m.eng.Stop(s.ID)
 		}
+	}
+}
+
+// folderServices lists the services of one folder in a project.
+func (m *model) folderServices(project, folder string) []Service {
+	var out []Service
+	for _, s := range m.eng.Services() {
+		if serviceInGroup(s, project) && normalizeFolder(s.Folder) == folder {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+const folderRestartLabel = "参与文件夹批量重启"
+const folderRestartTip = "重启该文件夹中已勾选且正在运行的服务"
+
+func canRestartInFolder(s Service, st Status) bool {
+	return s.FolderRestart && st == StatusRunning
+}
+
+func (m *model) folderRestartTargets(project, folder string) []Service {
+	var out []Service
+	for _, s := range m.folderServices(project, folder) {
+		if st, _ := m.eng.StatusOf(s.ID); canRestartInFolder(s, st) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (m *model) startFolder(project, folder string) {
+	var list []Service
+	for _, s := range m.folderServices(project, folder) {
+		if st, _ := m.eng.StatusOf(s.ID); !statusActive(st) {
+			list = append(list, s)
+		}
+	}
+	m.requestStart(list...)
+}
+
+func (m *model) stopFolder(project, folder string) {
+	for _, s := range m.folderServices(project, folder) {
+		m.eng.Stop(s.ID)
+	}
+}
+
+func (m *model) restartFolder(project, folder string) {
+	for _, s := range m.folderRestartTargets(project, folder) {
+		m.eng.Restart(s.ID)
+	}
+}
+
+func (m *model) projectRestartTargets(project string) []Service {
+	var out []Service
+	for _, s := range m.eng.Services() {
+		if !serviceInGroup(s, project) {
+			continue
+		}
+		if st, _ := m.eng.StatusOf(s.ID); canRestartInFolder(s, st) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (m *model) restartProject(project string) {
+	for _, s := range m.projectRestartTargets(project) {
+		m.eng.Restart(s.ID)
 	}
 }
 
@@ -1044,11 +1265,7 @@ type group struct {
 }
 
 func groupNameOf(s Service) string {
-	g := strings.TrimSpace(s.Group)
-	if g == "" {
-		return "未分组"
-	}
-	return g
+	return serviceGroupNames(s)[0]
 }
 
 // syncGroupOrder keeps m.groupOrder holding every current group once.
@@ -1098,45 +1315,110 @@ func indexOfName(list []string, name string) int {
 	return -1
 }
 
-// canDrop allows groups onto groups, and services only onto services of the
-// same group and the same kind (npm with npm, Java with Java).
+// canDrop allows groups onto groups, folders onto folders of the same project,
+// and service rows onto any other service of the same project.
 func (m *model) canDrop(source, target gfx.ID) bool {
 	s, ok1 := m.dragItems[source]
 	t, ok2 := m.dragItems[target]
-	if !ok1 || !ok2 || source == target || s.Kind != t.Kind {
+	if !ok1 || !ok2 || source == target {
 		return false
 	}
-	if s.Kind == "group" {
-		return true
+	switch s.Kind {
+	case "group":
+		return t.Kind == "group"
+	case "folder":
+		return t.Kind == "folder" && s.Project == t.Project && s.Name != t.Name
+	case "service":
+		return t.Kind == "service" && s.Project == t.Project
 	}
-	return groupNameOf(s.Svc) == groupNameOf(t.Svc) && s.Svc.isNPM() == t.Svc.isNPM()
+	return false
 }
 
-// dropItem applies a sidebar drop: reorder groups, or reorder services within
-// their group and kind.
+// dropItem applies a drop that reorders groups, folders or service rows.
 func (m *model) dropItem(source, target gfx.ID) {
 	s, ok1 := m.dragItems[source]
 	t, ok2 := m.dragItems[target]
 	if !ok1 || !ok2 || !m.canDrop(source, target) {
 		return
 	}
-	if s.Kind == "group" {
-		m.reorderGroup(s.Name, t.Name)
-		return
+	switch s.Kind {
+	case "group":
+		after := indexOfName(m.groupOrder, s.Name) < indexOfName(m.groupOrder, t.Name)
+		m.reorderGroup(s.Name, t.Name, after)
+	case "folder":
+		list := m.eng.Folders(s.Project)
+		after := indexOfName(list, s.Name) < indexOfName(list, t.Name)
+		m.reorderFolder(s.Project, s.Name, t.Name, after)
+	case "service":
+		if normalizeFolder(s.Svc.Folder) == normalizeFolder(t.Svc.Folder) {
+			ids := m.projectFolderIDs(s.Project, s.Svc.Folder)
+			m.reorderServices(s.Svc, t.Svc, s.Project, slices.Index(ids, s.Svc.ID) < slices.Index(ids, t.Svc.ID))
+		} else {
+			m.moveServiceBeside(s.Svc, t.Svc, s.Project)
+		}
 	}
-	m.reorderServices(s.Svc, t.Svc)
 }
 
-func (m *model) reorderGroup(dragName, targetName string) {
-	di := indexOfName(m.groupOrder, dragName)
-	ti := indexOfName(m.groupOrder, targetName)
+func insertMoved[T comparable](list []T, dragged, target T, after bool) ([]T, bool) {
+	di, ti := slices.Index(list, dragged), slices.Index(list, target)
 	if di < 0 || ti < 0 || di == ti {
+		return list, false
+	}
+	item := list[di]
+	if di < ti {
+		ti--
+	}
+	rest := slices.Delete(slices.Clone(list), di, di+1)
+	if after {
+		ti++
+	}
+	out := make([]T, 0, len(rest)+1)
+	out = append(out, rest[:ti]...)
+	out = append(out, item)
+	out = append(out, rest[ti:]...)
+	return out, true
+}
+
+func (m *model) projectFolderIDs(project, folder string) []string {
+	folder = normalizeFolder(folder)
+	var ids []string
+	for _, s := range m.eng.Services() {
+		if serviceInGroup(s, project) && normalizeFolder(s.Folder) == folder {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+func (m *model) moveServiceToFolder(svc Service, project, folder string) {
+	if !serviceInGroup(svc, project) {
 		return
 	}
-	list := append([]string(nil), m.groupOrder...)
-	x := list[di]
-	list = append(list[:di], list[di+1:]...)
-	list = append(list[:ti], append([]string{x}, list[ti:]...)...)
+	m.eng.MoveServiceToFolder(svc.ID, folder)
+}
+
+func (m *model) moveServiceBeside(dragSvc, targetSvc Service, project string) {
+	m.eng.MoveServiceToFolder(dragSvc.ID, normalizeFolder(targetSvc.Folder))
+	updated, ok := m.eng.Service(dragSvc.ID)
+	if !ok {
+		return
+	}
+	m.reorderServices(updated, targetSvc, project, true)
+}
+
+func (m *model) reorderServices(dragSvc, targetSvc Service, project string, after bool) {
+	ids, ok := insertMoved(m.projectFolderIDs(project, dragSvc.Folder), dragSvc.ID, targetSvc.ID, after)
+	if !ok {
+		return
+	}
+	m.eng.ReorderServices(ids)
+}
+
+func (m *model) reorderGroup(dragName, targetName string, after bool) {
+	list, ok := insertMoved(m.groupOrder, dragName, targetName, after)
+	if !ok {
+		return
+	}
 	m.groupOrder = list
 	m.saveUIState()
 }
@@ -1163,6 +1445,79 @@ func (m *model) openRenameGroup(name string) {
 	m.renameFrom = name
 	m.renameText = name
 	m.renameOpen = true
+}
+
+func (m *model) openNewFolder(project string) {
+	m.folderModalOpen = true
+	m.folderModalMode = "new"
+	m.folderModalProject = project
+	m.folderModalOld = ""
+	m.folderModalText = ""
+}
+
+func (m *model) openRenameFolder(project, folder string) {
+	m.folderModalOpen = true
+	m.folderModalMode = "rename"
+	m.folderModalProject = project
+	m.folderModalOld = folder
+	m.folderModalText = folder
+}
+
+func (m *model) saveFolderModal() {
+	project := m.folderModalProject
+	name := normalizeFolder(m.folderModalText)
+	if name == "" {
+		m.toaster.Show("文件夹名不能为空", "", ui.ToastWarning)
+		return
+	}
+	if name == rootFolderTitle {
+		m.toaster.Show("文件夹名不可用", "「"+rootFolderTitle+"」是保留名称", ui.ToastWarning)
+		return
+	}
+	if m.folderModalMode == "new" {
+		if !m.eng.AddFolder(project, name) {
+			m.toaster.Show("文件夹已存在", name, ui.ToastWarning)
+			return
+		}
+		m.folderModalOpen = false
+		m.saveUIState()
+		m.toaster.Show("已新建文件夹", name, ui.ToastSuccess)
+		return
+	}
+	old := m.folderModalOld
+	if name == old {
+		m.folderModalOpen = false
+		return
+	}
+	if !m.eng.RenameFolder(project, old, name) {
+		m.toaster.Show("文件夹已存在", name, ui.ToastWarning)
+		return
+	}
+	if m.selectedProject == project && m.selectedFolder == old {
+		m.selectedFolder = name
+	}
+	m.folderModalOpen = false
+	m.saveUIState()
+	m.toaster.Show("已重命名", name, ui.ToastSuccess)
+}
+
+func (m *model) deleteFolder(project, folder string) {
+	if !m.eng.RemoveFolder(project, folder) {
+		return
+	}
+	if m.selectedProject == project && m.selectedFolder == folder {
+		m.selectedFolder = ""
+	}
+	m.saveUIState()
+	m.toaster.Show("已删除文件夹", folder, ui.ToastSuccess)
+}
+
+func (m *model) reorderFolder(project, dragName, targetName string, after bool) {
+	list, ok := insertMoved(m.eng.Folders(project), dragName, targetName, after)
+	if !ok {
+		return
+	}
+	m.eng.ReorderFolders(project, list)
 }
 
 func (m *model) saveRenameGroup() {
@@ -1192,46 +1547,19 @@ func (m *model) saveRenameGroup() {
 	m.toaster.Show("已重命名", newName, ui.ToastSuccess)
 }
 
-func (m *model) reorderServices(dragSvc, targetSvc Service) {
-	dragGroup := groupNameOf(dragSvc)
-	var ids []string
-	for _, s := range m.eng.Services() {
-		if groupNameOf(s) == dragGroup && s.isNPM() == dragSvc.isNPM() {
-			ids = append(ids, s.ID)
-		}
-	}
-	di := indexOfName(ids, dragSvc.ID)
-	ti := indexOfName(ids, targetSvc.ID)
-	if di < 0 || ti < 0 || di == ti {
-		return
-	}
-	x := ids[di]
-	ids = append(ids[:di], ids[di+1:]...)
-	ids = append(ids[:ti], append([]string{x}, ids[ti:]...)...)
-	m.eng.ReorderServices(ids)
-}
-
 func groupServices(svcs []Service) []group {
 	var groups []group
 	idx := map[string]int{}
 	for _, s := range svcs {
-		g := strings.TrimSpace(s.Group)
-		if g == "" {
-			g = "未分组"
+		for _, g := range serviceGroupNames(s) {
+			i, ok := idx[g]
+			if !ok {
+				i = len(groups)
+				idx[g] = i
+				groups = append(groups, group{name: g})
+			}
+			groups[i].svcs = append(groups[i].svcs, s)
 		}
-		i, ok := idx[g]
-		if !ok {
-			i = len(groups)
-			idx[g] = i
-			groups = append(groups, group{name: g})
-		}
-		groups[i].svcs = append(groups[i].svcs, s)
-	}
-	// npm frontends above Java services inside every group
-	for i := range groups {
-		sort.SliceStable(groups[i].svcs, func(a, b int) bool {
-			return groups[i].svcs[a].isNPM() && !groups[i].svcs[b].isNPM()
-		})
 	}
 	return groups
 }
@@ -1271,11 +1599,24 @@ func (m *model) page() {
 	if gSel != nil {
 		svcList = gSel.svcs
 	}
+	selectedFolder := ""
+	if gSel != nil && m.selectedFolder != "" && containsFolder(m.eng.Folders(gSel.name), m.selectedFolder) {
+		selectedFolder = m.selectedFolder
+	}
+	if selectedFolder != "" {
+		inFolder := make([]Service, 0, len(svcList))
+		for _, s := range svcList {
+			if normalizeFolder(s.Folder) == selectedFolder {
+				inFolder = append(inFolder, s)
+			}
+		}
+		svcList = inFolder
+	}
 	shown := svcList
 	if filterQ != "" {
 		shown = make([]Service, 0, len(svcList))
 		for _, s := range svcList {
-			hay := strings.ToLower(s.Name + " " + s.Group + " " + s.ModuleName + " " + s.MainClass + " " + s.NpmScript + " " + s.Kind)
+			hay := strings.ToLower(s.Name + " " + serviceGroupsText(s) + " " + s.ModuleName + " " + s.MainClass + " " + s.NpmScript + " " + s.Kind)
 			if strings.Contains(hay, filterQ) {
 				shown = append(shown, s)
 			}
@@ -1285,7 +1626,7 @@ func (m *model) page() {
 	// macOS 的窗口按钮在左侧栏内；Windows 的窗口按钮在窗口最右侧。
 	leading, _ := ui.TitlebarInsets()
 	titleLeft := max(16, leading+6)
-	// 标题行需要同时容纳名称和两个按钮，缩窄侧栏时也不裁切。
+	// 侧栏需要同时容纳项目操作按钮、名称和计数，缩窄时也不裁切。
 	projectMinWidth := titleLeft + 164
 	if m.tray != nil {
 		projectMinWidth += 34 // 独立版还需要为设置齿轮留位。
@@ -1325,12 +1666,6 @@ func (m *model) page() {
 						m.tray.GearButton(*t)
 					}
 				})
-				if runningTotal > 0 {
-					ui.Row().FillWidth().PadX(8).PadY(4).Items(ui.Center).Children(func() {
-						ui.Text(fmt.Sprintf("%d 运行中", runningTotal)).FontSize(10).Bold().Color(t.Success).
-							PadX(6).PadY(2).Background(t.Success.WithAlpha(0.12)).Radius(9)
-					})
-				}
 				if len(groups) == 0 {
 					ui.Column().Fill().Center().Pad(16).Gap(8).Children(func() {
 						ui.Text("还没有项目").Muted()
@@ -1339,9 +1674,9 @@ func (m *model) page() {
 					return
 				}
 				ui.Scroll().Grow(1).FillWidth().PadY(4).Children(func() {
-					for _, g := range groups {
+					for gi, g := range groups {
 						g := g
-						running, activeCount := 0, 0
+						running, activeCount, restartableCount := 0, 0, 0
 						for _, s := range g.svcs {
 							st, _ := m.eng.StatusOf(s.ID)
 							if st == StatusRunning {
@@ -1350,28 +1685,49 @@ func (m *model) page() {
 							if statusActive(st) {
 								activeCount++
 							}
+							if canRestartInFolder(s, st) {
+								restartableCount++
+							}
 						}
 						bg := t.Card
-						selected := gSel != nil && g.name == gSel.name
+						selected := gSel != nil && g.name == gSel.name && m.selectedFolder == ""
 						if selected {
 							bg = t.Selection
 						}
+						folders := m.eng.Folders(g.name)
+						expanded, saved := m.expanded[g.name]
+						projectCollapsed := saved && !expanded
 						ui.Key("proj-" + g.name)
 						pid := ui.ID()
-						m.dragItems[pid] = dragItem{Kind: "group", Name: g.name}
-						row := ui.Row().FillWidth().PadY(8).PadLeft(10).PadRight(8).Gap(6).Items(ui.Center).
+						m.dragItems[pid] = dragItem{Kind: "group", Name: g.name, Order: gi}
+						row := ui.Row().FillWidth().PadY(6).PadLeft(6).PadRight(8).Gap(4).Items(ui.Center).
 							Radius(6).MarginX(6).Background(bg).
 							Hit(pid, "选择项目 "+g.name).
 							DragSource(&m.drag).
 							DropTarget(&m.drag, m.canDrop, m.dropItem)
-						if m.drag.Dragging() && m.drag.Target() == pid {
-							row = row.Ring(2, t.Ring)
-						}
-						if !selected {
+						dragging := m.drag.Dragging()
+						targeted := dragging && m.drag.Target() == pid
+						if !selected && !targeted {
 							row = row.Hover(ui.Look{}.Background(t.Hover))
 						}
+						lineBottom := true
+						if src, ok := m.dragItems[m.drag.Source()]; targeted && ok && src.Kind == "group" {
+							lineBottom = src.Order < gi
+						}
+						row = applyDragLook(row, t, dragging && m.drag.Source() == pid, targeted, lineBottom)
 						row = row.Children(func() {
-							ui.Text(g.name).FontSize(14).Grow(1).Ellipsis()
+							if len(folders) > 0 {
+								chevron, arrowLabel := chevronDownIcon, "折叠项目 "+g.name
+								if projectCollapsed {
+									chevron, arrowLabel = chevronRightIcon, "展开项目 "+g.name
+								}
+								treeChevronButton(t, arrowLabel, chevron, func() {
+									m.toggleProjectCollapsed(g.name)
+								})
+							} else {
+								ui.Row().Size(16, 16)
+							}
+							ui.Text(g.name).FontSize(13).Grow(1).Ellipsis()
 							if activeCount > 0 {
 								ui.Text(fmt.Sprintf("%d/%d", running, len(g.svcs))).FontSize(11).Color(t.Success)
 							} else {
@@ -1382,6 +1738,9 @@ func (m *model) page() {
 							m.selectProject(g.name)
 						}
 						ui.ContextMenu(row, func(menu *ui.MenuItems) {
+							if menu.Item("新建文件夹…").Clicked() {
+								ui.After(func() { m.openNewFolder(g.name) })
+							}
 							if menu.Item("重命名…").Clicked() {
 								ui.After(func() { m.openRenameGroup(g.name) })
 							}
@@ -1392,7 +1751,95 @@ func (m *model) page() {
 							if menu.Item("停止组").Clicked() {
 								ui.After(func() { m.stopGroup(g.name) })
 							}
+							if menu.Item("重启组").Disabled(restartableCount == 0).Clicked() {
+								ui.After(func() { m.restartProject(g.name) })
+							}
 						})
+						if projectCollapsed {
+							continue
+						}
+						for fi, folder := range folders {
+							folder := folder
+							ui.Key("fold-" + g.name + "/" + folder)
+							fSvcs := m.folderServices(g.name, folder)
+							fRunning, fActive, fInactive, fRestartable := 0, 0, 0, 0
+							for _, s := range fSvcs {
+								st, _ := m.eng.StatusOf(s.ID)
+								if st == StatusRunning {
+									fRunning++
+								}
+								if statusActive(st) {
+									fActive++
+								} else {
+									fInactive++
+								}
+								if canRestartInFolder(s, st) {
+									fRestartable++
+								}
+							}
+							empty := len(fSvcs) == 0
+							fSelected := gSel != nil && g.name == gSel.name && selectedFolder == folder
+							fbg := t.Card
+							if fSelected {
+								fbg = t.Selection
+							}
+							fid := ui.ID()
+							m.dragItems[fid] = dragItem{Kind: "folder", Name: folder, Project: g.name, Order: fi}
+							frow := ui.Row().FillWidth().PadY(4).PadLeft(34).PadRight(8).Gap(2).Items(ui.Center).
+								Radius(6).MarginX(6).Background(fbg).
+								Hit(fid, "选择文件夹 "+folder).
+								DragSource(&m.drag).
+								DropTarget(&m.drag, m.canDrop, m.dropItem).
+								Draw(func(d *ui.DrawContext) {
+									// 竖线对齐项目名称第一个字的下方，标示文件夹属于该项目。
+									d.Canvas.Fill(ui.Rect{X: d.Rect.X + 26, Y: d.Rect.Y, Width: 1.5, Height: d.Rect.Height}, t.Border)
+								})
+							fDragging := m.drag.Dragging()
+							fTargeted := fDragging && m.drag.Target() == fid
+							if !fSelected && !fTargeted {
+								frow = frow.Hover(ui.Look{}.Background(t.Hover))
+							}
+							fLineBottom := true
+							if src, ok := m.dragItems[m.drag.Source()]; fTargeted && ok && src.Kind == "folder" && src.Project == g.name {
+								fLineBottom = src.Order < fi
+							}
+							frow = applyDragLook(frow, t, fDragging && m.drag.Source() == fid, fTargeted, fLineBottom)
+							frow = frow.Children(func() {
+								ui.Text(folder).FontSize(13).Grow(1).Basis(0).Ellipsis()
+								if fActive > 0 {
+									ui.Text(fmt.Sprintf("%d/%d", fRunning, len(fSvcs))).FontSize(11).Color(t.Success)
+								} else {
+									ui.Text(strconv.Itoa(len(fSvcs))).FontSize(11).Muted()
+								}
+								folderIconButton(t, "启动文件夹 "+folder, playIcon, "启动组：启动该文件夹全部服务",
+									empty || fInactive == 0, t.Success, func() { m.startFolder(g.name, folder) })
+								folderIconButton(t, "停止文件夹 "+folder, stopIcon, "停止组：停止该文件夹全部服务",
+									fActive == 0, t.Foreground, func() { m.stopFolder(g.name, folder) })
+								folderIconButton(t, "重启文件夹 "+folder, restartIcon, folderRestartTip,
+									fRestartable == 0, t.Foreground, func() { m.restartFolder(g.name, folder) })
+							})
+							if frow.Clicked() {
+								m.selectFolder(g.name, folder)
+							}
+							ui.ContextMenu(frow, func(menu *ui.MenuItems) {
+								if menu.Item("启动组").Disabled(empty || fInactive == 0).Clicked() {
+									ui.After(func() { m.startFolder(g.name, folder) })
+								}
+								if menu.Item("停止组").Disabled(fActive == 0).Clicked() {
+									ui.After(func() { m.stopFolder(g.name, folder) })
+								}
+								if menu.Item("重启组").Disabled(fRestartable == 0).Clicked() {
+									ui.After(func() { m.restartFolder(g.name, folder) })
+								}
+								menu.Separator()
+								if menu.Item("重命名…").Clicked() {
+									ui.After(func() { m.openRenameFolder(g.name, folder) })
+								}
+								if menu.Item("删除文件夹").Destructive().Clicked() {
+									ui.After(func() { m.deleteFolder(g.name, folder) })
+								}
+							})
+						}
 					}
 				})
 			})
@@ -1418,123 +1865,105 @@ func (m *model) page() {
 					return
 				}
 				ui.Row().FillWidth().PadX(10).PadY(2).Gap(6).Items(ui.Center).Children(func() {
-					countText := fmt.Sprintf("%d 个服务", len(gSel.svcs))
+					countText := fmt.Sprintf("%d 个服务", len(svcList))
 					if filtering {
 						countText = fmt.Sprintf("匹配 %d 个服务", len(shown))
 					}
 					ui.Text(countText).FontSize(12).Muted().Grow(1)
-					if ui.Button("启动组").XSmall().Ghost().Color(t.Success).Tooltip("启动该组全部服务").Clicked() {
-						m.startGroup(gSel.name)
-					}
-					if ui.Button("停止组").XSmall().Ghost().Tooltip("停止该组全部服务").Clicked() {
-						m.stopGroup(gSel.name)
+					if selectedFolder != "" {
+						fSvcs := m.folderServices(gSel.name, selectedFolder)
+						fActive, fInactive, fRestartable := 0, 0, 0
+						for _, s := range fSvcs {
+							st, _ := m.eng.StatusOf(s.ID)
+							if statusActive(st) {
+								fActive++
+							} else {
+								fInactive++
+							}
+							if canRestartInFolder(s, st) {
+								fRestartable++
+							}
+						}
+						empty := len(fSvcs) == 0
+						if ui.Button("启动组").XSmall().Ghost().Color(t.Success).Tooltip("启动该文件夹全部服务").
+							Disabled(empty || fInactive == 0).Clicked() {
+							m.startFolder(gSel.name, selectedFolder)
+						}
+						if ui.Button("停止组").XSmall().Ghost().Tooltip("停止该文件夹全部服务").
+							Disabled(fActive == 0).Clicked() {
+							m.stopFolder(gSel.name, selectedFolder)
+						}
+						if ui.Button("重启组").XSmall().Ghost().Tooltip(folderRestartTip).
+							Disabled(fRestartable == 0).Clicked() {
+							m.restartFolder(gSel.name, selectedFolder)
+						}
+					} else {
+						if ui.Button("启动组").XSmall().Ghost().Color(t.Success).Tooltip("启动该组全部服务").Clicked() {
+							m.startGroup(gSel.name)
+						}
+						if ui.Button("停止组").XSmall().Ghost().Tooltip("停止该组全部服务").Clicked() {
+							m.stopGroup(gSel.name)
+						}
 					}
 				})
 				ui.Scroll().Grow(1).FillWidth().PadY(4).Children(func() {
-					if len(shown) == 0 {
-						ui.Text("没有匹配的服务").Muted().FontSize(12).Pad(16)
+					if selectedFolder != "" {
+						if len(shown) == 0 {
+							ui.Text("没有匹配的服务").Muted().FontSize(12).Pad(16)
+						}
+						for si, s := range shown {
+							m.serviceRow(t, s, gSel.name, si)
+						}
+						return
 					}
-					for _, s := range shown {
-						s := s
-						ui.Key("svc-" + s.ID)
-						st, _ := m.eng.StatusOf(s.ID)
-						bg := t.Card
-						selected := m.selected == s.ID
-						if selected {
-							bg = t.Selection
+					if filtering && len(shown) == 0 {
+						ui.Text("没有匹配的服务").Muted().FontSize(12).Pad(16)
+						return
+					}
+					projectFolders := m.eng.Folders(gSel.name)
+					var rootSvcs []Service
+					for _, s := range gSel.svcs {
+						if normalizeFolder(s.Folder) == "" {
+							rootSvcs = append(rootSvcs, s)
 						}
-						sid := ui.ID()
-						m.dragItems[sid] = dragItem{Kind: "service", Svc: s}
-						row := ui.Row().FillWidth().PadY(6).PadLeft(10).PadRight(8).Gap(8).Items(ui.Center).
-							Radius(6).MarginX(6).
-							Background(bg).
-							Hit(sid, "选择 "+s.Name).
-							DragSource(&m.drag).
-							DropTarget(&m.drag, m.canDrop, m.dropItem)
-						if m.drag.Dragging() && m.drag.Target() == sid {
-							row = row.Ring(2, t.Ring)
-						}
-						if !selected {
-							row = row.Hover(ui.Look{}.Background(t.Hover))
-						}
-						row = row.Children(func() {
-							ui.Column().Size(8, 8).Radius(4).Background(statusColor(t, st))
-							if s.isNPM() {
-								ui.Text("npm").FontSize(9).Bold().Color(t.Info).
-									PadX(4).PadY(1).Background(t.Muted).Radius(4)
-							} else {
-								ui.Text("Java").FontSize(9).Bold().Muted().
-									PadX(4).PadY(1).Background(t.Muted).Radius(4)
-							}
-							ui.Text(s.Name).FontSize(13).Grow(1).Ellipsis()
-							if _, _, ok := m.eng.Runtime(s.ID).NacosRegistration(); ok {
-								ui.Text("Nacos").FontSize(9).Bold().Color(t.Success).
-									PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
-							}
-							for _, p := range m.eng.Runtime(s.ID).Ports() {
-								pstr := strconv.Itoa(p)
-								if ui.Row().PadX(5).PadY(1).Radius(4).Background(t.Muted).
-									Hit(ui.ID(), "打开端口 "+pstr).
-									Hover(ui.Look{}.Background(t.Hover)).
-									Tooltip("在浏览器打开 http://localhost:" + pstr).
-									Children(func() {
-										ui.Text(pstr).FontSize(10).Mono().Muted()
-									}).Clicked() {
-									openURL("http://localhost:" + pstr)
+					}
+					renderSection := func(title string, list []Service) {
+						if filtering {
+							filtered := make([]Service, 0, len(list))
+							for _, s := range list {
+								hay := strings.ToLower(s.Name + " " + serviceGroupsText(s) + " " + s.ModuleName + " " + s.MainClass + " " + s.NpmScript + " " + s.Kind)
+								if strings.Contains(hay, filterQ) {
+									filtered = append(filtered, s)
 								}
 							}
-							if statusActive(st) {
-								if ui.Button("停止").XSmall().Outline().Clicked() {
-									m.eng.Stop(s.ID)
-								}
-							} else {
-								if ui.Button("启动").XSmall().Ghost().Color(t.Success).
-									Hover(ui.Look{}.Background(t.Success.WithAlpha(0.12))).
-									Clicked() {
-									m.selectSvc(s.ID)
-									m.requestStart(s)
-								}
+							list = filtered
+							if len(list) == 0 {
+								return
 							}
+						}
+						ui.Row().FillWidth().PadLeft(14).PadRight(12).PadTop(6).PadBottom(2).Items(ui.Center).Children(func() {
+							ui.Text(title).FontSize(11).Bold().Muted().Grow(1).Ellipsis()
 						})
-						if row.Clicked() {
-							m.selectSvc(s.ID)
+						if len(list) == 0 {
+							ui.Text("暂无服务").FontSize(11).Muted().PadLeft(18).PadY(4)
+							return
 						}
-						ui.ContextMenu(row, func(menu *ui.MenuItems) {
-							if menu.Item("启动").Clicked() {
-								ui.After(func() {
-									m.selectSvc(s.ID)
-									m.requestStart(s)
-								})
-							}
-							if menu.Item("停止").Clicked() {
-								ui.After(func() { m.eng.Stop(s.ID) })
-							}
-							if menu.Item("编辑…").Clicked() {
-								ui.After(func() { m.openEdit(s) })
-							}
-							menu.Separator()
-							if menu.Item("打开目录").Clicked() {
-								ui.After(func() { openPath(s.ModuleDir) })
-							}
-							if menu.Item("在 IDEA 中打开").Clicked() {
-								ui.After(func() { openInIDEA(s.ProjectDir) })
-							}
-							if menu.Item("复制启动命令").Clicked() {
-								cmdText := m.eng.startCommandText(s)
-								ui.After(func() { m.copyText(cmdText, "启动命令") })
-							}
-							if menu.Item("复制日志路径").Clicked() {
-								logPath := m.eng.LogPath(s.ID)
-								ui.After(func() { m.copyText(logPath, "日志路径") })
-							}
-							if menu.Item("清空日志").Clicked() {
-								ui.After(func() { m.eng.ClearLog(s.ID) })
-							}
-							menu.Separator()
-							if menu.Item("从列表移除").Destructive().Clicked() {
-								ui.After(func() { m.openRemove(s) })
-							}
-						})
+						for si, s := range list {
+							m.serviceRow(t, s, gSel.name, si)
+						}
+					}
+					if len(rootSvcs) > 0 {
+						renderSection(rootFolderTitle, rootSvcs)
+					}
+					for _, folder := range projectFolders {
+						fSvcs := m.folderServices(gSel.name, folder)
+						if filtering && len(fSvcs) == 0 {
+							continue
+						}
+						renderSection(folder, fSvcs)
+					}
+					if !filtering && len(gSel.svcs) == 0 {
+						ui.Text("没有匹配的服务").Muted().FontSize(12).Pad(16)
 					}
 				})
 			})
@@ -1549,12 +1978,154 @@ func (m *model) page() {
 		m.renderEditModal()
 		m.renderPortConflictModal(t)
 		m.renderRenameModal()
+		m.renderFolderModal()
 		m.renderRemoveModal()
 		ui.Toasts(&m.toaster)
 	})
 	if m.tray != nil {
 		m.tray.SettingsDialog(*t)
 	}
+}
+
+func serviceKindTag(t *ui.Theme, s Service) {
+	label, color := "Java", t.MutedForeground
+	if s.isNPM() {
+		label, color = "npm", t.Info
+	}
+	ui.Text(label).FontSize(9).Bold().Color(color).PadX(4).PadY(1).Background(t.Muted).Radius(4)
+}
+
+// serviceRow renders one service in the middle pane (folder view or a
+// project-view section).
+func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
+	ui.Key("svc-" + s.ID)
+	st, _ := m.eng.StatusOf(s.ID)
+	bg := t.Card
+	selected := m.selected == s.ID
+	if selected {
+		bg = t.Selection
+	}
+	sid := ui.ID()
+	m.dragItems[sid] = dragItem{Kind: "service", Svc: s, Project: project, Order: order}
+	row := ui.Row().FillWidth().PadY(6).PadLeft(10).PadRight(8).Gap(8).Items(ui.Center).
+		Radius(6).MarginX(6).
+		Background(bg).
+		Hit(sid, "选择 "+s.Name).
+		DragSource(&m.drag).
+		DropTarget(&m.drag, m.canDrop, m.dropItem)
+	dragging := m.drag.Dragging()
+	targeted := dragging && m.drag.Target() == sid
+	if !selected && !targeted {
+		row = row.Hover(ui.Look{}.Background(t.Hover))
+	}
+	lineBottom := true
+	if src, ok := m.dragItems[m.drag.Source()]; targeted && ok && src.Kind == "service" && src.Project == project {
+		lineBottom = normalizeFolder(src.Svc.Folder) != normalizeFolder(s.Folder) || src.Order < order
+	}
+	row = applyDragLook(row, t, dragging && m.drag.Source() == sid, targeted, lineBottom)
+	row = row.Children(func() {
+		ui.Column().Size(8, 8).Radius(4).Background(statusColor(t, st))
+		serviceKindTag(t, s)
+		ui.Text(s.Name).FontSize(13).Grow(1).Ellipsis()
+		if _, _, ok := m.eng.Runtime(s.ID).NacosRegistration(); ok {
+			ui.Text("Nacos").FontSize(9).Bold().Color(t.Success).
+				PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+		}
+		for _, p := range m.eng.Runtime(s.ID).Ports() {
+			pstr := strconv.Itoa(p)
+			if ui.Row().PadX(5).PadY(1).Radius(4).Background(t.Muted).
+				Hit(ui.ID(), "打开端口 "+pstr).
+				Hover(ui.Look{}.Background(t.Hover)).
+				Tooltip("在浏览器打开 http://localhost:" + pstr).
+				Children(func() {
+					ui.Text(pstr).FontSize(10).Mono().Muted()
+				}).Clicked() {
+				openURL("http://localhost:" + pstr)
+			}
+		}
+		if statusActive(st) {
+			if ui.Button("停止").XSmall().Outline().Clicked() {
+				m.eng.Stop(s.ID)
+			}
+			if st == StatusRunning {
+				if ui.Button("重启 " + s.Name).XSmall().Outline().Tooltip("重启当前服务").Children(func() {
+					ui.Text("重启").FontSize(11)
+				}).Clicked() {
+					m.eng.Restart(s.ID)
+				}
+			}
+		} else {
+			if ui.Button("启动").XSmall().Ghost().Color(t.Success).
+				Hover(ui.Look{}.Background(t.Success.WithAlpha(0.12))).
+				Clicked() {
+				m.selectSvc(s.ID)
+				m.requestStart(s)
+			}
+		}
+	})
+	if row.Clicked() {
+		m.selectSvc(s.ID)
+	}
+	ui.ContextMenu(row, func(menu *ui.MenuItems) {
+		if menu.Item("启动").Clicked() {
+			ui.After(func() {
+				m.selectSvc(s.ID)
+				m.requestStart(s)
+			})
+		}
+		if menu.Item("停止").Clicked() {
+			ui.After(func() { m.eng.Stop(s.ID) })
+		}
+		if menu.Item(folderRestartLabel).Checked(s.FolderRestart).Clicked() {
+			ui.After(func() {
+				updated := s
+				updated.FolderRestart = !updated.FolderRestart
+				m.eng.UpdateService(updated)
+			})
+		}
+		if menu.Item("编辑…").Clicked() {
+			ui.After(func() { m.openEdit(s) })
+		}
+		menu.Sub("移动到文件夹", func(to *ui.MenuItems) {
+			cur := normalizeFolder(s.Folder)
+			folders := m.eng.Folders(project)
+			for _, f := range folders {
+				f := f
+				if to.Item(f).Checked(f == cur).Clicked() {
+					ui.After(func() { m.moveServiceToFolder(s, project, f) })
+				}
+			}
+			if len(folders) > 0 {
+				to.Separator()
+			}
+			item := to.Item("移出文件夹").Disabled(cur == "")
+			if item.Clicked() {
+				ui.After(func() { m.moveServiceToFolder(s, project, "") })
+			}
+		})
+		menu.Separator()
+		if menu.Item("打开目录").Clicked() {
+			ui.After(func() { openPath(s.ModuleDir) })
+		}
+		if menu.Item("在 IDEA 中打开").Clicked() {
+			ui.After(func() { openInIDEA(s.ProjectDir) })
+		}
+		if menu.Item("复制启动命令").Clicked() {
+			cmdText := m.eng.startCommandText(s)
+			ui.After(func() { m.copyText(cmdText, "启动命令") })
+		}
+		if menu.Item("复制日志路径").Clicked() {
+			logPath := m.eng.LogPath(s.ID)
+			ui.After(func() { m.copyText(logPath, "日志路径") })
+		}
+		if menu.Item("清空日志").Clicked() {
+			ui.After(func() { m.eng.ClearLog(s.ID) })
+		}
+		menu.Separator()
+		if menu.Item("从列表移除").Destructive().Clicked() {
+			ui.After(func() { m.openRemove(s) })
+		}
+	})
 }
 
 func (m *model) rightPane(t *ui.Theme) {
@@ -1597,9 +2168,6 @@ func (m *model) rightPane(t *ui.Theme) {
 			}
 			if ui.Button("停止").Disabled(!active).Clicked() {
 				m.eng.Stop(svc.ID)
-			}
-			if ui.Button("重启").Disabled(!active).Clicked() {
-				m.eng.Restart(svc.ID)
 			}
 			if ui.Button("编辑").Outline().Clicked() {
 				m.openEdit(svc)
@@ -2062,13 +2630,14 @@ func (m *model) renderEditModal() {
 		Width:       640,
 		Description: "启动时写入 PROFILES_ACTIVE；端口可选，填了会在启动前检测占用。",
 	}, func() {
-		ui.Column().FillWidth().Gap(10).Children(func() {
+		ui.Scroll().FillWidth().MaxHeight(max(64, ui.PageBounds().Height-176)).Scrollbars().PadRight(8).Gap(10).Children(func() {
 			formRow("显示名称", func() {
 				ui.TextField(&m.editSvc.Name, "显示名称", "").Grow(1)
 			})
 			formRow("分组", func() {
 				m.renderGroupField()
 			})
+			ui.Checkbox(&m.editSvc.FolderRestart, folderRestartLabel)
 			formRow("Profile", func() {
 				ui.TextField(&m.editSvc.Profile, "Profile", "dev / uat / fat / pro").Grow(1)
 			})
@@ -2120,6 +2689,7 @@ func (m *model) renderNpmEditModal() {
 			formRow("分组", func() {
 				m.renderGroupField()
 			})
+			ui.Checkbox(&m.editSvc.FolderRestart, folderRestartLabel)
 			formRow("目录", func() {
 				ui.TextField(&m.editSvc.ModuleDir, "目录", "请选择或填写含 package.json 的目录").Grow(1)
 				if ui.Button("选择目录").Outline().Clicked() {
@@ -2252,9 +2822,36 @@ func (m *model) renderRenameModal() {
 	})
 }
 
+func (m *model) renderFolderModal() {
+	title := "新建文件夹"
+	fieldLabel := "文件夹名"
+	if m.folderModalMode == "rename" {
+		title = "重命名文件夹"
+	}
+	ui.Modal(&m.folderModalOpen, title, ui.ModalSpec{
+		Width:       420,
+		Description: "文件夹只在当前项目内生效，服务可在文件夹之间拖动。",
+	}, func() {
+		ui.Column().FillWidth().Gap(8).Children(func() {
+			formRow(fieldLabel, func() {
+				ui.TextField(&m.folderModalText, fieldLabel, "请输入文件夹名称").Grow(1).AutoFocus()
+			})
+		})
+	}, func() {
+		ui.Row().Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button("取消").Outline().Clicked() {
+				m.folderModalOpen = false
+			}
+			if ui.Button("保存").Primary().Clicked() {
+				m.saveFolderModal()
+			}
+		})
+	})
+}
+
 func config() app.Config {
 	return app.Config{
-		Title: "Ignite", Width: 1120, Height: 740, MinWidth: 1000, MinHeight: 560,
+		Title: "Ignite", Width: 1120, Height: 740, MinWidth: 1100, MinHeight: 560,
 		// Winc-style: no native title strip; the sidebar island's header row
 		// sits beside the traffic lights and is the drag region.
 		WindowMode:     app.WindowCustomTitlebar,
@@ -2293,12 +2890,13 @@ func (m *model) existingGroupNames() []string {
 	var discovered []string
 	if m.eng != nil {
 		for _, s := range m.eng.Services() {
-			g := strings.TrimSpace(s.Group)
-			if g == "" || g == "未分组" || present[g] {
-				continue
+			for _, g := range serviceGroupNames(s) {
+				if g == "未分组" || present[g] {
+					continue
+				}
+				present[g] = true
+				discovered = append(discovered, g)
 			}
-			present[g] = true
-			discovered = append(discovered, g)
 		}
 	}
 	seen := map[string]bool{}
@@ -2319,27 +2917,13 @@ func (m *model) existingGroupNames() []string {
 }
 
 func (m *model) renderGroupField() {
-	ui.TextField(&m.editSvc.Group, "分组", "留空为未分组，可输入或从右侧选择").Grow(1)
-	groups := m.existingGroupNames()
-	if len(groups) == 0 {
-		return
-	}
-	btn := ui.Button("选择分组").Outline()
-	if btn.Clicked() {
-		m.editGroupMenu = !m.editGroupMenu
-	}
-	cur := strings.TrimSpace(m.editSvc.Group)
-	ui.Menu(btn, &m.editGroupMenu, func(menu *ui.MenuItems) {
-		menu.Label("现有分组")
-		for _, g := range groups {
-			name := g
-			if menu.Item(name).Checked(name == cur).Clicked() {
-				m.editSvc.Group = name
-			}
-		}
-		menu.Separator()
-		if menu.Item("未分组（清空）").Checked(cur == "").Clicked() {
-			m.editSvc.Group = ""
-		}
-	})
+	tree := ui.Canvas().Tree()
+	base := tree.Feature("ignite-group-picker")
+	m.groupPicker.View(multiselect.Spec{
+		Label:        "分组",
+		Placeholder:  "留空为未分组，可输入选择多个分组",
+		CreatePrefix: "新建分组：",
+		Options:      tree.Sub(base, tree.Name("options")),
+		Removes:      tree.Sub(base, tree.Name("removes")),
+	}).Grow(1)
 }

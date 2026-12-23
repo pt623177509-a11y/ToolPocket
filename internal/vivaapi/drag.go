@@ -5,6 +5,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/uistyle"
 )
 
 // dragTargetKind says what a drop target represents in the interface tree.
@@ -30,6 +31,42 @@ func (m *model) initDrag() {
 	m.dragDrop = m.handleDrop
 	m.drag.OnMove = func(event gfx.PointerEvent) {
 		m.dragLastPoint = gfx.Point{X: event.X, Y: event.Y}
+	}
+}
+
+func (m *model) canDropModule(source, target gfx.ID) bool {
+	if source == target {
+		return false
+	}
+	_, okS := m.moduleTargets[source]
+	_, okT := m.moduleTargets[target]
+	return okS && okT
+}
+
+func (m *model) dropModule(source, target gfx.ID) {
+	srcID, okS := m.moduleTargets[source]
+	dstID, okT := m.moduleTargets[target]
+	if !okS || !okT || srcID == dstID {
+		return
+	}
+	proj := m.ws.ActiveProject()
+	if proj == nil {
+		return
+	}
+	srcIdx, dstIdx := -1, -1
+	for i := range proj.Modules {
+		if proj.Modules[i].ID == srcID {
+			srcIdx = i
+		}
+		if proj.Modules[i].ID == dstID {
+			dstIdx = i
+		}
+	}
+	if srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx {
+		return
+	}
+	if m.ws.MoveModuleTo(srcID, dstID, srcIdx < dstIdx) {
+		m.persist()
 	}
 }
 
@@ -169,22 +206,17 @@ func (m *model) moveRequestDrag(mod *store.Module, reqID string, tgt dragTargetI
 	return false
 }
 
-// paintDropLine draws the insertion line on the request row under the pointer
-// while a drag is in progress.
+// paintDropLine draws the shared insertion line on the request row under the
+// pointer while a drag is in progress.
 func (m *model) paintDropLine(d *ui.DrawContext, targetID gfx.ID, active bool) {
 	if !active || !m.drag.Dragging() || m.drag.Target() != targetID {
 		return
 	}
-	y := d.Rect.Y
-	if m.drag.At().Y >= d.Rect.Y+d.Rect.Height/2 {
-		y = d.Rect.Y + d.Rect.Height - 2
-	}
-	theme := d.Theme
-	d.Canvas.Fill(gfx.Rect{X: d.Rect.X + 2, Y: y, Width: d.Rect.Width - 4, Height: 2}, theme.Primary)
+	uistyle.DrawInsertionLine(d, m.drag.At().Y >= d.Rect.Y+d.Rect.Height/2)
 }
 
-// rootDropZone is the dashed target shown at the bottom while dragging a
-// request, so it can be moved out of a folder back to the module root.
+// rootDropZone is the drop area shown below the tree while dragging a request,
+// so it can be moved out of a folder back to the module root.
 func (m *model) rootDropZone(theme gfx.Theme, mod *store.Module) {
 	if m.draggingRequestID() == "" {
 		return
@@ -192,21 +224,24 @@ func (m *model) rootDropZone(theme gfx.Theme, mod *store.Module) {
 	id := ui.ID()
 	m.dragTargets[id] = dragTargetInfo{kind: dragTargetRoot, moduleID: mod.ID}
 	over := m.drag.Target() == id
-	bg := gfx.Color{}
-	border := theme.Border
 	text := "拖到模块根目录"
+	textColor := theme.MutedForeground
 	if over {
-		bg = theme.Primary.WithAlpha(0.14)
-		border = theme.Primary
 		text = "松开移动到模块根目录"
+		textColor = theme.Primary
 	}
 	zone := ui.Row().FillWidth().Height(34).PadSides(4, 10, 4, 10).Radius(6).Gap(6).Items(ui.Center).
-		Background(bg).Border(1, border).Hit(id, "移到模块根目录").
+		Hit(id, "移到模块根目录").
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
-		ui.Text("↓").FontSize(11).Color(theme.MutedForeground)
-		ui.Text(text).FontSize(12).Color(theme.MutedForeground)
+		ui.Text("↓").FontSize(11).Color(textColor)
+		ui.Text(text).FontSize(12).Color(textColor)
 	})
 	zone.Draw(func(d *ui.DrawContext) {
 		m.dragRects[id] = d.Rect
 	})
+	if over {
+		zone = zone.DrawOver(func(d *ui.DrawContext) {
+			uistyle.DrawInsertionLine(d, true)
+		})
+	}
 }

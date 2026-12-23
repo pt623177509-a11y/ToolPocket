@@ -2,12 +2,16 @@ package pdmaner
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/uistyle"
 )
 
 const pdRevealSlot uint8 = 76
@@ -223,12 +227,12 @@ func (m *Model) filesPane(t gfx.Theme) {
 		m.fileTargets = map[gfx.ID]string{}
 		ui.Scroll().Grow(1).FillWidth().PadSides(6, 6, 8, 6).Gap(1).Scrollbars().Children(func() {
 			if m.proj != nil && m.path == "" {
-				m.fileRow(t, "", "未命名模型", true)
+				m.fileRow(t, "", "未命名模型", true, -1)
 			}
-			for _, fp := range m.fileList {
+			for fi, fp := range m.fileList {
 				fp := fp
 				active := m.proj != nil && m.path == fp
-				m.fileRow(t, fp, displayFileName(fp), active)
+				m.fileRow(t, fp, displayFileName(fp), active, fi)
 			}
 			if len(m.fileList) == 0 && !(m.proj != nil && m.path == "") {
 				ui.Column().Pad(8).Gap(4).Children(func() {
@@ -251,7 +255,7 @@ func displayFileName(path string) string {
 	return base
 }
 
-func (m *Model) fileRow(t gfx.Theme, path, name string, active bool) {
+func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) {
 	bg := gfx.Color{}
 	hoverBg := t.Hover
 	fg := t.Foreground
@@ -282,8 +286,23 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool) {
 	if path != "" {
 		row = row.DragSource(&m.drag).DropTarget(&m.drag, m.canDropFile, m.dropFile)
 		m.fileTargets[hit] = path
-		if m.drag.Dragging() && m.drag.Target() == hit {
-			row = row.Ring(2, t.Primary)
+		dragging := m.drag.Dragging()
+		if dragging && m.drag.Source() == hit {
+			row = row.Opacity(uistyle.DragSourceOpacity)
+		}
+		if dragging && m.drag.Target() == hit {
+			srcPath := m.fileTargets[m.drag.Source()]
+			srcIdx := -1
+			for i, p := range m.fileList {
+				if p == srcPath {
+					srcIdx = i
+					break
+				}
+			}
+			lineBottom := srcIdx >= 0 && srcIdx < order
+			row = row.DrawOver(func(d *ui.DrawContext) {
+				uistyle.DrawInsertionLine(d, lineBottom)
+			})
 		}
 	}
 	if row.Clicked() && path != "" {
@@ -750,7 +769,7 @@ func (m *Model) statCard(t gfx.Theme, label, value string) {
 	})
 }
 
-func (m *Model) colResizeHandles(t gfx.Theme) {
+func (m *Model) colResizeHandles(t gfx.Theme, typeW float32) {
 	type segment struct {
 		w     float32
 		key   string
@@ -759,7 +778,7 @@ func (m *Model) colResizeHandles(t gfx.Theme) {
 	segs := []segment{
 		{m.cols.Key, "key", "字段代码"},
 		{m.cols.Name, "name", "字段名称"},
-		{m.cols.Type, "type", "类型"},
+		{typeW, "type", "类型"},
 		{m.cols.Len, "len", "长度"},
 		{m.cols.Scale, "scale", "小数位"},
 		{m.cols.Check, "", ""},
@@ -851,6 +870,7 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 		})
 		return
 	}
+	typeW := m.typeColumnWidth(t)
 	// One-line-per-field table: the header names each column, rows hold inputs.
 	// The vertical lines in the header are drag handles for column widths.
 	ui.Stack().FillWidth().Height(24).Children(func() {
@@ -860,7 +880,7 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 			}
 			hdr("字段代码", m.cols.Key)
 			hdr("字段名称", m.cols.Name)
-			hdr("类型", m.cols.Type)
+			hdr("类型", typeW)
 			hdr("长度", m.cols.Len)
 			hdr("小数位", m.cols.Scale)
 			ui.Text("主键").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Check).TextCenter()
@@ -873,23 +893,55 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 			hdr("字典", m.cols.Dict)
 			ui.Text("操作").FontSize(10).Bold().Color(t.MutedForeground).Width(m.cols.Action).TextCenter()
 		})
-		m.colResizeHandles(t)
+		m.colResizeHandles(t, typeW)
 	})
 	ui.Column().FillWidth().Gap(2).Children(func() {
 		for _, f := range e.Fields {
 			f := f
 			ui.Key("pdfield:" + f.ID)
-			m.fieldRow(t, e, f)
+			m.fieldRow(t, e, f, typeW)
 		}
 	})
 }
 
-func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field) {
+func (m *Model) typeColumnWidth(t gfx.Theme) float32 {
+	needed := float32(0)
+	if len(m.typeIDs) > 0 {
+		canvas := ui.Canvas()
+		extra := style.SelectDefaultWidth(t.Metrics)
+		for _, id := range m.typeIDs {
+			width := canvas.TextWidthWeight(m.typeShortLabel(id), t.Metrics.FontSizeM, gfx.WeightRegular) + extra
+			if width > needed {
+				needed = width
+			}
+		}
+		needed = float32(math.Ceil(float64(needed)))
+	}
+	m.autoTypeW = needed
+	return max(m.cols.Type, needed)
+}
+
+func (m *Model) typeSelectWidth(t gfx.Theme, label func(string) string, minimum float32) float32 {
+	widest := float32(0)
+	if len(m.typeIDs) > 0 {
+		canvas := ui.Canvas()
+		extra := style.SelectDefaultWidth(t.Metrics)
+		for _, id := range m.typeIDs {
+			width := canvas.TextWidthWeight(label(id), t.Metrics.FontSizeM, gfx.WeightRegular) + extra
+			if width > widest {
+				widest = width
+			}
+		}
+	}
+	return max(minimum, float32(math.Ceil(float64(widest))))
+}
+
+func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field, typeW float32) {
 	ui.Row().FillWidth().PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Children(func() {
 		m.detailTextField(&f.DefKey, "字段代码", "").Width(m.cols.Key)
 		m.detailTextField(&f.DefName, "字段名称", "").Width(m.cols.Name)
 		typeVal := f.BaseType
-		if ui.Select(&typeVal, m.typeIDs, m.typeShortLabel).Label("字段类型").Width(m.cols.Type).Changed() {
+		if ui.Select(&typeVal, m.typeIDs, m.typeShortLabel).Label("字段类型").Width(typeW).Changed() {
 			f.BaseType = typeVal
 			f.Type = m.sqlTypeFor(typeVal)
 			m.markDirty()
@@ -998,7 +1050,7 @@ func (m *Model) domainsDetail(t gfx.Theme) {
 				m.detailTextField(&d.DefKey, "域代码", "域代码").Width(120)
 				m.detailTextField(&d.DefName, "域名称", "域名称").Width(120)
 				typeVal := d.ApplyFor
-				if ui.Select(&typeVal, m.typeIDs, m.typeLabel).Label("适用类型").Width(150).Changed() {
+				if ui.Select(&typeVal, m.typeIDs, m.typeLabel).Label("适用类型").Width(m.typeSelectWidth(t, m.typeLabel, 150)).Changed() {
 					d.ApplyFor = typeVal
 					m.markDirty()
 				}

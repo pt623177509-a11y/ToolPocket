@@ -403,17 +403,26 @@ func (m *Model) dropTool(source, target gfx.ID) {
 		return
 	}
 	item := m.toolList[srcIdx]
+	after := srcIdx < dstIdx
 	m.toolList = append(m.toolList[:srcIdx], m.toolList[srcIdx+1:]...)
-	if srcIdx < dstIdx {
-		dstIdx--
+	insertAt := -1
+	for i, tool := range m.toolList {
+		if tool.id == dstID {
+			insertAt = i
+			break
+		}
 	}
-	if dstIdx < 0 {
-		dstIdx = 0
+	if insertAt < 0 {
+		return
 	}
-	if dstIdx > len(m.toolList) {
-		dstIdx = len(m.toolList)
+	if after {
+		insertAt++
 	}
-	m.toolList = append(m.toolList[:dstIdx], append([]toolDef{item}, m.toolList[dstIdx:]...)...)
+	out := make([]toolDef, 0, len(m.toolList)+1)
+	out = append(out, m.toolList[:insertAt]...)
+	out = append(out, item)
+	out = append(out, m.toolList[insertAt:]...)
+	m.toolList = out
 	m.savePrefs()
 }
 
