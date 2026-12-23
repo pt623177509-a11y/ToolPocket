@@ -171,7 +171,7 @@ func (m *model) vivaapiSettingsView(theme gfx.Theme) {
 			}
 		})
 		ui.Column().Gap(6).Children(func() {
-			if ui.Switch(&m.ws.Settings.ErrorInfoEnabled, "错误返回拼接（500 且返回含 id 时显示查询地址）").Changed() {
+			if ui.Switch(&m.ws.Settings.ErrorInfoEnabled, "错误返回拼接（错误响应含 id 时显示查询地址）").Changed() {
 				m.persist()
 			}
 			ui.Text("错误信息地址前缀（域名与 ID 之间）").Muted().FontSize(12)

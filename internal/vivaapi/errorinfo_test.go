@@ -48,7 +48,7 @@ func TestErrorInfoLink(t *testing.T) {
 	// Turn it on in the settings dialog.
 	clickLabel(t, driver, "设置")
 	clickLabel(t, driver, "VivaAPI")
-	clickLabel(t, driver, "错误返回拼接（500 且返回含 id 时显示查询地址）")
+	clickLabel(t, driver, "错误返回拼接（错误响应含 id 时显示查询地址）")
 	clickLabel(t, driver, "关闭")
 
 	item := m.ws.ActiveRequest()
@@ -76,9 +76,15 @@ func TestErrorInfoLink(t *testing.T) {
 	if got := m.errorInfoURL(r); got != "" {
 		t.Fatalf("missing id produced %q", got)
 	}
-	r.resp.StatusCode = 400
+	// 200 with an error marker (bizError / exception) still counts.
+	r.resp.StatusCode = 200
+	r.resp.Body = []byte(`{"id":"abc","bizError":true}`)
+	if got := m.errorInfoURL(r); got != srv.URL+"/custom/err?id=abc" {
+		t.Fatalf("200 bizError link = %q", got)
+	}
+	// Plain 200 with an id is a normal object, not an error.
 	r.resp.Body = []byte(`{"id":"abc"}`)
 	if got := m.errorInfoURL(r); got != "" {
-		t.Fatalf("non-500 produced %q", got)
+		t.Fatalf("normal 200 produced %q", got)
 	}
 }

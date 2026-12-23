@@ -181,20 +181,26 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 	})
 }
 
-// errorInfoURL builds the error-info query link shown under a 500 response
-// whose body carries an id, when the setting is on.
+// errorInfoURL builds the error-info query link shown under an error response
+// (HTTP 4xx/5xx, or a 200 body marked bizError/exception) whose body carries an
+// id, when the setting is on.
 func (m *model) errorInfoURL(run *requestRun) string {
 	if run == nil || run.resp == nil || !m.ws.Settings.ErrorInfoEnabled {
 		return ""
 	}
 	resp := run.resp
-	if resp.Error != "" || resp.StatusCode != 500 {
+	if resp.Error != "" {
 		return ""
 	}
 	var payload struct {
-		ID string `json:"id"`
+		ID        string `json:"id"`
+		BizError  bool   `json:"bizError"`
+		Exception string `json:"exception"`
 	}
 	if err := json.Unmarshal(resp.Body, &payload); err != nil || strings.TrimSpace(payload.ID) == "" {
+		return ""
+	}
+	if resp.StatusCode < 400 && !payload.BizError && strings.TrimSpace(payload.Exception) == "" {
 		return ""
 	}
 	if resp.Actual == nil {
