@@ -224,6 +224,8 @@ func (m *model) setTab(tab string) {
 func (m *model) config() app.Config {
 	cfg := app.Config{
 		Title:          "ToolPocket",
+		Class:          "io.toolpocket.toolpocket",
+		Icon:           appWindowIcon(),
 		Width:          1360,
 		Height:         900,
 		MinWidth:       1080,
@@ -345,7 +347,14 @@ func tabLabel(tab string) string {
 func (m *model) topTabs(t gfx.Theme) {
 	ui.Row().FillWidth().MarginX(8).MarginTop(8).Height(42).Radius(12).Border(1, t.Border).
 		Background(t.Card).Shadow(gfx.ShadowSM).PadSides(0, 12, 0, 12).Gap(10).Items(ui.Center).Children(func() {
-		ui.Text("ToolPocket").FontSize(13).Bold().Color(t.Foreground)
+		ui.Row().Gap(6).Items(ui.Center).Children(func() {
+			if bm := appLogoBitmap(); bm.Width > 0 {
+				ui.Row().Size(22, 22).Draw(func(d *ui.DrawContext) {
+					d.Canvas.DrawBitmap(bm, d.Rect)
+				})
+			}
+			ui.Text("ToolPocket").FontSize(13).Bold().Color(t.Foreground)
+		})
 		ui.Divider().Height(20)
 		before := m.tab
 		m.tabTargets = map[gfx.ID]string{}

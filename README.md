@@ -89,7 +89,9 @@ assets/
 docs/
   VivaAPI.md        VivaAPI 模块功能说明
 scripts/
-  package.sh       一键打包脚本
+  package.sh       macOS / POSIX 一键打包脚本
+  winpatch/        Windows `.exe` 图标与版本资源嵌入工具（供 `window-build.bat` 调用）
+window-build.bat   Windows 一键编译脚本（无控制台窗口 + 自动嵌入应用图标，输出到 build\）
 build/             打包产物（已被 .gitignore 忽略）
 ```
 
@@ -125,6 +127,13 @@ scripts/package.sh all                     # 一次打包全部
 scripts/package.sh ignite                  # 只打包指定 App（suite/ignite/vivaapi/pdma/history）
 scripts/package.sh suite --sign-identity "Ignite Local Sign"   # 本地固定签名，避免重装后重复授权
 
+# Windows 本地直接编译为无控制台窗口、带应用图标的 GUI 可执行文件（输出到 build\）
+window-build.bat                           # 默认构建合并版 build\toolpocket.exe（自动嵌入瑞士军刀图标）
+window-build.bat all                       # 一次构建全部（toolpocket/ignite/vivaapi/pdma/history）
+window-build.bat ignite                    # 只构建指定 App（toolpocket/suite/ignite/vivaapi/pdma/history）
+# 等价手动命令：
+go build -ldflags "-H=windowsgui" -o build\toolpocket.exe ./cmd/toolpocket
+
 # 跨平台打包（默认 target 为当前系统；macOS 默认 .app）
 go tool viva package -C cmd/ignite --target windows --format zip    # Windows 安装包/zip（nsis/zip）
 go tool viva package -C cmd/ignite --target linux --format tar.gz   # Linux 包（tar.gz/deb/rpm 等）
@@ -145,7 +154,7 @@ go tool viva package -C cmd/ignite --target linux --format tar.gz   # Linux 包�
 - **数据目录**：macOS 且启用 iCloud Drive 时使用 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/`；其他平台（或无 iCloud）回退到 `os.UserConfigDir()/ToolPocket`（Windows `%AppData%\ToolPocket`，Linux `~/.config/ToolPocket`）。`appdir.go` 与 `secrets.go` 中 `~/Library/Application Support` 的写法仅是 `os.UserConfigDir()` 失败时的 macOS 遗留兜底
 - **VivaAPI 保密值**：同样基于 `os.UserConfigDir()`（Windows `%AppData%\VivaAPI`），不访问系统钥匙串
 - **快捷键提示**：快捷键绑定使用 `ui.Primary`（macOS 为 ⌘，Windows/Linux 为 Ctrl），界面提示文案会按系统显示 `⌘` 或 `Ctrl+`；本文档和 `docs/VivaAPI.md` 的快捷键说明仍以 macOS 为例
-- **打包**：`scripts/package.sh` 是 POSIX sh 脚本；`cmd/<app>/viva.toml` 的 `[mac]` 段是 macOS bundle 配置；Windows / Linux 包用 `go tool viva package --target windows|linux`（见上节）
+- **打包**：`scripts/package.sh` 是 POSIX sh 脚本；Windows 下可直接运行根目录的 `window-build.bat` 编译无控制台窗口的 `.exe`（使用 `-ldflags "-H=windowsgui"`）；`cmd/<app>/viva.toml` 的 `[mac]` 段是 macOS bundle 配置；Windows / Linux 安装包可用 `go tool viva package --target windows|linux`（见上节）
 
 ## 快捷键
 

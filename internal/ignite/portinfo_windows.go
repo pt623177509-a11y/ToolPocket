@@ -14,7 +14,7 @@ import (
 // netstatListeners asks netstat for every TCP LISTENING endpoint. No -p
 // filter so IPv6 (TCPv6) listeners are included too.
 func netstatListeners() []netstatListener {
-	out, err := exec.Command("netstat", "-ano").Output()
+	out, err := hideWindow(exec.Command("netstat", "-ano")).Output()
 	if err != nil {
 		return nil
 	}
@@ -38,7 +38,7 @@ func portHolderInfo(port int) PortHolder {
 // processName asks tasklist for the image name of pid (best effort, e.g.
 // "java.exe").
 func processName(pid int) string {
-	out, err := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH").Output()
+	out, err := hideWindow(exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/FO", "CSV", "/NH")).Output()
 	if err != nil {
 		return ""
 	}
