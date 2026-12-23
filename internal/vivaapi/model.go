@@ -92,10 +92,12 @@ type model struct {
 	hlXML  highlightFunc
 	hlHTML highlightFunc
 
-	sideSplit   ui.SplitterState
-	respSplit   ui.SplitterState
-	sideManual  bool
-	sidePosSeen float32
+	sideSplit    ui.SplitterState
+	respSplit    ui.SplitterState
+	sideManual   bool
+	sidePosSeen  float32
+	respPosSeen  float32
+	respSpanSeen float32
 
 	sideTab         string
 	reqTab          string
@@ -103,6 +105,7 @@ type model struct {
 	respTab         string
 	envTab          string
 	ifaceSearch     string
+	moduleSearch    string
 	historySearch   string
 	ifaceFocus      int64
 	ifaceFocusReq   int64
@@ -113,8 +116,19 @@ type model struct {
 
 	collapsed      map[string]bool
 	caseExpanded   map[string]bool
+	caseCollapsed  map[string]string // item ID -> search query during which the user hid auto-shown cases
 	sideAutoKey    string
 	selectedFolder string
+
+	// URL bar state: when the URL starts with a base URL variable
+	// ({{baseUrl}}/path) the editable field holds only the path and the
+	// resolved base URL is shown as a tag.
+	urlEditKey string
+	urlEditURL string
+	urlEdit    string
+	urlPrefix  string
+
+	kvMenus map[string]*bool
 
 	// Locating the active interface in the sidebar: phase 1 measures the row
 	// after switching module, phase 2 scrolls it into view.
@@ -225,6 +239,7 @@ func (m *model) syncUIState() {
 		JSONView:     m.jsonView,
 		SideTab:      m.sideTab,
 		SidebarWidth: m.ws.UI.SidebarWidth,
+		RespHeight:   m.ws.UI.RespHeight,
 		WindowWidth:  m.ws.UI.WindowWidth,
 		WindowHeight: m.ws.UI.WindowHeight,
 	}
@@ -504,6 +519,7 @@ func (m *model) resetRequestView() {
 	m.jsonKey = ""
 	m.jsonRoot = nil
 	m.jsonErr = ""
+	m.urlEditKey = ""
 }
 
 // openRequest focuses the interface tab of a request, opening it when needed.
@@ -1214,6 +1230,10 @@ func (m *model) finishSend(id, method, resolvedURL string, resp httpclient.Respo
 		m.toaster.Show("请求失败", resp.Error, ui.ToastError)
 	}
 	m.persist()
+	// finishSend runs on the window thread through Delivery.Post, which does
+	// not repaint by itself: wake the window so the response and its pretty
+	// view appear as soon as it arrives.
+	m.notify()
 }
 
 func (m *model) activeRun() *requestRun {

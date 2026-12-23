@@ -13,6 +13,40 @@ import (
 	"toolpocket/internal/store"
 )
 
+const (
+	jsonTypeColumnWidth float32 = 96
+	jsonIndexWidth      float32 = 36
+	jsonDeleteWidth     float32 = 40
+	jsonColumnGap       float32 = 4
+	jsonRowPad          float32 = 4
+	jsonIndent          float32 = 14
+	jsonScrollPad       float32 = 6
+	jsonMinValueWidth   float32 = 100
+)
+
+// jsonFieldRoom 返回扣除缩进、类型和操作列后，字段名与值可以共用的宽度。
+func (m *model) jsonFieldRoom(depth int) float32 {
+	return ui.PageBounds().Width - moduleColumnWidth - m.sideSplit.Pos -
+		2*islandPad - 2*islandGap - 2 - 24 - 2*jsonScrollPad -
+		float32(depth)*jsonIndent - 2*jsonRowPad - jsonTypeColumnWidth - jsonDeleteWidth - 3*jsonColumnGap
+}
+
+// jsonKeyWidth 使用输入框实际的等宽字体测量同级字段名，并给值列留出空间。
+func (m *model) jsonKeyWidth(children []*jsonTree, depth int) float32 {
+	theme := ui.PageTheme()
+	style := gfx.TextStyle{Size: theme.Metrics.FontSizeM, Mono: true}
+	padding := 2*theme.Metrics.TextInsetX() + 4
+	limit := max(84, m.jsonFieldRoom(depth)-jsonMinValueWidth)
+	width := float32(84)
+	for _, child := range children {
+		width = max(width, ui.Canvas().TextWidthStyle(child.Key, style)+padding)
+		if width >= limit {
+			return limit
+		}
+	}
+	return width
+}
+
 // jsonNodeTypes are the field types offered by the JSON structure editor.
 var jsonNodeTypes = []string{"string", "integer", "number", "boolean", "object", "array", "null"}
 
@@ -321,31 +355,31 @@ func (m *model) jsonStructureView(theme gfx.Theme, item *store.Item, req *store.
 		})
 		return
 	}
-	ui.Scroll().Grow(1).FillWidth().PadSides(4, 8, 8, 8).Gap(2).Children(func() {
-		ui.Column().Gap(4).Children(func() {
+	ui.Scroll().Grow(1).FillWidth().PadSides(2, jsonScrollPad, jsonScrollPad, jsonScrollPad).Gap(2).Children(func() {
+		ui.Column().Gap(2).Children(func() {
 			muted := theme.MutedForeground
 			switch m.jsonRoot.Kind {
 			case "object":
-				ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(3, 6, 3, 6).PadLeft(22).Children(func() {
-					ui.Text("字段名").FontSize(11).Color(muted).Width(170)
-					ui.Text("类型").FontSize(11).Color(muted).Width(104)
+				ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(jsonIndent + jsonRowPad).Children(func() {
+					ui.Text("字段名").FontSize(11).Color(muted).Width(m.jsonKeyWidth(m.jsonRoot.Children, 1))
+					ui.Text("类型").FontSize(11).Color(muted).Width(jsonTypeColumnWidth)
 					ui.Text("值").FontSize(11).Color(muted).Grow(1)
-					ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
+					ui.Text("操作").FontSize(11).Color(muted).Width(jsonDeleteWidth).TextCenter()
 				})
 			case "array":
-				ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(3, 6, 3, 6).PadLeft(22).Children(func() {
-					ui.Text("索引").FontSize(11).Color(muted).Width(36)
-					ui.Text("类型").FontSize(11).Color(muted).Width(104)
+				ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(jsonIndent + jsonRowPad).Children(func() {
+					ui.Text("索引").FontSize(11).Color(muted).Width(jsonIndexWidth)
+					ui.Text("类型").FontSize(11).Color(muted).Width(jsonTypeColumnWidth)
 					ui.Text("值").FontSize(11).Color(muted).Grow(1)
-					ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
+					ui.Text("操作").FontSize(11).Color(muted).Width(jsonDeleteWidth).TextCenter()
 				})
 			}
-			m.jsonNodeRows(theme, req, m.jsonRoot, 0, nil, -1, true)
+			m.jsonNodeRows(theme, req, m.jsonRoot, 0, nil, -1, true, 0)
 		})
 	})
 }
 
-func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree, depth int, parent *jsonTree, index int, isRoot bool) {
+func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree, depth int, parent *jsonTree, index int, isRoot bool, keyWidth float32) {
 	ui.Key(node.ID)
 	changed := false
 	remove := false
@@ -355,30 +389,48 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 	} else if parent != nil && index%2 == 1 {
 		rowBg = theme.Muted.WithAlpha(0.28)
 	}
-	ui.Row().FillWidth().Gap(6).Items(ui.Start).PadSides(5, 6, 5, 6).PadLeft(float32(depth)*16 + 6).Radius(8).Background(rowBg).Children(func() {
-		if !isRoot && parent != nil {
+	ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(float32(depth)*jsonIndent + jsonRowPad).Radius(6).Background(rowBg).Children(func() {
+		if parent != nil {
 			if parent.Kind == "array" {
-				ui.Text(fmt.Sprintf("[%d]", index)).FontSize(11).Muted().Mono().Width(36)
+				ui.Text(fmt.Sprintf("[%d]", index)).FontSize(11).Muted().Mono().Width(jsonIndexWidth)
 			}
 			if parent.Kind == "object" {
-				keyField := ui.TextField(&node.Key, "字段名", "字段名").Width(170).Mono().Small()
+				keyField := ui.TextField(&node.Key, "字段名", "字段名").Width(keyWidth).Mono().Small()
+				if node.Key != "" {
+					keyField.Tooltip(node.Key)
+				}
 				if keyField.Changed() {
 					changed = true
 				}
 			}
 		}
-		typeSel := ui.Select(&node.Kind, jsonNodeTypes, jsonKindLabel).Width(104).Label("字段类型")
+		typeSel := ui.Select(&node.Kind, jsonNodeTypes, jsonKindLabel).Width(jsonTypeColumnWidth).Label("字段类型")
 		if typeSel.Changed() {
 			normalizeJSONNode(node)
 			changed = true
 		}
 		switch node.Kind {
 		case "string":
-			// A multi-line auto-growing field shows the whole string, wrapped,
-			// instead of clipping it to one line of the row.
-			f := ui.TextArea(&node.Value, "字段值", "文本值").Grow(1).Mono().Small().AutoGrow(8).MinHeight(34).MaxHeight(160)
-			if f.Changed() {
-				changed = true
+			nameWidth := keyWidth
+			if parent != nil && parent.Kind == "array" {
+				nameWidth = jsonIndexWidth
+			}
+			valueRoom := m.jsonFieldRoom(depth) - nameWidth - 2*theme.Metrics.TextInsetX()
+			style := gfx.TextStyle{Size: theme.Metrics.FontSizeM, Mono: true}
+			if !strings.Contains(node.Value, "\n") && ui.Canvas().TextWidthStyle(node.Value, style) <= valueRoom {
+				// A short single-line string is a normal one-row field; a
+				// TextArea would take two rows even for a few characters.
+				f := ui.TextField(&node.Value, "字段值", "文本值").Grow(1).Mono().Small()
+				if f.Changed() {
+					changed = true
+				}
+			} else {
+				// Long or multi-line text shows the whole string, wrapped,
+				// instead of clipping it to one line of the row.
+				f := ui.TextArea(&node.Value, "字段值", "文本值").Grow(1).Mono().Small().AutoGrow(8).MaxHeight(160)
+				if f.Changed() {
+					changed = true
+				}
 			}
 		case "integer":
 			f := ui.TextField(&node.Value, "字段值", "整数，例如 1").Grow(1).Mono().Small()
@@ -430,8 +482,12 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 		return
 	}
 	if node.Kind == "object" || node.Kind == "array" {
+		var childKeyWidth float32
+		if node.Kind == "object" {
+			childKeyWidth = m.jsonKeyWidth(node.Children, depth+1)
+		}
 		for i := range node.Children {
-			m.jsonNodeRows(theme, req, node.Children[i], depth+1, node, i, false)
+			m.jsonNodeRows(theme, req, node.Children[i], depth+1, node, i, false, childKeyWidth)
 		}
 		addLabel := "＋ 添加字段"
 		if node.Kind == "array" {

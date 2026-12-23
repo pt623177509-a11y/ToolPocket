@@ -718,14 +718,10 @@ func (m *Model) overviewDetail(t gfx.Theme) {
 		ui.Text("PDManer " + m.proj.Version).FontSize(11).Muted()
 	})
 	formRow("项目名称", func() {
-		if ui.TextField(&m.proj.Name, "项目名称", "项目名称").Grow(1).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&m.proj.Name, "项目名称", "项目名称").Grow(1)
 	})
 	formRow("描述", func() {
-		if ui.TextField(&m.proj.Describe, "描述", "描述").Grow(1).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&m.proj.Describe, "描述", "描述").Grow(1)
 	})
 	ui.Flow().FillWidth().Gap(12).LineGap(12).Children(func() {
 		m.statCard(t, "数据表", fmt.Sprintf("%d", len(m.proj.Entities)))
@@ -800,14 +796,37 @@ func (m *Model) colResizeHandles(t gfx.Theme) {
 	}
 }
 
+// detailTextField 在初次载入已有值时从头显示，编辑时保留光标位置。
+func (m *Model) detailTextField(value *string, label, placeholder string) ui.Box {
+	type editorState struct {
+		bound  *string
+		synced string
+		field  ui.Field
+	}
+	slot := ui.State[*editorState](label)
+	state := *slot
+	if state == nil || state.bound != value {
+		state = &editorState{bound: value}
+		*slot = state
+	}
+	if state.synced != *value {
+		state.field.SetText(*value)
+		state.field.Select(0, 0)
+		state.synced = *value
+	}
+	box := ui.TextField(&state.field, label, placeholder)
+	if box.Changed() {
+		*value = state.field.Text()
+		state.synced = *value
+		m.markDirty()
+	}
+	return box
+}
+
 func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 	ui.Flow().FillWidth().Gap(8).LineGap(8).Items(ui.Center).Children(func() {
-		if ui.TextField(&e.DefName, "表显示名", "表显示名").Width(220).Changed() {
-			m.markDirty()
-		}
-		if ui.TextField(&e.Comment, "表注释", "表注释").Width(320).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&e.DefName, "表显示名", "表显示名").Width(220)
+		m.detailTextField(&e.Comment, "表注释", "表注释").Width(320)
 		if ui.Button("复制表").XSmall().Outline().Clicked() {
 			id := e.ID
 			ui.After(func() { m.cloneEntity(id) })
@@ -867,28 +886,16 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 
 func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field) {
 	ui.Row().FillWidth().PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Children(func() {
-		if ui.TextField(&f.DefKey, "字段代码", "").Width(m.cols.Key).Changed() {
-			m.markDirty()
-		}
-		if ui.TextField(&f.DefName, "字段名称", "").Width(m.cols.Name).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&f.DefKey, "字段代码", "").Width(m.cols.Key)
+		m.detailTextField(&f.DefName, "字段名称", "").Width(m.cols.Name)
 		typeVal := f.BaseType
 		if ui.Select(&typeVal, m.typeIDs, m.typeShortLabel).Label("字段类型").Width(m.cols.Type).Changed() {
 			f.BaseType = typeVal
 			f.Type = m.sqlTypeFor(typeVal)
 			m.markDirty()
 		}
-		lenVal := string(f.Len)
-		if ui.TextField(&lenVal, "长度", "").Width(m.cols.Len).Changed() {
-			f.Len = JSONText(lenVal)
-			m.markDirty()
-		}
-		scaleVal := string(f.Scale)
-		if ui.TextField(&scaleVal, "小数位", "").Width(m.cols.Scale).Changed() {
-			f.Scale = JSONText(scaleVal)
-			m.markDirty()
-		}
+		m.detailTextField((*string)(&f.Len), "长度", "").Width(m.cols.Len)
+		m.detailTextField((*string)(&f.Scale), "小数位", "").Width(m.cols.Scale)
 		ui.Row().Width(m.cols.Check).Items(ui.Center).Children(func() {
 			if ui.Checkbox(&f.PrimaryKey, "").Label("主键").Changed() {
 				m.markDirty()
@@ -905,12 +912,8 @@ func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field) {
 			}
 		})
 		ui.Text("").Width(m.cols.Spacer)
-		if ui.TextField(&f.DefaultValue, "默认值", "").Width(m.cols.Default).Changed() {
-			m.markDirty()
-		}
-		if ui.TextField(&f.Comment, "字段注释", "").Width(m.cols.Comment).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&f.DefaultValue, "默认值", "").Width(m.cols.Default)
+		m.detailTextField(&f.Comment, "字段注释", "").Width(m.cols.Comment)
 		domVal := f.Domain
 		if ui.Select(&domVal, m.domainIDs, m.domainShortLabel).Label("数据域").Width(m.cols.Domain).Changed() {
 			f.Domain = domVal
@@ -930,15 +933,9 @@ func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field) {
 
 func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
 	ui.Flow().FillWidth().Gap(8).LineGap(8).Items(ui.Center).Children(func() {
-		if ui.TextField(&d.DefKey, "字典代码", "字典代码").Width(140).Changed() {
-			m.markDirty()
-		}
-		if ui.TextField(&d.DefName, "字典名称", "字典名称").Width(140).Changed() {
-			m.markDirty()
-		}
-		if ui.TextField(&d.Intro, "字典说明", "字典说明").Width(220).Changed() {
-			m.markDirty()
-		}
+		m.detailTextField(&d.DefKey, "字典代码", "字典代码").Width(140)
+		m.detailTextField(&d.DefName, "字典名称", "字典名称").Width(140)
+		m.detailTextField(&d.Intro, "字典说明", "字典说明").Width(220)
 		if ui.Button("删除字典").XSmall().DangerOutline().Clicked() {
 			id := d.ID
 			ui.After(func() { m.askDeleteDict(id) })
@@ -963,15 +960,9 @@ func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
 			it := it
 			ui.Key("pditem:" + it.ID)
 			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
-				if ui.TextField(&it.DefKey, "选项代码", "代码").Width(100).Changed() {
-					m.markDirty()
-				}
-				if ui.TextField(&it.DefName, "选项名称", "名称").Width(140).Changed() {
-					m.markDirty()
-				}
-				if ui.TextField(&it.Intro, "选项说明", "说明").Width(200).Changed() {
-					m.markDirty()
-				}
+				m.detailTextField(&it.DefKey, "选项代码", "代码").Width(100)
+				m.detailTextField(&it.DefName, "选项名称", "名称").Width(140)
+				m.detailTextField(&it.Intro, "选项说明", "说明").Width(200)
 				if ui.Checkbox(&it.Enabled, "启用").Changed() {
 					m.markDirty()
 				}
@@ -1004,30 +995,16 @@ func (m *Model) domainsDetail(t gfx.Theme) {
 			d := d
 			ui.Key("pddomain:" + d.ID)
 			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
-				if ui.TextField(&d.DefKey, "域代码", "域代码").Width(120).Changed() {
-					m.markDirty()
-				}
-				if ui.TextField(&d.DefName, "域名称", "域名称").Width(120).Changed() {
-					m.markDirty()
-				}
+				m.detailTextField(&d.DefKey, "域代码", "域代码").Width(120)
+				m.detailTextField(&d.DefName, "域名称", "域名称").Width(120)
 				typeVal := d.ApplyFor
 				if ui.Select(&typeVal, m.typeIDs, m.typeLabel).Label("适用类型").Width(150).Changed() {
 					d.ApplyFor = typeVal
 					m.markDirty()
 				}
-				lenVal := string(d.Len)
-				if ui.TextField(&lenVal, "长度", "长度").Width(64).Changed() {
-					d.Len = JSONText(lenVal)
-					m.markDirty()
-				}
-				scaleVal := string(d.Scale)
-				if ui.TextField(&scaleVal, "小数位", "小数位").Width(72).Changed() {
-					d.Scale = JSONText(scaleVal)
-					m.markDirty()
-				}
-				if ui.TextField(&d.UiHint, "UI提示", "UI提示").Width(150).Changed() {
-					m.markDirty()
-				}
+				m.detailTextField((*string)(&d.Len), "长度", "长度").Width(64)
+				m.detailTextField((*string)(&d.Scale), "小数位", "小数位").Width(72)
+				m.detailTextField(&d.UiHint, "UI提示", "UI提示").Width(150)
 				if ui.Button("删除域").XSmall().DangerOutline().Clicked() {
 					id := d.ID
 					ui.After(func() { m.askDeleteDomain(id) })

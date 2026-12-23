@@ -2991,3 +2991,297 @@ func TestInterfaceSubTabDefaultsAndPerTabMemory(t *testing.T) {
 		t.Fatalf("saved POST tab = %q, want 请求头", got)
 	}
 }
+
+func TestCaseExpandCollapseWhileSearching(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 GET 示例")
+	item := m.ws.ActiveRequest()
+	item.Cases = []store.Case{
+		{ID: "case_ok", Name: "成功", Request: store.Request{
+			Method: "GET", URL: "https://example.test/ok",
+			Body: store.Body{Type: store.BodyNone}, Auth: store.Auth{Type: store.AuthInherit},
+		}},
+	}
+	m.ifaceSearch = "成功"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "用例 成功" }); !ok {
+		t.Fatalf("search did not reveal the matching case: %s", hitLabels(driver))
+	}
+	// The arrow reads 收起用例 while the search auto-expanded the cases; clicking
+	// it must actually hide them instead of marking them expanded.
+	clickLabel(t, driver, "收起用例 GET 示例")
+	if _, ok := findHit(driver, func(l string) bool { return l == "用例 成功" }); ok {
+		t.Fatalf("case stayed expanded after clicking collapse during search: %s", hitLabels(driver))
+	}
+	// Clicking again brings the matching case back.
+	clickLabel(t, driver, "展开用例 GET 示例")
+	if _, ok := findHit(driver, func(l string) bool { return l == "用例 成功" }); !ok {
+		t.Fatalf("case did not expand again: %s", hitLabels(driver))
+	}
+	// Clearing the search clears the temporary suppression.
+	m.ifaceSearch = ""
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "收起用例 GET 示例")
+	if _, ok := findHit(driver, func(l string) bool { return l == "用例 成功" }); ok {
+		t.Fatalf("case did not collapse: %s", hitLabels(driver))
+	}
+}
+
+func TestJSONStringValueUsesOneRowForShortText(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 POST 示例")
+	clickLabel(t, driver, "请求体")
+	clickLabel(t, driver, "结构")
+	item := m.ws.ActiveRequest()
+	item.Request.Body.Raw = "{\"name\":\"VivaAPI\"}"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var h float32
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "字段值" {
+			h = hit.Bounds.Height
+		}
+	}
+	if h == 0 {
+		t.Fatalf("value field missing: %s", hitLabels(driver))
+	}
+	if h > 36 {
+		t.Fatalf("short string value field height = %v, want a single row (about 32)", h)
+	}
+}
+
+func TestBaseURLTagShowsResolvedBaseURL(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 GET 示例")
+	item := m.ws.ActiveRequest()
+	env := m.ws.ActiveEnvironment()
+	env.Vars = []store.Var{{ID: "v1", Key: "baseUrl", Value: "https://api.example.test", Enabled: true}}
+	item.Request.URL = "{{baseUrl}}/users?page=1"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !shows(driver, "https://api.example.test") {
+		t.Fatalf("resolved base URL tag not painted: %v", driver.Snapshot().Labels)
+	}
+	for _, label := range driver.Snapshot().Labels {
+		if strings.Contains(label.Value, "{{baseUrl}}") && strings.Contains(label.Value, "/users") {
+			t.Fatalf("URL field still shows the base URL placeholder: %q", label.Value)
+		}
+	}
+	if !shows(driver, "/users?page=1") {
+		t.Fatalf("URL field should show the path only: %v", driver.Snapshot().Labels)
+	}
+	typeInto(t, driver, "URL", "/orders?page=2")
+	if item.Request.URL != "{{baseUrl}}/orders?page=2" {
+		t.Fatalf("editing path changed URL to %q", item.Request.URL)
+	}
+	// Typing a full URL replaces the base URL prefix and hides the tag.
+	typeInto(t, driver, "URL", "https://other.test/x")
+	if item.Request.URL != "https://other.test/x" {
+		t.Fatalf("full URL edit = %q", item.Request.URL)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if shows(driver, "https://api.example.test") {
+		t.Fatalf("base URL tag should disappear after typing a full URL: %v", driver.Snapshot().Labels)
+	}
+}
+
+func TestHeaderKeyCommonChoices(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 GET 示例")
+	clickLabel(t, driver, "请求头")
+	item := m.ws.ActiveRequest()
+	item.Request.Headers = []store.KV{{ID: "h1", Key: "", Value: "", Enabled: true}}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, hit := range driver.Snapshot().Hits {
+		if strings.Contains(hit.Label, "选择常用请求头") {
+			found = true
+			if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("header name dropdown action missing: %s", hitLabels(driver))
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "Authorization")
+	if len(item.Request.Headers) != 1 || item.Request.Headers[0].Key != "Authorization" {
+		t.Fatalf("picking a common header did not set the key: %+v", item.Request.Headers)
+	}
+	// The key field still accepts free manual input.
+	typeInto(t, driver, "请求头名", "X-Custom-Header")
+	if item.Request.Headers[0].Key != "X-Custom-Header" {
+		t.Fatalf("manual header key edit failed: %+v", item.Request.Headers)
+	}
+}
+
+func TestModuleBarSearchesAllModulesAndJumps(t *testing.T) {
+	m, driver := openApp(t)
+	proj := m.ws.ActiveProject()
+	second := m.ws.AddModule("用户模块")
+	folder := m.ws.AddFolder(second.ID, "", "后台")
+	item := m.ws.AddRequest(second.ID, folder.ID, "查询用户列表")
+	item.Request.URL = "https://example.test/users"
+	m.collapsed[folder.ID] = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	typeInto(t, driver, "搜索全部接口", "查询用户")
+	if _, ok := findHit(driver, func(l string) bool { return l == "搜索结果 查询用户列表" }); !ok {
+		t.Fatalf("module search did not find interface across modules: %s", hitLabels(driver))
+	}
+	if !shows(driver, "用户模块") {
+		t.Fatalf("search result should show its module: %v", driver.Snapshot().Labels)
+	}
+	clickLabel(t, driver, "搜索结果 查询用户列表")
+	if m.ws.ActiveModuleID != second.ID {
+		t.Fatalf("jump did not switch module: %q want %q", m.ws.ActiveModuleID, second.ID)
+	}
+	if m.ws.ActiveTabID() != item.ID || m.ws.ActiveRequest() == nil || m.ws.ActiveRequest().ID != item.ID {
+		t.Fatalf("jump did not open the interface tab: %+v", m.ws.CurrentTab())
+	}
+	if m.collapsed[folder.ID] {
+		t.Fatal("jump did not expand the folder holding the interface")
+	}
+	if m.moduleSearch != "" || m.ifaceSearch != "" {
+		t.Fatalf("search boxes not cleared after jump: module=%q iface=%q", m.moduleSearch, m.ifaceSearch)
+	}
+	if project := m.ws.ActiveProject(); project == nil || project.ID != proj.ID {
+		t.Fatal("jump changed project unexpectedly")
+	}
+}
+
+func TestJSONStructureRowsCompactAndKeyWidthAdapts(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 POST 示例")
+	clickLabel(t, driver, "请求体")
+	clickLabel(t, driver, "结构")
+	item := m.ws.ActiveRequest()
+	item.Request.Body.Raw = `{"id":"1","a_very_long_field_name_for_width":"2"}`
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var keys []gfx.Rect
+	var values []gfx.Rect
+	for _, h := range driver.Snapshot().Hits {
+		switch h.Label {
+		case "字段名":
+			keys = append(keys, h.Bounds)
+		case "字段值":
+			values = append(values, h.Bounds)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("key fields = %d: %s", len(keys), hitLabels(driver))
+	}
+	if keys[0].Width != keys[1].Width {
+		t.Fatalf("sibling key fields misaligned: %v vs %v", keys[0].Width, keys[1].Width)
+	}
+	longWidth := keys[0].Width
+	if longWidth <= 170 {
+		t.Fatalf("长字段名未获得额外的空间：%v", longWidth)
+	}
+	if len(values) != 2 || values[0].Height > 36 {
+		t.Fatalf("compact value field heights = %+v", values)
+	}
+	if values[0].Y-values[0].Height > 0 && len(values) == 2 && values[1].Y-values[0].Y > 48 {
+		t.Fatalf("rows are not compact: first Y=%v second Y=%v", values[0].Y, values[1].Y)
+	}
+	// A short key alone gets a narrower column.
+	item.Request.Body.Raw = `{"id":"1"}`
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	shortKey := hitBounds(t, driver, "字段名")
+	if shortKey.Width >= longWidth {
+		t.Fatalf("短字段名列未缩窄：%v >= %v", shortKey.Width, longWidth)
+	}
+}
+
+func TestResponsePaneHeightIsRemembered(t *testing.T) {
+	m, driver := openApp(t)
+	b := hitBounds(t, driver, "调整请求与响应的高度")
+	x, y := b.X+b.Width/2, b.Y+b.Height/2
+	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(x, y+170); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(x, y+170, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	pos := m.respSplit.Pos
+	if pos <= 500 {
+		t.Fatalf("拖动未移动分隔条：%v", pos)
+	}
+	if err := driver.Resize(1320, 640); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.respSplit.Pos >= pos {
+		t.Fatalf("缩小窗口未触发分隔条限位：%v >= %v", m.respSplit.Pos, pos)
+	}
+	config(m).OnClosed()
+	reloaded := newModel(m.path, store.NewMemorySecrets())
+	if reloaded.respSplit.Pos != pos {
+		t.Fatalf("重启恢复的位置为 %v，应为拖动后的 %v", reloaded.respSplit.Pos, pos)
+	}
+}
+
+func TestPinnedSMSRequestShowsLongJSONFieldName(t *testing.T) {
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	item := m.ws.AddRequest(mod.ID, "", "短信接口")
+	key := "recipientPhoneNumberWithCountryCode"
+	item.Request.Method = "POST"
+	item.Request.Body = store.Body{Type: store.BodyJSON, Raw: fmt.Sprintf(`{"%s":"123"}`, key)}
+	m.openRequest(item.ID)
+	m.pinTab(item.ID, true)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "接口 GET 示例")
+	clickLabel(t, driver, "标签 短信接口")
+	clickLabel(t, driver, "结构")
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == key {
+			if label.Clipped && float32(len(key))*label.CellWidth > label.Clip.Width {
+				t.Fatalf("字段名被截断：文本宽度 %.1f，输入框内容宽度 %.1f", float32(len(key))*label.CellWidth, label.Clip.Width)
+			}
+			return
+		}
+	}
+	t.Fatal("未找到短信接口的字段名")
+}

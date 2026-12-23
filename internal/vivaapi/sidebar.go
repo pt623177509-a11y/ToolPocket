@@ -24,16 +24,29 @@ var locateIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.J
 	gfx.MoveTo(12, 13), gfx.LineTo(12.01, 13),
 }}
 
+var searchIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(16, 10), gfx.CubicTo(16, 13.31, 13.31, 16, 10, 16),
+	gfx.CubicTo(6.69, 16, 4, 13.31, 4, 10), gfx.CubicTo(4, 6.69, 6.69, 4, 10, 4),
+	gfx.CubicTo(13.31, 4, 16, 6.69, 16, 10),
+	gfx.MoveTo(20, 20), gfx.LineTo(15.2, 15.2),
+}}
+
+var clearIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(7, 7), gfx.LineTo(17, 17),
+	gfx.MoveTo(17, 7), gfx.LineTo(7, 17),
+}}
+
 func (m *model) moduleBar(theme gfx.Theme) {
 	ui.Column().Width(moduleColumnWidth).FillHeight().MarginRight(islandGap).Radius(islandRadius).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).Clip().PadY(10).Children(func() {
 		// Brand header.
-		ui.Row().FillWidth().PadSides(4, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
-			ui.Column().Size(26, 26).Radius(8).Items(ui.Center).Justify(ui.Center).Background(theme.Primary).Children(func() {
-				ui.Text("V").FontSize(14).Bold().Color(theme.PrimaryForeground)
+		ui.Row().FillWidth().PadSides(4, 12, 10, 12).Gap(9).Items(ui.Center).Children(func() {
+			ui.Column().Size(28, 28).Radius(9).Items(ui.Center).Justify(ui.Center).
+				Gradient(ui.ToBottomRight, theme.Primary, m.accentSoft(0.55)).Children(func() {
+				ui.Text("V").FontSize(15).Bold().Color(theme.PrimaryForeground)
 			})
-			ui.Column().Grow(1).Children(func() {
-				ui.Text("VivaAPI").FontSize(14).Bold()
-				ui.Text("API Workspace").FontSize(10).Color(theme.MutedForeground)
+			ui.Column().Grow(1).Gap(1).Children(func() {
+				ui.Text("VivaAPI").FontSize(15).Bold()
+				ui.Text("API Workspace").FontSize(9).Color(theme.MutedForeground)
 			})
 			if ui.Button("定位接口").Small().Ghost().Icon(locateIcon).IconOnly().
 				Disabled(m.ws.ActiveRequest() == nil).
@@ -47,24 +60,41 @@ func (m *model) moduleBar(theme gfx.Theme) {
 			if p := m.ws.ActiveProject(); p != nil {
 				projectName = p.Name
 			}
-			btn := ui.Button("当前项目").Children(func() {
-				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-					ui.Text("项目").FontSize(10).Color(theme.MutedForeground)
-					ui.Text(projectName).FontSize(13).Bold().Grow(1).Ellipsis()
-					ui.Text("▾").FontSize(11).Color(theme.MutedForeground)
+			btn := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(8).Items(ui.Center).
+				Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.35)).Transition().
+				Hover(ui.Look{}.Background(theme.Hover)).
+				Hit(ui.ID(), "当前项目").Tooltip("管理项目：切换、新建、重命名、排序、删除").Children(func() {
+				ui.Row().Size(22, 22).Radius(6).Shrink(0).Items(ui.Center).Justify(ui.Center).
+					Background(m.accentSoft(0.16)).Children(func() {
+					ui.Text(firstRune(projectName)).FontSize(11).Bold().Color(m.accentText())
 				})
-			}).Small().Outline().FillWidth().Tooltip("管理项目：切换、新建、重命名、排序、删除")
+				ui.Column().Grow(1).Gap(0).Children(func() {
+					ui.Text("项目").FontSize(9).Color(theme.MutedForeground)
+					ui.Text(projectName).FontSize(12).Bold().Ellipsis()
+				})
+				ui.Text("▾").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+			})
 			if btn.Clicked() {
 				m.projectMenuOpen = !m.projectMenuOpen
 			}
 			m.projectMenu(theme, btn)
 		})
+		// Search across every interface of all modules in the project.
+		ui.Row().FillWidth().PadSides(0, 10, 8, 10).Children(func() {
+			search := ui.TextField(&m.moduleSearch, "搜索全部接口", "搜索全部接口").Small().Grow(1).Icon(searchIcon)
+			if search.Action(clearIcon, "清除搜索").ActionClicked() {
+				m.moduleSearch = ""
+			}
+		})
+		if query := strings.TrimSpace(m.moduleSearch); query != "" {
+			m.moduleSearchResults(theme, query)
+		}
 		// Section heading with the module management menu.
-		ui.Row().FillWidth().PadSides(8, 14, 2, 10).Gap(6).Items(ui.Center).Children(func() {
-			ui.Text("模块").FontSize(11).Bold().Color(theme.MutedForeground)
+		ui.Row().FillWidth().PadSides(8, 14, 4, 10).Gap(6).Items(ui.Center).Children(func() {
+			ui.Text("模块").FontSize(10).Bold().Color(theme.MutedForeground)
 			if proj := m.ws.ActiveProject(); proj != nil && len(proj.Modules) > 0 {
-				ui.Row().PadSides(1, 7, 1, 7).Radius(8).Background(m.accentSoft(0.14)).Children(func() {
-					ui.Text(fmt.Sprintf("%d", len(proj.Modules))).FontSize(10).Bold().Color(m.accentText())
+				ui.Row().PadSides(1, 6, 1, 6).Radius(8).Background(m.accentSoft(0.14)).Children(func() {
+					ui.Text(fmt.Sprintf("%d", len(proj.Modules))).FontSize(9).Bold().Color(m.accentText())
 				})
 			}
 			ui.Spacer()
@@ -83,7 +113,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 				ui.Text("点击下方按钮新建").FontSize(11).Color(theme.MutedForeground)
 			})
 		} else {
-			ui.Scroll().Grow(1).Gap(2).PadSides(4, 10, 4, 10).Children(func() {
+			ui.Scroll().Grow(1).Gap(2).PadSides(0, 10, 4, 10).Children(func() {
 				for i := range proj.Modules {
 					mod := &proj.Modules[i]
 					ui.Key(mod.ID)
@@ -94,13 +124,20 @@ func (m *model) moduleBar(theme gfx.Theme) {
 					if selected {
 						bg = m.accentSoft(0.14)
 						fg = m.accentText()
-						hoverBg = m.accentSoft(0.22)
+						hoverBg = m.accentSoft(0.2)
 					}
 					modID, modName := mod.ID, mod.Name
-					row := ui.Row().FillWidth().PadSides(7, 10, 7, 10).Radius(8).Gap(6).Items(ui.Center).
-						Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).
-						Hit(ui.ID(), "模块 "+modName).Children(func() {
-						text := ui.Paragraph(modName, 3).FontSize(13).Color(fg).Grow(1)
+					row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(7).Items(ui.Center).
+						Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg))
+					if selected {
+						row = row.Border(1, m.accentSoft(0.3))
+					}
+					row = row.Hit(ui.ID(), "模块 "+modName).Children(func() {
+						ui.Row().Size(20, 20).Radius(5).Shrink(0).Items(ui.Center).Justify(ui.Center).
+							Background(theme.Muted.WithAlpha(0.6)).Children(func() {
+							ui.Text(firstRune(modName)).FontSize(10).Bold().Color(fg)
+						})
+						text := ui.Paragraph(modName, 3).FontSize(12).Color(fg).Grow(1)
 						if selected {
 							text = text.Weight(600)
 						}
@@ -130,6 +167,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 				}
 			})
 		}
+		ui.Divider().MarginX(10).MarginBottom(2)
 		ui.Row().FillWidth().PadSides(8, 10, 4, 10).Children(func() {
 			if ui.Button("新建模块").Children(func() {
 				ui.Text("＋ 新建模块").FontSize(12).Color(m.accentText())
@@ -140,6 +178,143 @@ func (m *model) moduleBar(theme gfx.Theme) {
 	})
 }
 
+// moduleSearchResult is one interface matched by the module bar search.
+type moduleSearchResult struct {
+	module *store.Module
+	item   *store.Item
+	path   string
+}
+
+// searchModuleRequests finds interfaces in every module of the active project
+// whose name, method, URL or folder path matches query.
+func (m *model) searchModuleRequests(query string) []moduleSearchResult {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil
+	}
+	proj := m.ws.ActiveProject()
+	if proj == nil {
+		return nil
+	}
+	var out []moduleSearchResult
+	for mi := range proj.Modules {
+		mod := &proj.Modules[mi]
+		for i := range mod.Items {
+			it := &mod.Items[i]
+			if it.Kind != store.KindRequest || it.Request == nil {
+				continue
+			}
+			path := moduleFolderPath(mod, it)
+			hay := strings.ToLower(it.Name + " " + it.Request.Method + " " + it.Request.URL + " " + path)
+			if strings.Contains(hay, q) {
+				out = append(out, moduleSearchResult{module: mod, item: it, path: path})
+			}
+		}
+	}
+	return out
+}
+
+func moduleFolderPath(mod *store.Module, it *store.Item) string {
+	var names []string
+	for parentID := it.ParentID; parentID != ""; {
+		parent := mod.FindItem(parentID)
+		if parent == nil || parent.ParentID == parentID {
+			break
+		}
+		names = append([]string{parent.Name}, names...)
+		parentID = parent.ParentID
+	}
+	return strings.Join(names, " / ")
+}
+
+func (m *model) moduleSearchResults(theme gfx.Theme, query string) {
+	results := m.searchModuleRequests(query)
+	ui.Row().FillWidth().PadSides(10, 14, 4, 14).Gap(6).Items(ui.Center).Children(func() {
+		ui.Text(fmt.Sprintf("搜索到 %d 个接口", len(results))).FontSize(10).Color(theme.MutedForeground).Grow(1).Ellipsis()
+		if len(results) > 0 {
+			if ui.Button("清除").XSmall().Ghost().Clicked() {
+				m.moduleSearch = ""
+			}
+		}
+	})
+	if len(results) == 0 {
+		ui.Column().PadSides(4, 14, 8, 14).Children(func() {
+			ui.Text("没有匹配的接口").FontSize(11).Color(theme.MutedForeground)
+		})
+		return
+	}
+	const maxShown = 30
+	shown := results
+	if len(shown) > maxShown {
+		shown = shown[:maxShown]
+	}
+	h := float32(len(shown))*40 + 12
+	if h > 240 {
+		h = 240
+	}
+	ui.Scroll().Height(h).Gap(2).PadSides(4, 10, 6, 10).Children(func() {
+		for _, r := range shown {
+			mod, it := r.module, r.item
+			ui.Key("gsearch-" + it.ID)
+			method := "GET"
+			if it.Request != nil {
+				method = it.Request.Method
+			}
+			sub := mod.Name
+			if r.path != "" {
+				sub += " / " + r.path
+			}
+			row := ui.Row().FillWidth().PadSides(4, 6, 4, 6).Radius(7).Gap(6).Items(ui.Center).
+				Transition().Hover(ui.Look{}.Background(theme.Hover)).
+				Hit(ui.ID(), "搜索结果 "+it.Name).Tooltip(mod.Name + " · " + it.Name + "\n" + it.Request.URL).Children(func() {
+				methodBadgeSized(method, theme, 30, 14, 8)
+				ui.Column().Grow(1).Gap(0).Children(func() {
+					ui.Text(it.Name).FontSize(11).Grow(1).Ellipsis()
+					ui.Text(sub).FontSize(9).Color(theme.MutedForeground).Grow(1).Ellipsis()
+				})
+			})
+			if row.Clicked() {
+				m.jumpToModuleRequest(it.ID)
+			}
+		}
+	})
+}
+
+// jumpToModuleRequest switches to the module and folder holding itemID, opens
+// the interface and scrolls it into view in the sidebar.
+func (m *model) jumpToModuleRequest(itemID string) {
+	mod, target := m.ws.FindItem(itemID)
+	if mod == nil || target == nil || target.Kind != store.KindRequest {
+		return
+	}
+	for pi := range m.ws.Projects {
+		for mi := range m.ws.Projects[pi].Modules {
+			if m.ws.Projects[pi].Modules[mi].ID == mod.ID {
+				m.ws.ActiveProjectID = m.ws.Projects[pi].ID
+				break
+			}
+		}
+	}
+	m.ws.ActiveModuleID = mod.ID
+	m.selectedFolder = ""
+	m.moduleSearch = ""
+	m.projectMenuOpen = false
+	m.moduleMenuOpen = false
+	if m.sideTab != "接口" {
+		m.sideTab = "接口"
+	}
+	m.ifaceSearch = ""
+	for parentID := target.ParentID; parentID != ""; {
+		delete(m.collapsed, parentID)
+		_, parent := m.ws.FindItem(parentID)
+		if parent == nil || parent.ParentID == parentID {
+			break
+		}
+		parentID = parent.ParentID
+	}
+	m.openRequest(target.ID)
+	m.locateActiveRequest()
+}
 func (m *model) sidebar(theme gfx.Theme) {
 	m.autoFitSidebar()
 	ui.Column().Width(m.sideSplit.Pos).FillHeight().Radius(islandRadius).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).Clip().Children(func() {
@@ -194,6 +369,9 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 			return
 		}
 		query := strings.TrimSpace(m.ifaceSearch)
+		if query == "" && len(m.caseCollapsed) > 0 {
+			m.caseCollapsed = map[string]string{}
+		}
 		vis := computeVisible(mod, query)
 		if len(mod.Children("")) == 0 {
 			if query != "" {
@@ -323,7 +501,7 @@ func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, d
 		} else {
 			ui.Column().Gap(1).FillWidth().Children(func() {
 				m.requestRow(theme, mod, it, depth, query)
-				autoCases := query != "" && caseMatchesQuery(it, query)
+				autoCases := query != "" && m.caseCollapsed[it.ID] != query && caseMatchesQuery(it, query)
 				if len(it.Cases) > 0 && (m.caseExpanded[it.ID] || autoCases) {
 					m.caseRows(theme, it, depth+1, query)
 				}
@@ -438,7 +616,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		rowOpacity = 0.45
 	}
 	hasCases := len(item.Cases) > 0
-	autoCases := query != "" && caseMatchesQuery(item, query)
+	autoCases := query != "" && m.caseCollapsed[item.ID] != query && caseMatchesQuery(item, query)
 	casesExpanded := m.caseExpanded[item.ID] || autoCases
 	arrowToggled := false
 	var rowRect gfx.Rect
@@ -463,11 +641,13 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 				ui.Text(arrow).FontSize(11).Color(theme.MutedForeground).TextCenter()
 			})
 			if arrowBox.Clicked() {
-				if autoCases && !m.caseExpanded[item.ID] {
-					m.caseExpanded[item.ID] = true
-				} else if m.caseExpanded[item.ID] {
+				if casesExpanded {
 					delete(m.caseExpanded, item.ID)
+					if autoCases {
+						m.caseCollapsed[item.ID] = query
+					}
 				} else {
+					delete(m.caseCollapsed, item.ID)
 					m.caseExpanded[item.ID] = true
 				}
 				arrowToggled = true

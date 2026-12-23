@@ -50,6 +50,7 @@ type UIState struct {
 	JSONView     string            `json:"jsonView,omitempty"`
 	SideTab      string            `json:"sideTab,omitempty"`
 	SidebarWidth float32           `json:"sidebarWidth,omitempty"`
+	RespHeight   float32           `json:"respHeight,omitempty"`
 	WindowWidth  int               `json:"windowWidth,omitempty"`
 	WindowHeight int               `json:"windowHeight,omitempty"`
 }

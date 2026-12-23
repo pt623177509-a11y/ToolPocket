@@ -100,22 +100,24 @@ func newModel(path string, sec store.SecretStore) *model {
 		uiState.SideTab = "接口"
 	}
 	m := &model{
-		ws:           ws,
-		path:         path,
-		secrets:      sec,
-		client:       httpclient.NewClient(),
-		collapsed:    map[string]bool{},
-		caseExpanded: map[string]bool{},
-		runs:         map[string]*requestRun{},
-		cancels:      map[string]contextCancel{},
-		reqTab:       uiState.ReqTab,
-		respTab:      uiState.RespTab,
-		sideTab:      uiState.SideTab,
-		envTab:       "环境",
-		jsonView:     uiState.JSONView,
-		theme:        gfx.LightTheme(),
-		sideSplit:    ui.SplitterState{Pos: 280},
-		respSplit:    ui.SplitterState{Pos: 360},
+		ws:            ws,
+		path:          path,
+		secrets:       sec,
+		client:        httpclient.NewClient(),
+		collapsed:     map[string]bool{},
+		caseExpanded:  map[string]bool{},
+		caseCollapsed: map[string]string{},
+		kvMenus:       map[string]*bool{},
+		runs:          map[string]*requestRun{},
+		cancels:       map[string]contextCancel{},
+		reqTab:        uiState.ReqTab,
+		respTab:       uiState.RespTab,
+		sideTab:       uiState.SideTab,
+		envTab:        "环境",
+		jsonView:      uiState.JSONView,
+		theme:         gfx.LightTheme(),
+		sideSplit:     ui.SplitterState{Pos: 280},
+		respSplit:     ui.SplitterState{Pos: 360},
 	}
 	if w := ws.UI.SidebarWidth; w >= 190 && w <= 540 {
 		m.sideSplit.Pos = w
@@ -123,6 +125,9 @@ func newModel(path string, sec store.SecretStore) *model {
 		m.sideManual = true
 	} else {
 		m.sidePosSeen = m.sideSplit.Pos
+	}
+	if h := ws.UI.RespHeight; h >= minRequestPaneHeight {
+		m.respSplit.Pos = h
 	}
 	m.saver = newSaver(path, sec)
 	m.saver.onErr = func(err error) {

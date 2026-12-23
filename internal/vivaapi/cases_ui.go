@@ -30,7 +30,16 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 	if item == nil || len(item.Cases) == 0 {
 		return
 	}
-	ui.Column().Gap(1).FillWidth().Children(func() {
+	ui.Column().Gap(1).FillWidth().PadTop(3).PadBottom(5).Draw(func(d *ui.DrawContext) {
+		// A guide line under the interface's disclosure arrow makes the cases
+		// read as belonging to that interface instead of as sibling rows.
+		x := float32(depth-1)*14 + 15
+		top := d.Rect.Y + 2
+		h := d.Rect.Height - 7
+		if h > 0 {
+			d.Canvas.Fill(gfx.Rect{X: d.Rect.X + x, Y: top, Width: 1.5, Height: h}, theme.Border)
+		}
+	}).Children(func() {
 		for i := range item.Cases {
 			cs := &item.Cases[i]
 			if strings.TrimSpace(query) != "" && !caseMatches(cs, query) {

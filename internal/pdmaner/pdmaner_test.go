@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -465,6 +466,88 @@ func TestTabContextCloseActions(t *testing.T) {
 	m.closeOtherTabs(view)
 	if len(m.tabs) != 2 || m.tabs[1].Kind != selView || m.activeTabRef().Kind != selView {
 		t.Fatalf("close others on view: %+v active=%d", m.tabs, m.activeTab)
+	}
+}
+
+func TestLongDetailFieldsStartAtBeginning(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	longText := "开头" + strings.Repeat("较长的内容", 20) + "末尾"
+	longNumber := JSONText(strings.Repeat("1234567890", 4))
+	e := m.proj.Entities[0]
+	f := e.Fields[0]
+	e.DefName, e.Comment = longText, longText
+	f.DefKey, f.DefName, f.DefaultValue, f.Comment = longText, longText, longText, longText
+	f.Len, f.Scale = longNumber, longNumber
+	d := m.proj.Dicts[0]
+	d.DefKey, d.DefName, d.Intro = longText, longText, longText
+	item := d.Items[0]
+	item.DefKey, item.DefName, item.Intro = longText, longText, longText
+	domain := m.proj.Domains[0]
+	domain.DefKey, domain.DefName, domain.UiHint = longText, longText, longText
+	domain.Len, domain.Scale = longNumber, longNumber
+	m.proj.Name, m.proj.Describe = longText, longText
+
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	findField := func(label string) (gfx.Hit, float32) {
+		t.Helper()
+		snapshot := driver.Snapshot()
+		for i, h := range snapshot.Hits {
+			if !h.IsLabel && h.Label == label {
+				if text, ok := snapshot.HitTextAt(i); ok {
+					return h, text.Scroll
+				}
+			}
+		}
+		t.Fatalf("找不到文本框 %q", label)
+		return gfx.Hit{}, 0
+	}
+	for _, tc := range []struct {
+		kind, id string
+		labels   []string
+	}{
+		{selOverview, "", []string{"项目名称", "描述"}},
+		{selEntity, e.ID, []string{"表显示名", "表注释", "字段代码", "字段名称", "长度", "小数位", "默认值", "字段注释"}},
+		{selDict, d.ID, []string{"字典代码", "字典名称", "字典说明", "选项代码", "选项名称", "选项说明"}},
+		{selDomains, "", []string{"域代码", "域名称", "长度", "小数位", "UI提示"}},
+		{selEntity, e.ID, []string{"表注释", "字段注释"}},
+	} {
+		m.openTab(tc.kind, tc.id)
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range tc.labels {
+			if _, scroll := findField(label); scroll != 0 {
+				t.Errorf("%s 的 %q 初次显示应从开头开始，滚动偏移=%v", tc.kind, label, scroll)
+			}
+		}
+	}
+
+	hit, _ := findField("表注释")
+	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	end := len([]rune(longText))
+	if err := driver.SelectText(end, end); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"甲", "乙"} {
+		if err := driver.Type(suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.Comment != longText+"甲乙" || !m.dirty {
+		t.Fatal("连续编辑应保留光标位置，并将修改写回表注释")
+	}
+	if _, scroll := findField("表注释"); scroll <= 0 {
+		t.Fatal("编辑时应仍能横向滚动到末尾")
 	}
 }
 

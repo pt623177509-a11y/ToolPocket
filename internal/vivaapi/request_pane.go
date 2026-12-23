@@ -39,6 +39,14 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			})
 		}
 		// URL row.
+		baseToken, baseName, baseRest := splitBaseURLPrefix(req.URL)
+		tabKey := m.activeTabKey()
+		if m.urlEditKey != tabKey || m.urlEditURL != req.URL || m.urlPrefix != baseToken {
+			m.urlEditKey = tabKey
+			m.urlEditURL = req.URL
+			m.urlPrefix = baseToken
+			m.urlEdit = baseRest
+		}
 		ui.Row().FillWidth().PadSides(10, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
 			methods := httpclient.Methods()
 			if req.Method != "" && !containsString(methods, req.Method) {
@@ -54,18 +62,53 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 				}
 				m.persist()
 			}
-			urlField := ui.TextField(&req.URL, "URL", "输入请求 URL，或粘贴 cURL 命令").Grow(1).Mono()
+			if baseToken != "" {
+				m.baseURLTag(theme, baseName)
+			}
+			urlPlaceholder := "输入请求 URL，或粘贴 cURL 命令"
+			if baseToken != "" {
+				urlPlaceholder = "输入接口路径，例如 /users/1"
+			}
+			urlField := ui.TextField(&m.urlEdit, "URL", urlPlaceholder).Grow(1).Mono()
 			if urlField.Changed() {
-				trimmed := strings.TrimSpace(req.URL)
-				if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, "curl ") || strings.HasPrefix(lower, "curl.exe ") {
+				prefixBefore := m.urlPrefix
+				typed := m.urlEdit
+				trimmed := strings.TrimSpace(typed)
+				lower := strings.ToLower(trimmed)
+				if strings.HasPrefix(lower, "curl ") || strings.HasPrefix(lower, "curl.exe ") {
+					m.urlPrefix = ""
+					req.URL = trimmed
+					m.urlEdit = trimmed
+					m.urlEditURL = trimmed
 					if !m.pasteCurlInto(item, trimmed) {
 						m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
 						store.ParseURLIntoParams(req)
 						m.persist()
 					}
 				} else {
+					full := m.urlPrefix + typed
+					if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+						full = typed
+					} else if token, _, _ := splitBaseURLPrefix(typed); token != "" {
+						full = typed
+					}
+					if token, _, rest := splitBaseURLPrefix(full); token != "" {
+						if token != m.urlPrefix || rest != typed {
+							m.urlEdit = rest
+						}
+						m.urlPrefix = token
+					} else {
+						m.urlPrefix = ""
+					}
+					req.URL = full
+					m.urlEditURL = full
 					store.ParseURLIntoParams(req)
 					m.persist()
+				}
+				if m.urlPrefix != prefixBefore {
+					// The tag beside the field was declared before the field
+					// changed; repaint so it appears or disappears at once.
+					m.notify()
 				}
 			}
 			if urlField.Submitted() {
@@ -124,6 +167,49 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
+// splitBaseURLPrefix splits a leading base URL variable such as
+// {{baseUrl}}/users into its token, variable name and the remaining URL.
+// URLs without such a prefix return empty token and name.
+func splitBaseURLPrefix(raw string) (token, name, rest string) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{{") {
+		return "", "", raw
+	}
+	end := strings.Index(s, "}}")
+	if end < 0 {
+		return "", "", raw
+	}
+	name = strings.TrimSpace(s[2:end])
+	if !isBaseURLVar(name) {
+		return "", "", raw
+	}
+	return s[:end+2], name, strings.TrimSpace(s[end+2:])
+}
+
+// baseURLTag shows the resolved value of a base URL variable as a tag beside
+// the URL field, so the address is readable without opening the environment.
+func (m *model) baseURLTag(theme gfx.Theme, name string) {
+	value, ok := m.resolverWithVars(nil).Lookup(name)
+	value = strings.TrimSpace(value)
+	label := value
+	bg := m.accentSoft(0.12)
+	fg := m.accentText()
+	tip := "前置URL {{" + name + "}}"
+	if !ok || label == "" {
+		label = "{{" + name + "}} 未配置"
+		bg = theme.Warning.WithAlpha(0.14)
+		fg = theme.Warning
+		tip = "未找到前置URL变量 {{" + name + "}}，请在环境中配置"
+	} else {
+		tip += " → " + value
+	}
+	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(5).Radius(6).Items(ui.Center).
+		Background(bg).Hit(ui.ID(), "前置URL "+name).Tooltip(tip).Children(func() {
+		ui.Text("前置URL").FontSize(10).Bold().Color(fg)
+		ui.Text(label).FontSize(12).Mono().Color(fg).MaxWidth(240).Ellipsis()
+	})
+}
+
 func (m *model) paramsTab(theme gfx.Theme, req *store.Request) {
 	ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Children(func() {
 		m.kvEditor(theme, &req.Params, kvOpts{
@@ -148,6 +234,7 @@ func (m *model) headersTab(theme gfx.Theme, req *store.Request) {
 			valuePlaceholder: "Header 值",
 			addLabel:         "＋ 添加请求头",
 			showType:         true,
+			keyChoices:       commonRequestHeaders,
 			onChange:         func() { m.persist() },
 		})
 	})
@@ -162,6 +249,30 @@ type kvOpts struct {
 	allowFile        bool
 	requestID        string
 	showType         bool
+	keyChoices       []string
+}
+
+var chevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(6, 9), gfx.LineTo(12, 15), gfx.LineTo(18, 9),
+}}
+
+var commonRequestHeaders = []string{
+	"Accept", "Accept-Encoding", "Accept-Language", "Authorization", "Cache-Control",
+	"Connection", "Content-Length", "Content-Type", "Cookie", "Host", "Origin", "Referer",
+	"User-Agent", "X-Requested-With", "X-API-Key", "X-Request-ID", "X-Trace-ID",
+	"Range", "If-Match", "If-None-Match", "Content-Disposition",
+}
+
+func (m *model) kvMenuPtr(id string) *bool {
+	if m.kvMenus == nil {
+		m.kvMenus = map[string]*bool{}
+	}
+	if p, ok := m.kvMenus[id]; ok {
+		return p
+	}
+	p := new(bool)
+	m.kvMenus[id] = p
+	return p
 }
 
 var paramTypes = []string{store.ParamString, store.ParamInteger, store.ParamNumber, store.ParamBoolean, store.ParamObject, store.ParamArray}
@@ -235,6 +346,24 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 					}
 				}
 				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Grow(1).Mono().Small()
+				if len(opts.keyChoices) > 0 {
+					menuPtr := m.kvMenuPtr(kvID)
+					keyField = keyField.Action(chevronDownIcon, "选择常用"+opts.prefix)
+					if keyField.ActionClicked() {
+						*menuPtr = !*menuPtr
+					}
+					ui.Menu(keyField, menuPtr, func(menu *ui.MenuItems) {
+						menu.Label("常用请求头")
+						for _, name := range opts.keyChoices {
+							n := name
+							if menu.Item(n).Clicked() {
+								kv.Key = n
+								*menuPtr = false
+								changed = true
+							}
+						}
+					})
+				}
 				valueChanged := false
 				ui.Row().Grow(1).Gap(4).Items(ui.Center).Children(func() {
 					if opts.showType && kv.Type == store.ParamBoolean {

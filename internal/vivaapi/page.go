@@ -10,10 +10,11 @@ import (
 // page declares the whole window. It runs again on every repaint and reads the
 // model; clicks and shortcuts change the model where they are declared.
 const (
-	islandPad    float32 = 8
-	islandGap    float32 = 8
-	islandRadius float32 = 14
-	paneSplitter float32 = 1
+	islandPad            float32 = 8
+	islandGap            float32 = 8
+	islandRadius         float32 = 14
+	paneSplitter         float32 = 1
+	minRequestPaneHeight float32 = 170
 )
 
 // trackSidebarWidth remembers a width the user dragged or moved with the
@@ -27,6 +28,17 @@ func (m *model) trackSidebarWidth() {
 	m.sideManual = true
 	m.ws.UI.SidebarWidth = m.sideSplit.Pos
 	m.persist()
+}
+
+// trackResponseHeight 只保存用户调整的位置，不保存因窗口变小而临时限位的位置。
+func (m *model) trackResponseHeight() {
+	pos, span := m.respSplit.Pos, m.respSplit.Span
+	changed := span > 0 && span == m.respSpanSeen && pos != m.respPosSeen
+	m.respPosSeen, m.respSpanSeen = pos, span
+	if changed {
+		m.ws.UI.RespHeight = pos
+		m.persist()
+	}
 }
 
 // hiddenIdleSplitter turns the splitter into an invisible drag strip in the
@@ -94,6 +106,7 @@ func (m *model) page() {
 
 	m.clearDragRegistry()
 	m.trackSidebarWidth()
+	m.trackResponseHeight()
 
 	theme := *ui.PageTheme()
 	ui.Row().Fill().Background(theme.Background).Pad(islandPad).Children(func() {
@@ -128,7 +141,7 @@ func (m *model) mainArea(theme gfx.Theme) {
 		islandPanel(theme).Height(m.respSplit.Pos).Children(func() {
 			m.requestPane(theme, item)
 		})
-		hiddenIdleSplitter(theme, ui.Splitter(&m.respSplit), "调整请求与响应的高度", 170, 140).MarginY(splitterMargin)
+		hiddenIdleSplitter(theme, ui.Splitter(&m.respSplit), "调整请求与响应的高度", minRequestPaneHeight, 140).MarginY(splitterMargin)
 		islandPanel(theme).Grow(1).Children(func() {
 			m.responsePane(theme, item)
 		})
