@@ -102,6 +102,30 @@ func TestAddNpmServiceThroughDialog(t *testing.T) {
 	}
 }
 
+func TestNpmInstallOptionsInNarrowDialog(t *testing.T) {
+	m, _ := setupModel(t)
+	m.openAddNpm()
+	driver := open(t, m)
+	if err := driver.Resize(420, 490); err != nil {
+		t.Fatal(err)
+	}
+	if !hasHit(driver, "保存") || !hasHit(driver, "取消") {
+		t.Fatal("较矮的弹框应保留保存和取消按钮")
+	}
+	for _, mode := range []string{"compile", "direct", "auto"} {
+		click(t, driver, "依赖安装")
+		for _, option := range compileModes {
+			if !hasHit(driver, npmModeLabel(option)) {
+				t.Fatalf("下拉列表缺少选项 %q", npmModeLabel(option))
+			}
+		}
+		click(t, driver, npmModeLabel(mode))
+		if m.editSvc.CompileMode != mode {
+			t.Fatalf("安装模式 = %q，预期 %q", m.editSvc.CompileMode, mode)
+		}
+	}
+}
+
 func TestPortTagShownInList(t *testing.T) {
 	m, _ := setupModel(t)
 	driver := open(t, m)

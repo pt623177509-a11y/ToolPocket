@@ -2110,9 +2110,10 @@ func (m *model) renderNpmEditModal() {
 	}
 	ui.Modal(&m.editOpen, title, ui.ModalSpec{
 		Width:       640,
-		Description: "填写含 package.json 的目录，读取并在 scripts 中选择要启动的命令。",
+		Description: "填写含 package.json 的目录，读取并选择启动脚本。",
 	}, func() {
-		ui.Column().FillWidth().Gap(10).Children(func() {
+		// 留出标题和底部按钮的空间，较矮的快速窗口只滚动表单。
+		ui.Scroll().FillWidth().MaxHeight(max(64, ui.PageBounds().Height-176)).Scrollbars().PadRight(8).Gap(10).Children(func() {
 			formRow("显示名称", func() {
 				ui.TextField(&m.editSvc.Name, "显示名称", "留空自动生成").Grow(1)
 			})
@@ -2160,8 +2161,9 @@ func (m *model) renderNpmEditModal() {
 			formRow("npm 版本", func() {
 				ui.Select(&m.editSvc.NpmBin, m.npmPaths, m.npmLabel).Label("npm 版本").Grow(1)
 			})
-			formRow("依赖安装", func() {
-				ui.Choice(&m.editSvc.CompileMode, compileModes, npmModeLabel)
+			ui.Column().FillWidth().Gap(4).Children(func() {
+				ui.Text("依赖安装").Muted().FontSize(12)
+				ui.Select(&m.editSvc.CompileMode, compileModes, npmModeLabel).Label("依赖安装").FillWidth()
 			})
 			formRow("端口", func() {
 				ui.TextField(&m.editPort, "端口", "可选，启动前检测占用").Grow(1)
