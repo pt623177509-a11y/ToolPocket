@@ -2,8 +2,10 @@ package vivaapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -225,6 +227,10 @@ type model struct {
 
 	pendingToast [3]string
 	toaster      ui.Toaster
+
+	wsFileHash         [32]byte
+	wsModTime          time.Time
+	lastWorkspaceCheck time.Time
 }
 
 // ---------- persistence & theme ----------
@@ -1026,6 +1032,67 @@ func (m *model) cleanupRuns() {
 	}
 }
 
+// reloadWorkspaceIfChanged reloads the workspace when another app instance
+// saved newer changes (for example a folder auth setting changed in one window
+// while another window kept its own copy). Local unsaved edits are never
+// overwritten: a pending save keeps this instance's copy as the source of truth.
+func (m *model) reloadWorkspaceIfChanged() bool {
+	if m.path == "" || m.saver == nil {
+		return false
+	}
+	info, err := os.Stat(m.path)
+	if err != nil || !info.ModTime().After(m.wsModTime) {
+		return false
+	}
+	raw, err := os.ReadFile(m.path)
+	if err != nil {
+		return false
+	}
+	hash := sha256.Sum256(raw)
+	if hash == m.wsFileHash {
+		m.wsModTime = info.ModTime()
+		return false
+	}
+	if h, ok := m.saver.savedHash(); ok && h == hash {
+		m.wsFileHash = hash
+		m.wsModTime = info.ModTime()
+		return false
+	}
+	if m.saver.hasPending() {
+		return false
+	}
+	ws, err := store.Load(m.path, m.secrets)
+	if err != nil {
+		return false
+	}
+	// Keep this window's current page/tab selection when the loaded workspace
+	// still has the same project, module and tab.
+	projID, modID, tabID := m.ws.ActiveProjectID, m.ws.ActiveModuleID, m.ws.ActiveTabKey()
+	ws.Normalize()
+	if p := ws.FindProject(projID); p != nil {
+		ws.ActiveProjectID = p.ID
+		for mi := range p.Modules {
+			if p.Modules[mi].ID == modID {
+				ws.ActiveModuleID = modID
+				break
+			}
+		}
+		if p.FindTab(tabID) != nil {
+			p.ActiveTab = tabID
+		}
+	}
+	m.ws = ws
+	m.wsFileHash, m.wsModTime = hash, info.ModTime()
+	m.bodyKey, m.jsonKey, m.jsonRoot, m.jsonErr = "", "", nil, ""
+	m.urlEditKey = ""
+	m.reqTabKey = ""
+	m.cleanupRuns()
+	if m.editingFolderID != "" && m.ws.FindRequest(m.editingFolderID) != nil {
+		m.editingFolderID = ""
+	}
+	return true
+}
+
 // ---------- sending ----------
 
 // effectiveRequest returns a copy of the request with the authentication it
@@ -1123,6 +1190,12 @@ func (m *model) saveAuthDialog() {
 func (m *model) send(reqItem *store.Item) {
 	if reqItem == nil || reqItem.Request == nil {
 		return
+	}
+	if m.reloadWorkspaceIfChanged() {
+		reqItem = m.ws.FindRequest(reqItem.ID)
+		if reqItem == nil || reqItem.Request == nil {
+			return
+		}
 	}
 	tab := m.ws.CurrentTab()
 	if tab != nil && tab.ItemID == reqItem.ID && tab.CaseID != "" {

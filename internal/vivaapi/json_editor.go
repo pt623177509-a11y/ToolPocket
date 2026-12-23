@@ -34,8 +34,8 @@ func (m *model) jsonFieldRoom(depth int) float32 {
 // jsonKeyWidth 使用输入框实际的等宽字体测量同级字段名，并给值列留出空间。
 func (m *model) jsonKeyWidth(children []*jsonTree, depth int) float32 {
 	theme := ui.PageTheme()
-	style := gfx.TextStyle{Size: theme.Metrics.FontSizeM, Mono: true}
-	padding := 2*theme.Metrics.TextInsetX() + 4
+	style := gfx.TextStyle{Size: theme.Metrics.FontSizeM}
+	padding := 2*theme.Metrics.TextInsetX() + 6
 	limit := max(84, m.jsonFieldRoom(depth)-jsonMinValueWidth)
 	width := float32(84)
 	for _, child := range children {
@@ -395,7 +395,7 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 				ui.Text(fmt.Sprintf("[%d]", index)).FontSize(11).Muted().Mono().Width(jsonIndexWidth)
 			}
 			if parent.Kind == "object" {
-				keyField := ui.TextField(&node.Key, "字段名", "字段名").Width(keyWidth).Mono().Small()
+				keyField := ui.TextField(&node.Key, "字段名", "字段名").Width(keyWidth).Small()
 				if node.Key != "" {
 					keyField.Tooltip(node.Key)
 				}
@@ -416,30 +416,30 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 				nameWidth = jsonIndexWidth
 			}
 			valueRoom := m.jsonFieldRoom(depth) - nameWidth - 2*theme.Metrics.TextInsetX()
-			style := gfx.TextStyle{Size: theme.Metrics.FontSizeM, Mono: true}
+			style := gfx.TextStyle{Size: theme.Metrics.FontSizeM}
 			if !strings.Contains(node.Value, "\n") && ui.Canvas().TextWidthStyle(node.Value, style) <= valueRoom {
 				// A short single-line string is a normal one-row field; a
 				// TextArea would take two rows even for a few characters.
-				f := ui.TextField(&node.Value, "字段值", "文本值").Grow(1).Mono().Small()
+				f := ui.TextField(&node.Value, "字段值", "文本值").Grow(1).Small()
 				if f.Changed() {
 					changed = true
 				}
 			} else {
 				// Long or multi-line text shows the whole string, wrapped,
 				// instead of clipping it to one line of the row.
-				f := ui.TextArea(&node.Value, "字段值", "文本值").Grow(1).Mono().Small().AutoGrow(8).MaxHeight(160)
+				f := ui.TextArea(&node.Value, "字段值", "文本值").Grow(1).Small().AutoGrow(8).MaxHeight(160)
 				if f.Changed() {
 					changed = true
 				}
 			}
 		case "integer":
-			f := ui.TextField(&node.Value, "字段值", "整数，例如 1").Grow(1).Mono().Small()
+			f := ui.TextField(&node.Value, "字段值", "整数，例如 1").Grow(1).Small()
 			f = f.Invalid(node.Value != "" && !validJSONNumber(node.Value, true))
 			if f.Changed() {
 				changed = true
 			}
 		case "number":
-			f := ui.TextField(&node.Value, "字段值", "数字，例如 1.5").Grow(1).Mono().Small()
+			f := ui.TextField(&node.Value, "字段值", "数字，例如 1.5").Grow(1).Small()
 			f = f.Invalid(node.Value != "" && !validJSONNumber(node.Value, false))
 			if f.Changed() {
 				changed = true

@@ -70,7 +70,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			if baseToken != "" {
 				urlPlaceholder = "输入接口路径，例如 /users/1"
 			}
-			urlField := ui.TextField(&m.urlEdit, "URL", urlPlaceholder).Grow(1).Mono()
+			urlField := ui.TextField(&m.urlEdit, "URL", urlPlaceholder).Grow(1)
 			if urlField.Changed() {
 				if m.commitURLEdit(item, req) {
 					// The tag beside the field was declared before the field
@@ -263,7 +263,46 @@ func paramTypeLabel(t string) string {
 	}
 }
 
+// kvKeyWidth 按当前条目中最长的参数名测量宽度，并给值列留出空间。
+func (m *model) kvKeyWidth(kvs []store.KV, opts kvOpts) float32 {
+	theme := ui.PageTheme()
+	style := gfx.TextStyle{Size: theme.Metrics.FontSizeM}
+	w := float32(110)
+	for i := range kvs {
+		if kvs[i].Key == "" {
+			continue
+		}
+		if cw := ui.Canvas().TextWidthStyle(kvs[i].Key, style) + 2*theme.Metrics.TextInsetX() + 12; cw > w {
+			w = cw
+		}
+	}
+	fixed := float32(26 + 38 + 40 + 16)
+	cols := 4
+	if opts.showType {
+		fixed += 96
+		cols++
+	}
+	if opts.allowFile {
+		fixed += 38
+		cols++
+	}
+	fixed += float32(cols-1) * 8
+	room := float32(ui.PageBounds().Width) - moduleColumnWidth - m.sideSplit.Pos -
+		2*islandPad - 2*islandGap - 48 - fixed - 140
+	if room < 110 {
+		room = 110
+	}
+	if w > room {
+		w = room
+	}
+	if w > 320 {
+		w = 320
+	}
+	return w
+}
+
 func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
+	keyWidth := m.kvKeyWidth(*kvs, opts)
 	ui.Column().Gap(2).Children(func() {
 		// Column headings, aligned with the data rows below.
 		muted := theme.MutedForeground
@@ -272,7 +311,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			if opts.showType {
 				ui.Text("类型").FontSize(11).Color(muted).Width(96)
 			}
-			ui.Text(opts.prefix + "名").FontSize(11).Color(muted).Grow(1)
+			ui.Text(opts.prefix + "名").FontSize(11).Color(muted).Width(keyWidth)
 			ui.Text(opts.prefix + "值").FontSize(11).Color(muted).Grow(1)
 			ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
 			if opts.allowFile {
@@ -314,7 +353,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 						changed = true
 					}
 				}
-				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Grow(1).Mono().Small()
+				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Width(keyWidth).Small()
 				if len(opts.keyChoices) > 0 {
 					menuPtr := m.kvMenuPtr(kvID)
 					keyField = keyField.Action(chevronDownIcon, "选择常用"+opts.prefix)
@@ -352,7 +391,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 								placeholder = "JSON 数组，例如 [1,2]"
 							}
 						}
-						valueField := ui.TextField(&kv.Value, opts.prefix+"值", placeholder).Grow(1).Mono().Small()
+						valueField := ui.TextField(&kv.Value, opts.prefix+"值", placeholder).Grow(1).Small()
 						if kv.Secret {
 							valueField = valueField.Secure()
 						}
@@ -435,7 +474,7 @@ func (m *model) editTab(theme gfx.Theme, item *store.Item, req *store.Request, s
 					if token != "" {
 						placeholder = "输入接口路径，例如 /users/1"
 					}
-					urlField := ui.TextField(&m.urlEdit, "接口地址", placeholder).Grow(1).Mono()
+					urlField := ui.TextField(&m.urlEdit, "接口地址", placeholder).Grow(1)
 					if urlField.Changed() {
 						if m.commitURLEdit(item, req) {
 							m.notify()
@@ -1177,7 +1216,7 @@ func (m *model) authField(theme gfx.Theme, key, label, placeholder string, value
 	ui.Column().Gap(4).Children(func() {
 		ui.Text(label).Muted().FontSize(12)
 		ui.Row().Gap(6).Items(ui.Center).Children(func() {
-			box := ui.TextField(value, label, placeholder).Grow(1).Mono()
+			box := ui.TextField(value, label, placeholder).Grow(1)
 			if secret != nil && *secret {
 				box = box.Secure()
 			}

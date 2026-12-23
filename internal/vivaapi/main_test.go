@@ -3476,3 +3476,141 @@ func TestModulePrefixAutoFromMostUsedAndDifferentItemsOverride(t *testing.T) {
 		t.Fatalf("module dialog should preselect most used prefix, got %q", reloaded.urlPrefixDraft)
 	}
 }
+
+func TestVivaAPITextFieldsAvoidMonoSelectionMismatch(t *testing.T) {
+	// Viva 0.7.1 measures pointer selection in proportional metrics for plain
+	// fields; a .Mono() field paints monospace text, making the mouse selection
+	// and caret disagree with the glyphs. No editable field may be Mono.
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if (strings.Contains(line, "ui.TextField(") || strings.Contains(line, "ui.TextArea(")) && strings.Contains(line, ".Mono()") {
+				t.Errorf("%s:%d 可编辑文本框不应使用 Mono：%s", name, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+func TestParamsKeyColumnAdaptsWidth(t *testing.T) {
+	m, driver := openApp(t)
+	item := m.ws.ActiveRequest()
+	item.Request.Params = []store.KV{
+		{ID: "p1", Key: "a", Value: "1", Enabled: true},
+		{ID: "p2", Key: "veryLongParameterNameForTest", Value: "2", Enabled: true},
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var widths []float32
+	for _, h := range driver.Snapshot().Hits {
+		if h.Label == "参数名" && !h.IsLabel {
+			widths = append(widths, h.Bounds.Width)
+		}
+	}
+	if len(widths) != 2 {
+		t.Fatalf("参数名输入框数量 = %d: %s", len(widths), hitLabels(driver))
+	}
+	if widths[0] != widths[1] {
+		t.Fatalf("参数名列宽应保持一致：%v vs %v", widths[0], widths[1])
+	}
+	longWidth := widths[0]
+	if longWidth < 180 {
+		t.Fatalf("长参数名未获得足够宽度：%v", longWidth)
+	}
+	item.Request.Params[1].Key = "b"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	short := hitBounds(t, driver, "参数名")
+	if short.Width >= longWidth {
+		t.Fatalf("短参数名列未缩窄：%v >= %v", short.Width, longWidth)
+	}
+}
+
+func TestFolderAuthNoneOverridesModuleAuthImmediately(t *testing.T) {
+	srv := demoServer(t)
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	mod.Auth = store.Auth{Type: store.AuthBearer, Token: "module-token"}
+	folder := m.ws.AddFolder(mod.ID, "", "无认证目录")
+	item := m.ws.AddRequest(mod.ID, folder.ID, "继承认证接口")
+	item.Request.URL = srv.URL + "/auth-check"
+	item.Request.Auth = store.Auth{Type: store.AuthInherit}
+	m.openRequest(item.ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	// Change the folder auth to 无认证 through the folder editor.
+	clickLabel(t, driver, "文件夹 无认证目录")
+	clickLabel(t, driver, "文件夹认证类型")
+	clickLabel(t, driver, "无认证")
+	if folder.Auth == nil || folder.Auth.Type != store.AuthNone {
+		t.Fatalf("folder auth = %+v", folder.Auth)
+	}
+	// Send immediately without restarting: the Authorization header must be gone.
+	clickLabel(t, driver, "标签 继承认证接口")
+	clickLabel(t, driver, "发送")
+	waitUntil(t, driver, func() bool {
+		run := m.runs[m.activeTabKey()]
+		return run != nil && !run.sending && run.resp != nil
+	}, "auth none response", 3*time.Second)
+	run := m.runs[m.activeTabKey()]
+	if run.resp.Error != "" {
+		t.Fatalf("send error: %s", run.resp.Error)
+	}
+	if strings.Contains(string(run.resp.Body), "Bearer module-token") {
+		t.Fatalf("folder auth 无认证 was ignored: %s", run.resp.Body)
+	}
+}
+
+func TestExternalWorkspaceChangeReloadsBeforeSend(t *testing.T) {
+	srv := demoServer(t)
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	mod.Auth = store.Auth{Type: store.AuthBearer, Token: "module-token"}
+	folder := m.ws.AddFolder(mod.ID, "", "外部同步目录")
+	item := m.ws.AddRequest(mod.ID, folder.ID, "外部同步接口")
+	item.Request.URL = srv.URL + "/auth-reload"
+	item.Request.Auth = store.Auth{Type: store.AuthInherit}
+	m.openRequest(item.ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	m.flushSave()
+
+	// Another running instance changes the folder auth to 无认证 and saves.
+	ext := newModel(m.path, m.secrets)
+	emod := ext.ws.ActiveModule()
+	efolder := emod.FindItem(folder.ID)
+	if efolder == nil {
+		t.Fatal("folder missing in external instance")
+	}
+	efolder.Auth = &store.Auth{Type: store.AuthNone}
+	ext.persist()
+	ext.flushSave()
+	time.Sleep(20 * time.Millisecond)
+
+	clickLabel(t, driver, "发送")
+	waitUntil(t, driver, func() bool {
+		run := m.runs[m.activeTabKey()]
+		return run != nil && !run.sending && run.resp != nil
+	}, "reloaded auth response", 3*time.Second)
+	run := m.runs[m.activeTabKey()]
+	if run.resp.Error != "" || strings.Contains(string(run.resp.Body), "Bearer module-token") {
+		t.Fatalf("external folder auth change not applied before send: err=%q body=%s", run.resp.Error, run.resp.Body)
+	}
+}

@@ -71,7 +71,7 @@ func (m *model) preOpsTab(theme gfx.Theme, req *store.Request) {
 					})
 					switch op.Kind {
 					case store.PreOpScript:
-						if ui.TextArea(&op.Script, "前置脚本", "// 发送前执行，例如：\npm.variables.set(\"token\", \"abc\");\npm.request.headers.upsert(\"X-Trace\", \"1\");").Height(120).Mono().Changed() {
+						if ui.TextArea(&op.Script, "前置脚本", "// 发送前执行，例如：\npm.variables.set(\"token\", \"abc\");\npm.request.headers.upsert(\"X-Trace\", \"1\");").Height(120).Changed() {
 							m.persist()
 						}
 					case store.PreOpSetVar:
@@ -97,8 +97,8 @@ func (m *model) preVarEditor(theme gfx.Theme, vars *[]store.KV) {
 					kv.Enabled = !kv.Enabled
 					changed = true
 				}
-				keyField := ui.TextField(&kv.Key, "变量名", "变量名").Grow(1).Mono().Small()
-				valueField := ui.TextField(&kv.Value, "变量值", "变量值，可引用 {{其他变量}}").Grow(1).Mono().Small()
+				keyField := ui.TextField(&kv.Key, "变量名", "变量名").Grow(1).Small()
+				valueField := ui.TextField(&kv.Value, "变量值", "变量值，可引用 {{其他变量}}").Grow(1).Small()
 				if keyField.Changed() || valueField.Changed() {
 					changed = true
 				}
@@ -245,7 +245,7 @@ func (m *model) postOpsTab(theme gfx.Theme, req *store.Request) {
 					case store.PostOpExtract:
 						m.extractCard(theme, op)
 					case store.PostOpScript:
-						if ui.TextArea(&op.Script, "后置脚本", "// 收到响应后执行，例如：\npm.test(\"状态码为 200\", function () {\n  pm.expect(pm.response.code).to.equal(200);\n});\npm.environment.set(\"token\", pm.response.json().token);").Height(130).Mono().Changed() {
+						if ui.TextArea(&op.Script, "后置脚本", "// 收到响应后执行，例如：\npm.test(\"状态码为 200\", function () {\n  pm.expect(pm.response.code).to.equal(200);\n});\npm.environment.set(\"token\", pm.response.json().token);").Height(130).Changed() {
 							m.persist()
 						}
 					}
@@ -275,7 +275,7 @@ func (m *model) assertionCard(theme gfx.Theme, op *store.PostOperation) {
 					exprLabel = "响应头名称"
 					placeholder = "例如 Content-Type"
 				}
-				if ui.TextField(&op.Expression, exprLabel, placeholder).Grow(1).Mono().Small().Changed() {
+				if ui.TextField(&op.Expression, exprLabel, placeholder).Grow(1).Small().Changed() {
 					m.persist()
 				}
 			} else {
@@ -292,7 +292,7 @@ func (m *model) assertionCard(theme gfx.Theme, op *store.PostOperation) {
 				if op.Subject == "responseTime" {
 					placeholder = "毫秒数，例如 2000"
 				}
-				if ui.TextField(&op.Expected, "期望值", placeholder).Grow(1).Mono().Small().Changed() {
+				if ui.TextField(&op.Expected, "期望值", placeholder).Grow(1).Small().Changed() {
 					m.persist()
 				}
 			})
@@ -314,7 +314,7 @@ func (m *model) extractCard(theme gfx.Theme, op *store.PostOperation) {
 				m.persist()
 			}
 			if op.Source != "status" {
-				if ui.TextField(&op.Expression, "提取表达式", extractExpressionPlaceholder(op.Source)).Grow(1).Mono().Small().Changed() {
+				if ui.TextField(&op.Expression, "提取表达式", extractExpressionPlaceholder(op.Source)).Grow(1).Small().Changed() {
 					m.persist()
 				}
 			} else {
@@ -326,7 +326,7 @@ func (m *model) extractCard(theme gfx.Theme, op *store.PostOperation) {
 			if ui.Select(&op.Scope, extractScopes, scopeLabel).Width(150).Label("保存到").Changed() {
 				m.persist()
 			}
-			if ui.TextField(&op.VarName, "变量名", "例如 token").Grow(1).Mono().Small().Changed() {
+			if ui.TextField(&op.VarName, "变量名", "例如 token").Grow(1).Small().Changed() {
 				m.persist()
 			}
 		})

@@ -2,6 +2,7 @@ package vivaapi
 
 import (
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -60,6 +61,10 @@ func hiddenIdleSplitter(theme gfx.Theme, b ui.Box, label string, first, second f
 }
 
 func (m *model) page() {
+	if time.Since(m.lastWorkspaceCheck) >= 500*time.Millisecond {
+		m.lastWorkspaceCheck = time.Now()
+		m.reloadWorkspaceIfChanged()
+	}
 	if m.pendingToast[0] != "" {
 		kind := ui.ToastInfo
 		if m.pendingToast[2] == "error" {

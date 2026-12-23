@@ -25,8 +25,8 @@ func SettingsWithTabs(theme gfx.Theme, active *string, tabs []string, body func(
 	if tabWidth > 220 {
 		tabWidth = 220
 	}
-	ui.Row().FillWidth().Height(480).Gap(14).Children(func() {
-		ui.Column().Width(tabWidth).Height(480).Gap(4).Children(func() {
+	ui.Row().FillWidth().Height(540).Gap(14).Children(func() {
+		ui.Column().Width(tabWidth).Height(540).Gap(4).Children(func() {
 			for _, tab := range tabs {
 				tt := tab
 				selected := *active == tt
@@ -50,8 +50,8 @@ func SettingsWithTabs(theme gfx.Theme, active *string, tabs []string, body func(
 				}
 			}
 		})
-		ui.Column().Width(1).Height(480).Background(theme.Border).Children(func() {})
-		ui.Scroll().Grow(1).Height(480).PadSides(0, 2, 0, 2).Children(func() {
+		ui.Column().Width(1).Height(540).Background(theme.Border).Children(func() {})
+		ui.Scroll().Grow(1).Height(540).PadSides(0, 2, 0, 2).Children(func() {
 			body(*active)
 		})
 	})

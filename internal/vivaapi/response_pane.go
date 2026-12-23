@@ -1,11 +1,14 @@
 package vivaapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	uiimage "github.com/vivaui/viva/ui/image"
@@ -145,7 +148,67 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 				m.responsePretty(theme, item, run)
 			}
 		})
+		if link := m.errorInfoURL(run); link != "" {
+			ui.Divider()
+			ui.Column().FillWidth().PadSides(8, 12, 10, 12).Gap(4).Children(func() {
+				ui.Text("错误信息查询地址").Muted().FontSize(11)
+				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					clicked := ui.Row().Grow(1).PadSides(6, 10, 6, 10).Height(32).Radius(8).
+						Border(1, theme.Border).Background(theme.Card).Items(ui.Center).
+						Hit(ui.ID(), "错误信息地址").Tooltip("点击打开网址").Children(func() {
+						ui.Text(link).Mono().FontSize(12).Ellipsis()
+					}).Clicked()
+					if clicked {
+						if err := app.OpenURL(link); err != nil {
+							m.toaster.Show("打开失败", err.Error(), ui.ToastError)
+						}
+					}
+					if ui.Button("复制").Small().Outline().Tooltip("复制错误信息地址").Clicked() {
+						if err := ui.SetClipboardText(link); err != nil {
+							m.toaster.Show("复制失败", err.Error(), ui.ToastError)
+						} else {
+							m.toaster.Show("已复制错误信息地址", "", ui.ToastSuccess)
+						}
+					}
+					if ui.Button("打开").Small().Outline().Tooltip("在浏览器中打开").Clicked() {
+						if err := app.OpenURL(link); err != nil {
+							m.toaster.Show("打开失败", err.Error(), ui.ToastError)
+						}
+					}
+				})
+			})
+		}
 	})
+}
+
+// errorInfoURL builds the error-info query link shown under a 500 response
+// whose body carries an id, when the setting is on.
+func (m *model) errorInfoURL(run *requestRun) string {
+	if run == nil || run.resp == nil || !m.ws.Settings.ErrorInfoEnabled {
+		return ""
+	}
+	resp := run.resp
+	if resp.Error != "" || resp.StatusCode != 500 {
+		return ""
+	}
+	var payload struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(resp.Body, &payload); err != nil || strings.TrimSpace(payload.ID) == "" {
+		return ""
+	}
+	if resp.Actual == nil {
+		return ""
+	}
+	u, err := url.Parse(resp.Actual.URL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	prefix := m.ws.Settings.ErrorInfoPath
+	if prefix == "" {
+		prefix = store.DefaultSettings().ErrorInfoPath
+	}
+	return u.Scheme + "://" + u.Host + prefix + payload.ID
 }
 
 func (m *model) responsePretty(theme gfx.Theme, item *store.Item, run *requestRun) {

@@ -90,6 +90,17 @@ type Options struct {
 	// ExtraSettings declares app-specific controls at the end of the settings
 	// dialog (used by the suite for toolbox preferences).
 	ExtraSettings func(t gfx.Theme)
+	// ExtraTabs adds app-specific left tabs to the settings dialog, placed
+	// after the app's own tab.
+	ExtraTabs []SettingsTab
+	// OnSettingsOpen runs when the dialog is opened, before its first paint.
+	OnSettingsOpen func()
+}
+
+// SettingsTab is one extra left tab of the shared settings dialog.
+type SettingsTab struct {
+	Name string
+	View func(t gfx.Theme)
 }
 
 // Shell owns the tray icon, quick window and settings state for an app.
@@ -243,6 +254,9 @@ func (s *Shell) ShowMain() {
 func (s *Shell) OpenSettings() {
 	s.ShowMain()
 	s.settingsOpen = true
+	if s.opts.OnSettingsOpen != nil {
+		s.opts.OnSettingsOpen()
+	}
 	s.Invalidate()
 }
 
@@ -718,6 +732,9 @@ func (s *Shell) GearButton(t gfx.Theme) ui.Box {
 	b := GearButton("设置")
 	if b.Clicked() {
 		s.settingsOpen = true
+		if s.opts.OnSettingsOpen != nil {
+			s.opts.OnSettingsOpen()
+		}
 		s.Invalidate()
 	}
 	return b
@@ -759,7 +776,13 @@ func (s *Shell) SettingsDialog(t gfx.Theme) {
 		return
 	}
 	appTab := s.appSettingsName()
-	tabs := []string{"基本", appTab, "快捷键"}
+	tabs := []string{"基本", appTab}
+	for _, extra := range s.opts.ExtraTabs {
+		if extra.Name != "" && !containsTab(tabs, extra.Name) {
+			tabs = append(tabs, extra.Name)
+		}
+	}
+	tabs = append(tabs, "快捷键")
 	ui.Modal(&s.settingsOpen, "设置", ui.ModalSpec{Width: 720}, func() {
 		SettingsWithTabs(t, &s.settingsTab, tabs, func(tab string) {
 			switch tab {
@@ -777,6 +800,12 @@ func (s *Shell) SettingsDialog(t gfx.Theme) {
 			case "快捷键":
 				s.ShortcutSettings(t)
 			default:
+				for _, extra := range s.opts.ExtraTabs {
+					if extra.Name == tab && extra.View != nil {
+						extra.View(t)
+						return
+					}
+				}
 				if s.opts.ExtraSettings != nil {
 					s.opts.ExtraSettings(t)
 				} else {

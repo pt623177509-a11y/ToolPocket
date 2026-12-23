@@ -356,18 +356,26 @@ type Settings struct {
 	SkipTLSVerify   bool   `json:"skipTlsVerify"`
 	UseSystemProxy  bool   `json:"useSystemProxy"`
 	HistoryLimit    int    `json:"historyLimit"`
+	// ErrorInfoEnabled shows a copyable error-info query link under a 500
+	// response whose body carries an id.
+	ErrorInfoEnabled bool `json:"errorInfoEnabled"`
+	// ErrorInfoPath sits between the request's origin and the error id,
+	// e.g. "/error-info/query?id=".
+	ErrorInfoPath string `json:"errorInfoPath,omitempty"`
 }
 
 // DefaultSettings returns the built-in defaults.
 func DefaultSettings() Settings {
 	return Settings{
-		Theme:           ThemeSystem,
-		TimeoutSeconds:  30,
-		UserAgent:       "VivaAPI/1.0",
-		FollowRedirects: true,
-		SkipTLSVerify:   false,
-		UseSystemProxy:  false,
-		HistoryLimit:    500,
+		Theme:            ThemeSystem,
+		TimeoutSeconds:   30,
+		UserAgent:        "VivaAPI/1.0",
+		FollowRedirects:  true,
+		SkipTLSVerify:    false,
+		UseSystemProxy:   false,
+		HistoryLimit:     500,
+		ErrorInfoEnabled: false,
+		ErrorInfoPath:    "/error-info/query?id=",
 	}
 }
 
@@ -385,6 +393,9 @@ func (s *Settings) Normalize() {
 	}
 	if s.UserAgent == "" {
 		s.UserAgent = d.UserAgent
+	}
+	if s.ErrorInfoPath == "" {
+		s.ErrorInfoPath = d.ErrorInfoPath
 	}
 }
 

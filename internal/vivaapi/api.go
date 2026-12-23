@@ -33,6 +33,13 @@ func (a *App) RemoveInvalidator(inv *app.Invalidator) { a.m.removeInvalidator(in
 // Repaint wakes the main window and every attached quick window.
 func (a *App) Repaint() { a.m.notify() }
 
+// SettingsView paints VivaAPI's own settings section inside another settings
+// dialog (ToolPocket's VivaAPI tab).
+func (a *App) SettingsView(theme gfx.Theme) { a.m.vivaapiSettingsView(theme) }
+
+// SyncSettings refreshes the settings dialog's text fields from the workspace.
+func (a *App) SyncSettings() { a.m.syncDialogFields() }
+
 // SetTray connects the page's settings dialog to a tray shell.
 func (a *App) SetTray(sh *tray.Shell)  { a.m.tray = sh }
 func (a *App) Delivery() *app.Delivery { return &a.m.delivery }

@@ -76,7 +76,7 @@ func (m *model) curlDialog(theme gfx.Theme) {
 	ui.Modal(&m.curlOpen, "粘贴 cURL", ui.ModalSpec{Width: 640}, func() {
 		ui.Column().Gap(8).Children(func() {
 			ui.Text("粘贴一条 cURL 命令，解析后会在当前模块新建一个接口。").Muted().FontSize(12)
-			ui.TextArea(&m.curlText, "cURL 命令", "curl 'https://api.example.com/users' -H 'Accept: application/json'").Height(200).Mono().AutoFocus()
+			ui.TextArea(&m.curlText, "cURL 命令", "curl 'https://api.example.com/users' -H 'Accept: application/json'").Height(200).AutoFocus()
 		})
 	}, func() {
 		if ui.Button("取消").Outline().Clicked() {
@@ -127,57 +127,72 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 					ui.Text("当前运行环境暂不支持快捷键设置").Muted().FontSize(12)
 				}
 			default:
-				ui.Column().Gap(14).Children(func() {
-					ui.Column().Gap(4).Children(func() {
-						ui.Text("默认超时（秒）").Muted().FontSize(12)
-						if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Mono().Changed() {
-							m.onSettingsChanged()
-						}
-					})
-					ui.Column().Gap(4).Children(func() {
-						ui.Text("默认 User-Agent").Muted().FontSize(12)
-						if ui.TextField(&m.ws.Settings.UserAgent, "默认 User-Agent", "VivaAPI/1.0").Grow(1).Mono().Changed() {
-							m.persist()
-						}
-					})
-					ui.Column().Gap(8).Children(func() {
-						if ui.Switch(&m.ws.Settings.FollowRedirects, "跟随重定向（3xx 自动跳转）").Changed() {
-							m.persist()
-						}
-						if ui.Switch(&m.ws.Settings.SkipTLSVerify, "忽略 TLS 证书校验").Changed() {
-							m.persist()
-						}
-						if ui.Switch(&m.ws.Settings.UseSystemProxy, "使用系统代理").Changed() {
-							m.persist()
-						}
-					})
-					ui.Column().Gap(4).Children(func() {
-						ui.Text("历史记录保留条数").Muted().FontSize(12)
-						if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Mono().Changed() {
-							m.onSettingsChanged()
-						}
-					})
-					ui.Column().Gap(6).Children(func() {
-						ui.Text("数据文件").Muted().FontSize(12)
-						ui.Text(m.path).FontSize(12).Mono().Muted()
-					})
-					ui.Row().Gap(8).Children(func() {
-						if ui.Button("在 Finder 中显示").Small().Outline().Clicked() {
-							m.revealDataFile()
-						}
-						if ui.Button("清空历史").Small().DangerOutline().Clicked() {
-							if len(m.ws.History) > 0 {
-								m.askConfirm("清空全部历史记录？", "清空后无法恢复。", "清空", func() { m.clearHistory() })
-							}
-						}
-					})
-				})
+				m.vivaapiSettingsView(theme)
 			}
 		})
 	}, func() {
 		if ui.Button("关闭").Primary().Clicked() {
 			m.settingsOpen = false
 		}
+	})
+}
+
+// vivaapiSettingsView declares VivaAPI's own settings controls; it is used by
+// the standalone settings dialog and by ToolPocket's VivaAPI settings tab.
+func (m *model) vivaapiSettingsView(theme gfx.Theme) {
+	ui.Column().Gap(14).Children(func() {
+		ui.Column().Gap(4).Children(func() {
+			ui.Text("默认超时（秒）").Muted().FontSize(12)
+			if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Changed() {
+				m.onSettingsChanged()
+			}
+		})
+		ui.Column().Gap(4).Children(func() {
+			ui.Text("默认 User-Agent").Muted().FontSize(12)
+			if ui.TextField(&m.ws.Settings.UserAgent, "默认 User-Agent", "VivaAPI/1.0").Grow(1).Changed() {
+				m.persist()
+			}
+		})
+		ui.Column().Gap(8).Children(func() {
+			if ui.Switch(&m.ws.Settings.FollowRedirects, "跟随重定向（3xx 自动跳转）").Changed() {
+				m.persist()
+			}
+			if ui.Switch(&m.ws.Settings.SkipTLSVerify, "忽略 TLS 证书校验").Changed() {
+				m.persist()
+			}
+			if ui.Switch(&m.ws.Settings.UseSystemProxy, "使用系统代理").Changed() {
+				m.persist()
+			}
+		})
+		ui.Column().Gap(4).Children(func() {
+			ui.Text("历史记录保留条数").Muted().FontSize(12)
+			if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Changed() {
+				m.onSettingsChanged()
+			}
+		})
+		ui.Column().Gap(6).Children(func() {
+			if ui.Switch(&m.ws.Settings.ErrorInfoEnabled, "错误返回拼接（500 且返回含 id 时显示查询地址）").Changed() {
+				m.persist()
+			}
+			ui.Text("错误信息地址前缀（域名与 ID 之间）").Muted().FontSize(12)
+			if ui.TextField(&m.ws.Settings.ErrorInfoPath, "错误信息地址前缀", "/error-info/query?id=").Width(260).Changed() {
+				m.persist()
+			}
+		})
+		ui.Column().Gap(6).Children(func() {
+			ui.Text("数据文件").Muted().FontSize(12)
+			ui.Text(m.path).FontSize(12).Mono().Muted()
+		})
+		ui.Row().Gap(8).Children(func() {
+			if ui.Button("在 Finder 中显示").Small().Outline().Clicked() {
+				m.revealDataFile()
+			}
+			if ui.Button("清空历史").Small().DangerOutline().Clicked() {
+				if len(m.ws.History) > 0 {
+					m.askConfirm("清空全部历史记录？", "清空后无法恢复。", "清空", func() { m.clearHistory() })
+				}
+			}
+		})
 	})
 }
 
@@ -422,8 +437,8 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 						changed = true
 					}
 				})
-				keyField := ui.TextField(&v.Key, "变量名", "变量名，例如 baseUrl").Width(220).Mono().Small()
-				valField := ui.TextField(&v.Value, "变量值", "变量值").Grow(1).Mono().Small()
+				keyField := ui.TextField(&v.Key, "变量名", "变量名，例如 baseUrl").Width(220).Small()
+				valField := ui.TextField(&v.Value, "变量值", "变量值").Grow(1).Small()
 				if v.Secret {
 					valField = valField.Secure()
 				}

@@ -167,6 +167,10 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 				}
 			})
 		},
+		ExtraTabs: []tray.SettingsTab{
+			{Name: "VivaAPI", View: api.SettingsView},
+		},
+		OnSettingsOpen: api.SyncSettings,
 	})
 	api.SetTray(sh)
 	hist := history.NewWithRoots(history.Roots{

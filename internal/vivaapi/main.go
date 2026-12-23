@@ -1,7 +1,9 @@
 package vivaapi
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -20,12 +22,14 @@ const appName = "VivaAPI"
 // saver debounces workspace writes so typing does not touch the disk or the
 // keychain on every keystroke.
 type saver struct {
-	mu      sync.Mutex
-	pending []byte
-	timer   *time.Timer
-	path    string
-	sec     store.SecretStore
-	onErr   func(error)
+	mu       sync.Mutex
+	pending  []byte
+	timer    *time.Timer
+	path     string
+	sec      store.SecretStore
+	onErr    func(error)
+	lastHash [32]byte
+	hasHash  bool
 }
 
 func (s *saver) schedule(raw []byte) {
@@ -48,6 +52,10 @@ func (s *saver) flush() {
 	}
 	if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
 		s.onErr(err)
+	} else {
+		s.mu.Lock()
+		s.lastHash, s.hasHash = sha256.Sum256(raw), true
+		s.mu.Unlock()
 	}
 }
 
@@ -64,8 +72,24 @@ func (s *saver) flushNow() {
 	if raw != nil {
 		if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
 			s.onErr(err)
+		} else {
+			s.mu.Lock()
+			s.lastHash, s.hasHash = sha256.Sum256(raw), true
+			s.mu.Unlock()
 		}
 	}
+}
+
+func (s *saver) savedHash() ([32]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastHash, s.hasHash
+}
+
+func (s *saver) hasPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pending != nil
 }
 
 func newSaver(path string, sec store.SecretStore) *saver {
@@ -130,6 +154,12 @@ func newModel(path string, sec store.SecretStore) *model {
 		m.respSplit.Pos = h
 	}
 	m.saver = newSaver(path, sec)
+	if raw, err := os.ReadFile(path); err == nil {
+		m.wsFileHash = sha256.Sum256(raw)
+		if info, err := os.Stat(path); err == nil {
+			m.wsModTime = info.ModTime()
+		}
+	}
 	m.saver.onErr = func(err error) {
 		m.post(func() {
 			m.toaster.Show("保存失败", err.Error(), ui.ToastError)
