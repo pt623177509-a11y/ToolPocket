@@ -5,7 +5,6 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
-	"toolpocket/internal/tray"
 )
 
 // moduleColumnWidth is the width of the leftmost module column.
@@ -22,11 +21,11 @@ func (m *model) topBar(theme gfx.Theme) {
 		tabW = 160
 	}
 	ui.Row().FillWidth().MarginBottom(islandGap).Radius(12).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).
-		PadSides(6, 10, 6, 10).Gap(8).Items(ui.Start).Children(func() {
-		ui.Flow().Width(tabW).Gap(4).LineGap(4).Children(func() {
+		PadSides(4, 10, 4, 10).Gap(8).Items(ui.Center).Children(func() {
+		ui.Flow().Width(tabW).Gap(6).LineGap(6).Items(ui.Center).Children(func() {
 			tabs := m.ws.TabList()
 			if len(tabs) == 0 {
-				ui.Text("没有打开的接口").Muted().FontSize(12).PadX(6)
+				ui.Text("没有打开的接口").Muted().FontSize(12).PadX(8)
 			}
 			for _, tab := range tabs {
 				item := m.ws.FindRequest(tab.ItemID)
@@ -47,7 +46,7 @@ func (m *model) topBar(theme gfx.Theme) {
 		ui.Spacer()
 		choices, labelFn := m.envChoices()
 		m.envSelect = m.ws.ActiveEnvID
-		sel := ui.Select(&m.envSelect, choices, labelFn).Width(140).Label("当前环境")
+		sel := ui.Select(&m.envSelect, choices, labelFn).Width(140).Height(32).Label("当前环境")
 		if sel.Changed() {
 			picked := m.envSelect
 			if picked == "__manage__" {
@@ -58,19 +57,18 @@ func (m *model) topBar(theme gfx.Theme) {
 				m.persist()
 			}
 		}
-		if m.tray != nil && m.tray.Suite() {
-			if ui.Button("接口设置").Small().Ghost().Tooltip("VivaAPI 接口设置").Clicked() {
+		// VivaAPI's own settings live in the standalone app; the ToolPocket
+		// suite manages its tools from the suite's own settings.
+		if m.tray == nil {
+			if ui.Button("设置").Small().Ghost().Clicked() {
 				m.syncDialogFields()
 				m.settingsOpen = true
 			}
-		} else if m.tray != nil {
-			if tray.GearButton("设置").Clicked() {
+		} else if !m.tray.Suite() {
+			if ui.Button("接口设置").Small().Ghost().Tooltip("VivaAPI 设置").Height(32).Clicked() {
 				m.syncDialogFields()
 				m.settingsOpen = true
 			}
-		} else if ui.Button("设置").Small().Ghost().Clicked() {
-			m.syncDialogFields()
-			m.settingsOpen = true
 		}
 	})
 }
@@ -132,25 +130,25 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 	}
 	ui.Key("tab-" + tab.ID)
 	closeClicked := false
-	tabBox := ui.Row().PadSides(2, 6, 2, 6).Radius(6).Gap(3).Items(ui.Center).Shrink(0).Background(bg).
+	tabBox := ui.Row().Height(32).PadSides(0, 8, 0, 8).Radius(8).Gap(6).Items(ui.Center).Shrink(0).Background(bg).
 		Border(1, border).Transition().Hover(ui.Look{}.Background(hoverBg)).
 		Hit(ui.ID(), "标签 "+title).Tooltip(tooltip).Children(func() {
-		methodBadgeSized(method, theme, 32, 14, 8)
-		name := ui.Text(title).FontSize(10).MaxWidth(150).Ellipsis().Shrink(0)
+		methodBadgeSized(method, theme, 36, 18, 9)
+		name := ui.Text(title).FontSize(12).MaxWidth(160).Ellipsis().Shrink(0)
 		if active {
 			name = name.Color(m.accentText()).Weight(600)
 		}
 		_ = name
 		if tab.Pinned {
-			ui.Row().PadSides(0, 3, 0, 3).Height(13).Radius(3).Items(ui.Center).Justify(ui.Center).
+			ui.Row().PadSides(0, 4, 0, 4).Height(16).Radius(4).Items(ui.Center).Justify(ui.Center).
 				Background(m.accentSoft(0.16)).Children(func() {
-				ui.Text("固定").FontSize(8).Bold().Color(m.accentText())
+				ui.Text("固定").FontSize(9).Bold().Color(m.accentText())
 			})
 		} else {
-			closeBtn := ui.Column().Size(16, 16).Radius(3).Items(ui.Center).Justify(ui.Center).
+			closeBtn := ui.Column().Size(18, 18).Radius(4).Items(ui.Center).Justify(ui.Center).
 				Hit(ui.ID(), "关闭 "+title).Transition().Hover(ui.Look{}.Background(theme.Border)).
 				Tooltip("关闭标签 (" + shortcutLabel("W") + ")").Children(func() {
-				ui.Text("×").FontSize(9).Color(theme.MutedForeground)
+				ui.Text("×").FontSize(11).Color(theme.MutedForeground)
 			})
 			if closeBtn.Clicked() {
 				closeClicked = true

@@ -3,6 +3,8 @@ package tray
 import (
 	"testing"
 
+	"toolpocket/internal/appconfig"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
@@ -72,5 +74,37 @@ func TestQuickWindowWaitsForNativeClose(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestQuickWindowSwitchesToolsAndSize(t *testing.T) {
+	s := New(Options{Suite: true, SettingsPath: "", RenderQuick: func(string) {}})
+	s.quickTool = ToolToolbox
+	s.switchQuickTool(ToolAPI)
+	if s.quickTool != ToolAPI {
+		t.Fatalf("quick tool = %q, want %q", s.quickTool, ToolAPI)
+	}
+	if s.quickW != 0 || s.quickH != 0 {
+		t.Fatalf("switching tool changed quick size to %dx%d", s.quickW, s.quickH)
+	}
+	s.config.SetSharedSize(appconfig.QuickSize{Width: 812, Height: 604})
+	got := s.sharedQuickSize()
+	if got.Width != 812 || got.Height != 604 {
+		t.Fatalf("shared quick size = %+v", got)
+	}
+	if q := s.sharedQuickSize(); q != s.sharedQuickSize() {
+		t.Fatal("shared quick size differs between calls")
+	}
+	// Unknown tools are ignored.
+	s.switchQuickTool("unknown")
+	if s.quickTool != ToolAPI {
+		t.Fatalf("unknown tool changed quick tool to %q", s.quickTool)
+	}
+	// A standalone shell stays on its fixed tool.
+	standalone := New(Options{FixedTool: ToolPDMA, RenderQuick: func(string) {}})
+	standalone.quickTool = ToolPDMA
+	standalone.switchQuickTool(ToolAPI)
+	if standalone.quickTool != ToolPDMA {
+		t.Fatalf("standalone quick window switched to %q", standalone.quickTool)
 	}
 }

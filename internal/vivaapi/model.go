@@ -207,6 +207,7 @@ type model struct {
 	urlPrefixDraft    string
 
 	settingsOpen     bool
+	settingsTab      string
 	timeoutText      string
 	historyLimitText string
 

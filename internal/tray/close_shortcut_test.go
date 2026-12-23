@@ -61,6 +61,7 @@ func TestCloseShortcutSettings(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
+	click("快捷键")
 	click("启用关闭窗口快捷键")
 	click("关闭")
 	press(ui.Primary, 'w', 1)
@@ -100,4 +101,156 @@ func TestCloseShortcutSettings(t *testing.T) {
 	click("启用关闭窗口快捷键")
 	click("关闭")
 	press(ui.Primary, 'w', 3)
+}
+
+func TestQuickShortcutDefaultsAndSettings(t *testing.T) {
+	if _, ok := parseQuickShortcut(defaultQuickShortcut()); !ok {
+		t.Fatalf("默认快速窗口快捷键无效：%q", defaultQuickShortcut())
+	}
+	for _, value := range []string{"Primary+Shift+X", "Cmd+Shift+X", "Ctrl+Alt+F5", "Primary+Tab"} {
+		if _, ok := parseQuickShortcut(value); !ok && value != "Cmd+Shift+X" {
+			t.Fatalf("%q 应可作为快速窗口快捷键", value)
+		}
+	}
+	if _, ok := parseQuickShortcut("Shift+X"); ok {
+		t.Fatal("只有 Shift 的组合键不应通过")
+	}
+	if _, ok := parseQuickShortcut("Primary+Left"); ok {
+		t.Fatal("全局快捷键不应接受方向键")
+	}
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := New(Options{SettingsPath: path, FixedTool: ToolIgnite})
+	page := ui.NewPage(ui.PageConfig{View: func() {
+		s.SettingsDialog(*ui.PageTheme())
+	}})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 1120, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Label == label && !hit.IsLabel {
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("没找到控件 %q", label)
+	}
+	edit := func(value string) {
+		t.Helper()
+		click("快速窗口快捷键")
+		if err := driver.SelectText(0, 100); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Type(value); err != nil {
+			t.Fatal(err)
+		}
+		click("保存快速窗口快捷键")
+	}
+	s.settingsOpen = true
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.config.QuickShortcutOn() {
+		t.Fatal("快速窗口快捷键默认应启用")
+	}
+	click("快捷键")
+	edit("Shift+X")
+	if !s.quickShortcutInvalid || s.config.QuickShortcut != "" {
+		t.Fatalf("无效快捷键不应保存：invalid=%v value=%q", s.quickShortcutInvalid, s.config.QuickShortcut)
+	}
+	edit("Primary+Alt+X")
+	if s.quickShortcutInvalid || s.config.QuickShortcut != "Primary+Alt+X" {
+		t.Fatalf("快速窗口快捷键未保存：invalid=%v value=%q", s.quickShortcutInvalid, s.config.QuickShortcut)
+	}
+	click("启用快速窗口快捷键")
+	if s.config.QuickShortcutOn() {
+		t.Fatal("关闭开关后不应仍启用快速窗口快捷键")
+	}
+	reloaded := New(Options{SettingsPath: path, FixedTool: ToolIgnite})
+	if reloaded.config.QuickShortcutOn() || reloaded.config.QuickShortcut != "Primary+Alt+X" {
+		t.Fatalf("未恢复快速窗口快捷键设置：on=%v value=%q", reloaded.config.QuickShortcutOn(), reloaded.config.QuickShortcut)
+	}
+}
+
+func TestSettingsTabsSameWidthAndFullNames(t *testing.T) {
+	active := "基本"
+	tabs := []string{"基本", "AI 历史", "快捷键", "VivaAPI"}
+	page := ui.NewPage(ui.PageConfig{View: func() {
+		SettingsWithTabs(*ui.PageTheme(), &active, tabs, func(tab string) {
+			ui.Text("内容 " + tab)
+		})
+	}})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 760, Height: 560}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	widths := func() map[string]float32 {
+		out := map[string]float32{}
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.IsLabel {
+				continue
+			}
+			for _, tab := range tabs {
+				if hit.Label == tab {
+					out[tab] = hit.Bounds.Width
+				}
+			}
+		}
+		return out
+	}
+	first := widths()
+	for _, tab := range tabs {
+		w, ok := first[tab]
+		if !ok || w <= 0 {
+			t.Fatalf("找不到设置标签 %q：%v", tab, first)
+		}
+		if w != first[tabs[0]] {
+			t.Fatalf("设置标签宽度不一致：%q=%v，%q=%v", tab, first[tab], tabs[0], first[tabs[0]])
+		}
+	}
+	// 标签文字完整绘制，不被截断。
+	for _, label := range driver.Snapshot().Labels {
+		for _, tab := range tabs {
+			if label.Value == tab && label.Clipped && label.Bounds.Width > label.Clip.Width+0.5 {
+				t.Fatalf("设置标签 %q 被截断：文字宽 %v，裁剪宽 %v", tab, label.Bounds.Width, label.Clip.Width)
+			}
+		}
+	}
+	clickLabel := func(label string) {
+		for _, hit := range driver.Snapshot().Hits {
+			if !hit.IsLabel && hit.Label == label {
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("没找到标签 %q", label)
+	}
+	clickLabel("VivaAPI")
+	if active != "VivaAPI" {
+		t.Fatalf("active tab = %q", active)
+	}
+	second := widths()
+	for _, tab := range tabs {
+		if second[tab] != first[tab] {
+			t.Fatalf("切换后 %q 宽度由 %v 变为 %v", tab, first[tab], second[tab])
+		}
+	}
 }

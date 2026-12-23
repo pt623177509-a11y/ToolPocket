@@ -26,7 +26,10 @@ type Settings struct {
 	CloseToTray          *bool                `json:"closeToTray,omitempty"`
 	CloseShortcutEnabled bool                 `json:"closeShortcutEnabled,omitempty"`
 	CloseShortcut        string               `json:"closeShortcut,omitempty"`
+	QuickShortcutEnabled *bool                `json:"quickShortcutEnabled,omitempty"`
+	QuickShortcut        string               `json:"quickShortcut,omitempty"`
 	QuickSizes           map[string]QuickSize `json:"quickSizes,omitempty"`
+	QuickSize            *QuickSize           `json:"quickSize,omitempty"`
 }
 
 // Load reads the settings file. A missing or broken file yields defaults.
@@ -108,12 +111,37 @@ func (s *Settings) SetCloseHidesToTray(hide bool) {
 	s.CloseToTray = &hide
 }
 
+// QuickShortcutOn reports whether the global quick-window shortcut is enabled.
+// It defaults to on for settings files that predate the option.
+func (s Settings) QuickShortcutOn() bool {
+	return s.QuickShortcutEnabled == nil || *s.QuickShortcutEnabled
+}
+
+// SetQuickShortcutEnabled stores the quick-window shortcut choice.
+func (s *Settings) SetQuickShortcutEnabled(on bool) {
+	s.QuickShortcutEnabled = &on
+}
+
 // Size returns the remembered quick window size for tool, or def.
 func (s Settings) Size(tool string, def QuickSize) QuickSize {
 	if q, ok := s.QuickSizes[tool]; ok && q.Width >= 280 && q.Height >= 240 {
 		return q
 	}
 	return def
+}
+
+// SharedSize returns the quick-window size shared by every tool, or def when
+// none has been remembered yet.
+func (s Settings) SharedSize(def QuickSize) QuickSize {
+	if s.QuickSize != nil && s.QuickSize.Width >= 280 && s.QuickSize.Height >= 240 {
+		return *s.QuickSize
+	}
+	return def
+}
+
+// SetSharedSize remembers the quick-window size used by every tool.
+func (s *Settings) SetSharedSize(size QuickSize) {
+	s.QuickSize = &size
 }
 
 // SetSize remembers a quick window size for tool.

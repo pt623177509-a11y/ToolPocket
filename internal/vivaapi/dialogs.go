@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/tray"
 )
 
 func (m *model) dialogs(theme gfx.Theme) {
@@ -102,51 +103,64 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 	if !m.settingsOpen {
 		return
 	}
-	ui.Modal(&m.settingsOpen, "设置", ui.ModalSpec{Width: 560}, func() {
-		ui.Scroll().Height(500).Children(func() {
-			ui.Column().Gap(14).Children(func() {
-				ui.Column().Gap(4).Children(func() {
-					ui.Text("主题").Muted().FontSize(12)
-					if ui.Select(&m.ws.Settings.Theme, []string{store.ThemeSystem, store.ThemeLight, store.ThemeDark}, themeLabel).Width(200).Label("主题").Changed() {
-						m.applyTheme()
-						m.persist()
+	tabs := []string{"基本", "VivaAPI", "快捷键"}
+	ui.Modal(&m.settingsOpen, "设置", ui.ModalSpec{Width: 720}, func() {
+		tray.SettingsWithTabs(theme, &m.settingsTab, tabs, func(tab string) {
+			switch tab {
+			case "基本":
+				ui.Column().Gap(14).Children(func() {
+					ui.Column().Gap(4).Children(func() {
+						ui.Text("主题").Muted().FontSize(12)
+						if ui.Select(&m.ws.Settings.Theme, []string{store.ThemeSystem, store.ThemeLight, store.ThemeDark}, themeLabel).Width(200).Label("主题").Changed() {
+							m.applyTheme()
+							m.persist()
+						}
+					})
+					if m.tray != nil {
+						m.tray.SettingsSection(theme)
 					}
 				})
+			case "快捷键":
 				if m.tray != nil {
-					m.tray.SettingsSection(theme)
+					m.tray.ShortcutSettings(theme)
+				} else {
+					ui.Text("当前运行环境暂不支持快捷键设置").Muted().FontSize(12)
 				}
-				ui.Column().Gap(4).Children(func() {
-					ui.Text("默认超时（秒）").Muted().FontSize(12)
-					if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Mono().Changed() {
-						m.onSettingsChanged()
-					}
-				})
-				ui.Column().Gap(4).Children(func() {
-					ui.Text("默认 User-Agent").Muted().FontSize(12)
-					if ui.TextField(&m.ws.Settings.UserAgent, "默认 User-Agent", "VivaAPI/1.0").Grow(1).Mono().Changed() {
-						m.persist()
-					}
-				})
-				ui.Column().Gap(8).Children(func() {
-					if ui.Switch(&m.ws.Settings.FollowRedirects, "跟随重定向（3xx 自动跳转）").Changed() {
-						m.persist()
-					}
-					if ui.Switch(&m.ws.Settings.SkipTLSVerify, "忽略 TLS 证书校验").Changed() {
-						m.persist()
-					}
-					if ui.Switch(&m.ws.Settings.UseSystemProxy, "使用系统代理").Changed() {
-						m.persist()
-					}
-				})
-				ui.Column().Gap(4).Children(func() {
-					ui.Text("历史记录保留条数").Muted().FontSize(12)
-					if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Mono().Changed() {
-						m.onSettingsChanged()
-					}
-				})
-				ui.Column().Gap(6).Children(func() {
-					ui.Text("数据文件").Muted().FontSize(12)
-					ui.Text(m.path).FontSize(12).Mono().Muted()
+			default:
+				ui.Column().Gap(14).Children(func() {
+					ui.Column().Gap(4).Children(func() {
+						ui.Text("默认超时（秒）").Muted().FontSize(12)
+						if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Mono().Changed() {
+							m.onSettingsChanged()
+						}
+					})
+					ui.Column().Gap(4).Children(func() {
+						ui.Text("默认 User-Agent").Muted().FontSize(12)
+						if ui.TextField(&m.ws.Settings.UserAgent, "默认 User-Agent", "VivaAPI/1.0").Grow(1).Mono().Changed() {
+							m.persist()
+						}
+					})
+					ui.Column().Gap(8).Children(func() {
+						if ui.Switch(&m.ws.Settings.FollowRedirects, "跟随重定向（3xx 自动跳转）").Changed() {
+							m.persist()
+						}
+						if ui.Switch(&m.ws.Settings.SkipTLSVerify, "忽略 TLS 证书校验").Changed() {
+							m.persist()
+						}
+						if ui.Switch(&m.ws.Settings.UseSystemProxy, "使用系统代理").Changed() {
+							m.persist()
+						}
+					})
+					ui.Column().Gap(4).Children(func() {
+						ui.Text("历史记录保留条数").Muted().FontSize(12)
+						if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Mono().Changed() {
+							m.onSettingsChanged()
+						}
+					})
+					ui.Column().Gap(6).Children(func() {
+						ui.Text("数据文件").Muted().FontSize(12)
+						ui.Text(m.path).FontSize(12).Mono().Muted()
+					})
 					ui.Row().Gap(8).Children(func() {
 						if ui.Button("在 Finder 中显示").Small().Outline().Clicked() {
 							m.revealDataFile()
@@ -158,7 +172,7 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 						}
 					})
 				})
-			})
+			}
 		})
 	}, func() {
 		if ui.Button("关闭").Primary().Clicked() {

@@ -988,6 +988,7 @@ func TestSettingsGearDialogTrayOptions(t *testing.T) {
 	rootWaitFor(t, driver, "关闭主窗口时", 2*time.Second)
 	rootWaitFor(t, driver, "显示托盘图标", 2*time.Second)
 	rootWaitFor(t, driver, "主题", 2*time.Second)
+	rootClick(t, driver, "快捷键")
 	rootWaitHit(t, driver, "启用关闭窗口快捷键", 2*time.Second)
 	if m.tray.Settings().CloseShortcutEnabled {
 		t.Fatal("关闭窗口快捷键默认应关闭")
@@ -998,6 +999,7 @@ func TestSettingsGearDialogTrayOptions(t *testing.T) {
 		t.Fatal("未保存关闭窗口快捷键开关")
 	}
 	rootClick(t, driver, "启用关闭窗口快捷键")
+	rootClick(t, driver, "工具箱")
 	if m.toolbox.AutoCopyAfterConvert() {
 		t.Fatal("toolbox auto-copy should be off by default")
 	}
@@ -1012,6 +1014,7 @@ func TestSettingsGearDialogTrayOptions(t *testing.T) {
 	}
 
 	// Switch the tray click to the quick window.
+	rootClick(t, driver, "基本")
 	rootClick(t, driver, "点击托盘图标时")
 	rootClick(t, driver, "打开快速窗口")
 	if m.tray.Settings().TrayOpensMain() {

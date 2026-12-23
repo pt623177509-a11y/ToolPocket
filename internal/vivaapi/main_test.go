@@ -692,6 +692,7 @@ func TestSettingsThemeAndPersistence(t *testing.T) {
 	m, driver := openApp(t)
 
 	clickLabel(t, driver, "设置")
+	clickLabel(t, driver, "VivaAPI")
 	clickLabel(t, driver, "默认超时（秒）")
 	if err := driver.SelectText(0, 1<<20); err != nil {
 		t.Fatal(err)
@@ -709,6 +710,7 @@ func TestSettingsThemeAndPersistence(t *testing.T) {
 	if !m.ws.Settings.SkipTLSVerify {
 		t.Fatal("TLS switch did not change settings")
 	}
+	clickLabel(t, driver, "基本")
 	clickLabel(t, driver, "主题")
 	clickLabel(t, driver, "深色")
 	if m.ws.Settings.Theme != store.ThemeDark {
@@ -951,6 +953,7 @@ func TestMultipartAndBinaryFilePickers(t *testing.T) {
 func TestSettingsRevealPathAndFolderExport(t *testing.T) {
 	m, driver := openApp(t)
 	clickLabel(t, driver, "设置")
+	clickLabel(t, driver, "VivaAPI")
 	clickLabel(t, driver, "在 Finder 中显示")
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -1715,8 +1718,11 @@ func TestTabsWrapAndStayCompact(t *testing.T) {
 	}
 	first := hitBounds(t, driver, "标签 GET 示例")
 	last := hitBounds(t, driver, "标签 长接口名称7")
-	if first.Height > 28 {
-		t.Fatalf("tab height not compact: %v", first.Height)
+	if first.Height > 32 {
+		t.Fatalf("tab height too tall: %v", first.Height)
+	}
+	if env := hitBounds(t, driver, "当前环境"); env.Height != first.Height {
+		t.Fatalf("environment select height %v should match tab height %v", env.Height, first.Height)
 	}
 	if last.Y <= first.Y+first.Height/2 {
 		t.Fatalf("tabs did not wrap onto a new line: first=%+v last=%+v", first, last)

@@ -109,6 +109,7 @@ type Shell struct {
 	quickClosing bool
 	quickW       int
 	quickH       int
+	quickTool    string
 
 	claim       *singleinstance.Instance
 	pendingShow atomic.Bool
@@ -116,6 +117,12 @@ type Shell struct {
 	settingsOpen         bool
 	closeShortcutDraft   string
 	closeShortcutInvalid bool
+	quickShortcutDraft   string
+	quickShortcutInvalid bool
+	quickShortcutNote    string
+	quickShortcutStop    func()
+	quickAnchor          app.StatusAnchor
+	settingsTab          string
 
 	theme      gfx.Theme
 	systemDark bool
@@ -136,6 +143,7 @@ func New(opts Options) *Shell {
 	}
 	s := &Shell{opts: opts, config: appconfig.Load(opts.SettingsPath)}
 	s.closeShortcutDraft = s.config.CloseShortcut
+	s.quickShortcutDraft = s.config.QuickShortcut
 	s.theme = gfx.LightTheme()
 	if opts.SetThemeMode == nil {
 		s.applyTheme()
@@ -185,6 +193,10 @@ func (s *Shell) ClaimSingleInstance(id string) bool {
 
 // Close releases the single-instance claim.
 func (s *Shell) Close() {
+	if s.quickShortcutStop != nil {
+		s.quickShortcutStop()
+		s.quickShortcutStop = nil
+	}
 	if s.claim != nil {
 		s.claim.Close()
 		s.claim = nil
@@ -204,6 +216,7 @@ func (s *Shell) Attach(a *app.Application, main *app.Window, mainInv *app.Invali
 		s.ShowMain()
 	}
 	s.SyncStatusItem()
+	s.refreshQuickShortcut()
 }
 
 // CloseRequested is the main window's OnCloseRequest handler. With
@@ -308,6 +321,25 @@ func (s *Shell) activeTool() string {
 	return ToolToolbox
 }
 
+// sharedQuickSize returns the size used by every tool's quick window. Older
+// settings stored one size per tool; the active tool's size seeds the shared
+// value once, after which adjusting any tool applies to all.
+func (s *Shell) sharedQuickSize() appconfig.QuickSize {
+	def := appconfig.QuickSize{Width: 960, Height: 680}
+	if q := s.config.SharedSize(appconfig.QuickSize{}); q.Width >= 280 && q.Height >= 240 {
+		return q
+	}
+	if q, ok := s.config.QuickSizes[s.activeTool()]; ok && q.Width >= 280 && q.Height >= 240 {
+		return q
+	}
+	for _, tool := range s.opts.Tools {
+		if q, ok := s.config.QuickSizes[tool.ID]; ok && q.Width >= 280 && q.Height >= 240 {
+			return q
+		}
+	}
+	return def
+}
+
 func (s *Shell) addStatusItem() {
 	iconTool := s.trayIconTool()
 	if s.opts.Suite {
@@ -343,6 +375,7 @@ func (s *Shell) addStatusItem() {
 }
 
 func (s *Shell) handleStatusClick(click app.StatusClick) {
+	s.quickAnchor = click.Anchor
 	if s.config.TrayOpensMain() {
 		s.closeQuick()
 		s.ShowMain()
@@ -362,7 +395,8 @@ func (s *Shell) openQuick(anchor app.StatusAnchor) {
 		return
 	}
 	tool := s.activeTool()
-	size := s.config.Size(tool, DefaultSize(tool))
+	s.quickTool = tool
+	size := s.sharedQuickSize()
 	inv := &app.Invalidator{}
 	s.quickInv = inv
 	s.quickW, s.quickH = size.Width, size.Height
@@ -388,10 +422,11 @@ func (s *Shell) openQuick(anchor app.StatusAnchor) {
 		OnClosed: s.detachQuick,
 	}
 	page := ui.PageConfig{View: func() {
-		if tool == ToolIgnite {
+		current := s.currentQuickTool()
+		if current == ToolIgnite {
 			s.windowShortcut(s.closeQuick)
 		}
-		s.quickView(tool)
+		s.quickView(current)
 	}, Theme: s.QuickTheme()}
 	w, err := desktop.OpenWindow(s.application, cfg, page)
 	if err != nil {
@@ -414,6 +449,7 @@ func (s *Shell) detachQuick() {
 	s.quick = nil
 	s.quickClosing = false
 	s.quickW, s.quickH = 0, 0
+	s.quickTool = ""
 	s.resizing = false
 	s.resizeMode = 0
 }
@@ -494,13 +530,89 @@ func (s *Shell) setThemeMode(mode string) {
 	s.Invalidate()
 }
 
+// currentQuickTool returns the tool shown by the open quick window.
+func (s *Shell) currentQuickTool() string {
+	if s.quickTool != "" {
+		return s.quickTool
+	}
+	return s.activeTool()
+}
+
+// switchQuickTool changes the app shown by the open quick window. Every tool
+// shares one quick-window size, so switching keeps the current size.
+func (s *Shell) switchQuickTool(id string) {
+	if !s.opts.Suite || s.quickTool == id {
+		return
+	}
+	found := false
+	for _, tool := range s.opts.Tools {
+		if tool.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	s.quickTool = id
+	if s.quick != nil {
+		_ = s.quick.SetTitle(s.toolTitle(id))
+	}
+	if s.quickInv != nil {
+		s.quickInv.Invalidate()
+	}
+}
+
+// quickTabStrip declares the app tabs at the top of the suite's quick window.
+func (s *Shell) quickTabStrip(t gfx.Theme, current string) {
+	if !s.opts.Suite || len(s.opts.Tools) <= 1 {
+		return
+	}
+	ui.Row().FillWidth().Height(40).PadSides(0, 8, 0, 8).Gap(4).Items(ui.Center).Background(t.Card).
+		DrawOver(func(d *ui.DrawContext) {
+			r := d.Rect
+			d.Canvas.Fill(gfx.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width, Height: 1}, t.Border)
+		}).Children(func() {
+		for _, tool := range s.opts.Tools {
+			tt := tool
+			selected := current == tt.ID
+			ui.Key("quick-tab:" + tt.ID)
+			ink := t.Foreground
+			weight := float32(gfx.WeightRegular)
+			if selected {
+				weight = 600
+			} else {
+				ink.Alpha *= 0.65
+			}
+			row := ui.Row().Height(28).PadSides(0, 10, 0, 10).Radius(8).Items(ui.Center).Grow(0).Shrink(0).
+				Background(func() gfx.Color {
+					if selected {
+						return t.Primary.WithAlpha(0.12)
+					}
+					return gfx.Color{}
+				}()).Transition().Hover(ui.Look{}.Background(t.Hover)).
+				HitWith(ui.ID(), "快速切换 "+tt.Title, gfx.HitOptions{Role: gfx.RoleTab, Value: tt.Title, Selected: selected}).
+				Children(func() {
+					ui.Text(tt.Title).FontSize(12).Weight(weight).Color(ink)
+				})
+			if row.Clicked() {
+				s.switchQuickTool(tt.ID)
+			}
+		}
+		ui.Spacer()
+	})
+}
+
 func (s *Shell) quickView(tool string) {
 	t := *s.QuickTheme()
 	ui.Stack().Fill().Background(t.Background).Children(func() {
 		ui.Column().Fill().Children(func() {
-			if s.opts.RenderQuick != nil {
-				s.opts.RenderQuick(tool)
-			}
+			s.quickTabStrip(t, tool)
+			ui.Column().Grow(1).FillWidth().Children(func() {
+				if s.opts.RenderQuick != nil {
+					s.opts.RenderQuick(tool)
+				}
+			})
 		})
 		// The right edge, bottom edge and bottom-right corner resize the
 		// frameless panel; the corner carries a small always-visible grip.
@@ -584,8 +696,7 @@ func (s *Shell) handleQuickPointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		s.resizing = false
 		s.resizeMode = 0
-		tool := s.activeTool()
-		s.config.SetSize(tool, appconfig.QuickSize{Width: s.quickW, Height: s.quickH})
+		s.config.SetSharedSize(appconfig.QuickSize{Width: s.quickW, Height: s.quickH})
 		s.Save()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -617,26 +728,62 @@ func GearButton(label string) ui.Box {
 	return ui.Button(label).Icon(gearIcon).IconOnly().Small().Ghost().Tooltip(label)
 }
 
-// SettingsDialog declares the shared settings modal.
+// appSettingsName is the left-tab name of the app's own settings page.
+func (s *Shell) appSettingsName() string {
+	if s.opts.Suite {
+		// The suite's own settings page holds the toolbox preferences.
+		return "工具箱"
+	}
+	return s.toolTitle(s.opts.FixedTool)
+}
+
+// ShortcutSettings declares the shortcut page shared by app settings dialogs.
+func (s *Shell) ShortcutSettings(t gfx.Theme) {
+	ui.Column().Gap(14).Children(func() {
+		ui.Column().Gap(6).Children(func() {
+			ui.Text("快速窗口").FontSize(12).Bold()
+			s.quickShortcutSettings()
+		})
+		ui.Divider()
+		ui.Column().Gap(6).Children(func() {
+			ui.Text("主窗口").FontSize(12).Bold()
+			s.closeShortcutSettings()
+		})
+	})
+}
+
+// SettingsDialog declares the shared settings modal with left-side tabs:
+// 基本, the app's own settings, and 快捷键.
 func (s *Shell) SettingsDialog(t gfx.Theme) {
 	if !s.settingsOpen {
 		return
 	}
-	ui.Modal(&s.settingsOpen, "设置", ui.ModalSpec{Width: 460}, func() {
-		ui.Column().Gap(14).Children(func() {
-			ui.Column().Gap(4).Children(func() {
-				ui.Text("主题").FontSize(12).Muted()
-				mode := s.themeMode()
-				if ui.Select(&mode, []string{ThemeSystem, ThemeLight, ThemeDark}, themeLabel).Width(200).Label("主题").Changed() {
-					s.setThemeMode(mode)
+	appTab := s.appSettingsName()
+	tabs := []string{"基本", appTab, "快捷键"}
+	ui.Modal(&s.settingsOpen, "设置", ui.ModalSpec{Width: 720}, func() {
+		SettingsWithTabs(t, &s.settingsTab, tabs, func(tab string) {
+			switch tab {
+			case "基本":
+				ui.Column().Gap(14).Children(func() {
+					ui.Column().Gap(4).Children(func() {
+						ui.Text("主题").FontSize(12).Muted()
+						mode := s.themeMode()
+						if ui.Select(&mode, []string{ThemeSystem, ThemeLight, ThemeDark}, themeLabel).Width(200).Label("主题").Changed() {
+							s.setThemeMode(mode)
+						}
+					})
+					s.SettingsSection(t)
+				})
+			case "快捷键":
+				s.ShortcutSettings(t)
+			default:
+				if s.opts.ExtraSettings != nil {
+					s.opts.ExtraSettings(t)
+				} else {
+					ui.Column().Gap(8).Children(func() {
+						ui.Text(appTab + " 暂无专属设置").Muted().FontSize(12)
+					})
 				}
-			})
-			s.SettingsSection(t)
-			if s.opts.Suite || s.opts.FixedTool == ToolIgnite {
-				s.closeShortcutSettings()
-			}
-			if s.opts.ExtraSettings != nil {
-				s.opts.ExtraSettings(t)
 			}
 		})
 	}, func() {
