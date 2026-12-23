@@ -15,6 +15,8 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/tray"
 )
 
 //go:embed empty.pdma.json
@@ -109,6 +111,7 @@ type Model struct {
 	tabs         []tabRef
 	activeTab    int
 	prefsPath    string
+	tray         *tray.Shell
 	fileList     []string
 	groupMode    bool
 	collapsed    map[string]bool

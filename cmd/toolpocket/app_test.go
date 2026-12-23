@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -892,16 +893,38 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 	}
 	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史"})
 
-	// Cmd/Ctrl+1..5 keep their original tab identities after reordering.
+	// Dragging a tab past the last tab moves it to the end (the old drop logic
+	// could never place a tab after the last one).
+	igniteHit := topTabHit(t, driver2, "Ignite")
+	histHit := topTabHit(t, driver2, "AI 历史")
+	sx, sy := igniteHit.Bounds.X+igniteHit.Bounds.Width/2, igniteHit.Bounds.Y+igniteHit.Bounds.Height/2
+	tx, ty := histHit.Bounds.X+histHit.Bounds.Width+2, histHit.Bounds.Y+histHit.Bounds.Height/2
+	if err := driver2.Press(sx, sy, gfx.PointerButtonPrimary); err != nil {
+		t.Fatalf("press Ignite: %v", err)
+	}
+	if err := driver2.Move(tx, ty); err != nil {
+		t.Fatalf("drag Ignite past end: %v", err)
+	}
+	if err := driver2.Release(tx, ty, gfx.PointerButtonPrimary); err != nil {
+		t.Fatalf("release Ignite at end: %v", err)
+	}
+	if err := driver2.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd := []string{tabToolbox, tabAPI, tabPDMA, tabHistory, tabIgnite}
+	assertOrderEqual(t, "order after drag to end", m2.tabOrder, wantEnd)
+	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "VivaAPI", "Pdma", "AI 历史", "Ignite"})
+
+	// Cmd/Ctrl+1..5 follow the current tab order after reordering.
 	shortcuts := []struct {
 		key  rune
 		want string
 	}{
-		{'1', tabIgnite},
+		{'1', tabToolbox},
 		{'2', tabAPI},
 		{'3', tabPDMA},
 		{'4', tabHistory},
-		{'5', tabToolbox},
+		{'5', tabIgnite},
 	}
 	for _, tc := range shortcuts {
 		if _, err := driver2.ShortcutChord(ui.Primary, tc.key); err != nil {
@@ -937,5 +960,176 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 	}
 	if m2.tab != tabPDMA {
 		t.Fatalf("Left from AI 历史 selected %q, want %q", m2.tab, tabPDMA)
+	}
+}
+
+func TestSettingsGearDialogTrayOptions(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+
+	// Defaults: tray icon shown, close hides to tray, tray opens the toolbox.
+	if !m.tray.Settings().TrayIconEnabled() {
+		t.Fatal("tray icon should be enabled by default")
+	}
+	if !m.tray.Settings().CloseHidesToTray() {
+		t.Fatal("close should hide to tray by default")
+	}
+	if got := m.tray.Settings().TrayTool; got != "" {
+		t.Fatalf("default tray tool = %q, want empty (toolbox)", got)
+	}
+	if !m.tray.Settings().TrayOpensMain() {
+		t.Fatal("tray click should open the main window by default")
+	}
+
+	// The old theme dropdown is now a gear button that opens the settings modal.
+	rootClick(t, driver, "设置")
+	rootWaitFor(t, driver, "点击托盘图标时", 2*time.Second)
+	rootWaitFor(t, driver, "快速窗口显示的工具", 2*time.Second)
+	rootWaitFor(t, driver, "关闭主窗口时", 2*time.Second)
+	rootWaitFor(t, driver, "显示托盘图标", 2*time.Second)
+	rootWaitFor(t, driver, "主题", 2*time.Second)
+	rootWaitHit(t, driver, "启用关闭窗口快捷键", 2*time.Second)
+	if m.tray.Settings().CloseShortcutEnabled {
+		t.Fatal("关闭窗口快捷键默认应关闭")
+	}
+	rootClick(t, driver, "启用关闭窗口快捷键")
+	rootWaitHit(t, driver, "关闭窗口快捷键", 2*time.Second)
+	if !loadSettings(p.settingsPath).CloseShortcutEnabled {
+		t.Fatal("未保存关闭窗口快捷键开关")
+	}
+	rootClick(t, driver, "启用关闭窗口快捷键")
+	if m.toolbox.AutoCopyAfterConvert() {
+		t.Fatal("toolbox auto-copy should be off by default")
+	}
+	rootWaitFor(t, driver, "通用信息转换后自动复制结果", 2*time.Second)
+	rootClick(t, driver, "通用信息转换后自动复制结果")
+	if !m.toolbox.AutoCopyAfterConvert() {
+		t.Fatal("toolbox auto-copy switch did not turn on")
+	}
+	raw, err := os.ReadFile(p.toolboxPrefs)
+	if err != nil || !strings.Contains(string(raw), `"autoCopyAfterConvert": true`) {
+		t.Fatalf("toolbox auto-copy not saved: %v %s", err, raw)
+	}
+
+	// Switch the tray click to the quick window.
+	rootClick(t, driver, "点击托盘图标时")
+	rootClick(t, driver, "打开快速窗口")
+	if m.tray.Settings().TrayOpensMain() {
+		t.Fatal("tray click should open the quick window after choosing 打开快速窗口")
+	}
+	if loadSettings(p.settingsPath).TrayOpensMain() {
+		t.Fatal("saved tray click action did not persist")
+	}
+
+	// Change the tool the quick window shows.
+	rootClick(t, driver, "快速窗口显示的工具")
+	rootClick(t, driver, "Pdma")
+	if got := m.tray.Settings().TrayTool; got != tabPDMA {
+		t.Fatalf("tray tool = %q, want %q", got, tabPDMA)
+	}
+	saved := loadSettings(p.settingsPath)
+	if saved.TrayTool != tabPDMA {
+		t.Fatalf("saved tray tool = %q, want %q", saved.TrayTool, tabPDMA)
+	}
+
+	// Change the close behaviour.
+	rootClick(t, driver, "关闭主窗口时")
+	rootClick(t, driver, "直接退出")
+	if m.tray.Settings().CloseHidesToTray() {
+		t.Fatal("close should quit after choosing 直接退出")
+	}
+	if loadSettings(p.settingsPath).CloseHidesToTray() {
+		t.Fatal("saved close behaviour did not persist")
+	}
+
+	// Hide the tray icon.
+	rootClick(t, driver, "显示托盘图标")
+	if m.tray.Settings().TrayIconEnabled() {
+		t.Fatal("tray icon should be disabled after toggling the switch")
+	}
+	if loadSettings(p.settingsPath).TrayIconEnabled() {
+		t.Fatal("saved tray icon flag did not persist")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	rootClick(t, driver, "关闭")
+	rootWaitGone(t, driver, "快速窗口显示的工具", 2*time.Second)
+}
+
+func TestTabShortcutBadgesShowWhileModifierHeldWithoutShift(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	labels := []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "工具箱"}
+	before := make([]gfx.Rect, len(labels))
+	for i, label := range labels {
+		before[i] = topTabHit(t, driver, label).Bounds
+	}
+	badgeTexts := func() map[string]gfx.Text {
+		found := map[string]gfx.Text{}
+		for _, text := range driver.Snapshot().Texts {
+			if text.Bounds.Y < 62 && text.Style.Size < 10 && text.Value >= "1" && text.Value <= "5" && len(text.Value) == 1 {
+				found[text.Value] = text
+			}
+		}
+		return found
+	}
+	if got := badgeTexts(); len(got) != 0 {
+		t.Fatalf("badges visible before modifier held: %v", got)
+	}
+
+	m.setModHeld(true)
+	if err := driver.Advance(220 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	got := badgeTexts()
+	if len(got) != 5 {
+		t.Fatalf("badge digits = %d, want 5: %v", len(got), got)
+	}
+	drawn := map[string]bool{}
+	for _, label := range driver.Snapshot().Labels {
+		if label.Bounds.Y < 62 && label.FontSize < 10 && label.Value >= "1" && label.Value <= "5" && len(label.Value) == 1 {
+			drawn[label.Value] = true
+		}
+	}
+	if len(drawn) != 5 {
+		t.Fatalf("badge digits actually drawn = %d, want 5: %v", len(drawn), drawn)
+	}
+	// The badge overlays the tab without changing its size or the tab's font.
+	for i, label := range labels {
+		after := topTabHit(t, driver, label).Bounds
+		if after != before[i] {
+			t.Fatalf("tab %q bounds changed %v -> %v when the badge appeared", label, before[i], after)
+		}
+	}
+	for _, tabText := range driver.Snapshot().Texts {
+		for _, label := range labels {
+			if tabText.Value == label && tabText.Bounds.Y < 62 && tabText.Style.Size != 12 {
+				t.Fatalf("tab label %q size changed to %.1f", label, tabText.Style.Size)
+			}
+		}
+	}
+	// Each digit sits inside the top-right of its tab.
+	for i, label := range labels {
+		digit := got[strconv.Itoa(i+1)]
+		tab := before[i]
+		if digit.Bounds.X < tab.X+tab.Width/2 || digit.Bounds.Y > tab.Y+tab.Height/2 {
+			t.Fatalf("badge %d %v is not in the top-right of tab %q %v", i+1, digit.Bounds, label, tab)
+		}
+		cx := digit.Bounds.X + digit.Bounds.Width/2
+		if cx < tab.X || cx > tab.X+tab.Width || digit.Bounds.Y < 8 {
+			t.Fatalf("badge %d %v is not on the top-right of tab %q %v", i+1, digit.Bounds, label, tab)
+		}
+	}
+
+	m.setModHeld(false)
+	if err := driver.Advance(220 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if got := badgeTexts(); len(got) != 0 {
+		t.Fatalf("badges still visible after modifier released: %v", got)
 	}
 }

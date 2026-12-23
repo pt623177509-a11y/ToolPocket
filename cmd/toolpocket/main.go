@@ -6,11 +6,14 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
+
+	"toolpocket/internal/modkey"
 )
 
 func init() {
@@ -24,9 +27,27 @@ func openApp(p paths) *model {
 
 func main() {
 	m := openApp(defaultPaths())
+	if !m.tray.ClaimSingleInstance("io.toolpocket.toolpocket") {
+		return
+	}
+	defer m.tray.Close()
+	stopMod := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(18 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopMod:
+				return
+			case <-ticker.C:
+				m.setModHeld(modkey.Held())
+			}
+		}
+	}()
+	defer close(stopMod)
 	stop := app.WatchSystemAppearance(func() {
 		m.api.SystemAppearanceChanged()
-		m.api.Invalidator().Invalidate()
+		m.tray.Invalidate()
 	})
 	defer stop()
 	sig := make(chan os.Signal, 1)
@@ -36,7 +57,14 @@ func main() {
 		m.ignite.StopAllSync()
 		os.Exit(0)
 	}()
-	if err := desktop.Run(m.config(), ui.PageConfig{View: m.page, Theme: m.api.Theme()}); err != nil {
+	if err := app.RunApplication(func(a *app.Application) error {
+		w, err := desktop.OpenWindow(a, m.config(), ui.PageConfig{View: m.page, Theme: m.api.Theme()})
+		if err != nil {
+			return err
+		}
+		m.tray.Attach(a, w, m.api.Invalidator())
+		return nil
+	}); err != nil {
 		log.Fatal(err)
 	}
 }

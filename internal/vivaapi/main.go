@@ -133,6 +133,7 @@ func newModel(path string, sec store.SecretStore) *model {
 	m.initDrag()
 	m.applyTheme()
 	m.syncDialogFields()
+	m.restoreReqTabForActiveTab()
 	if loadErr != nil {
 		m.pendingToast = [3]string{"读取工作区失败", loadErr.Error() + "，已使用默认数据", "error"}
 	}

@@ -2,21 +2,53 @@ package vivaapi
 
 import (
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui/desktop"
 
 	"toolpocket/internal/appdir"
+	"toolpocket/internal/tray"
 )
 
 // Run opens VivaAPI as a standalone window using the shared workspace.
 func Run() error {
-	m := newModel(appdir.Default().VivaAPIWorkspace, nil)
+	p := appdir.Default()
+	m := newModel(p.VivaAPIWorkspace, nil)
+	sh := tray.New(tray.Options{
+		SettingsPath: p.SettingsPath,
+		FixedTool:    tray.ToolAPI,
+		RenderQuick:  func(string) { m.page() },
+		QuickTheme:   func() *gfx.Theme { return &m.theme },
+		ThemeMode:    func() string { return m.ws.Settings.Theme },
+		SetThemeMode: func(mode string) {
+			m.ws.Settings.Theme = mode
+			m.applyTheme()
+			m.syncNativeAppearance()
+			m.persist()
+		},
+		OnQuickOpen:  func(q *app.Invalidator) { m.addInvalidator(q) },
+		OnQuickClose: func(q *app.Invalidator) { m.removeInvalidator(q) },
+	})
+	m.tray = sh
+	if !sh.ClaimSingleInstance("dev.vivaapi.app") {
+		return nil
+	}
+	defer sh.Close()
 	stop := app.WatchSystemAppearance(func() {
 		m.systemSynced = true
 		m.syncSystemAppearance()
-		m.invalidator.Invalidate()
+		sh.Invalidate()
 	})
 	defer stop()
-	err := desktop.Run(config(m), pageConfig(m))
+	err := app.RunApplication(func(a *app.Application) error {
+		cfg := config(m)
+		cfg.OnCloseRequest = sh.CloseRequested
+		w, err := desktop.OpenWindow(a, cfg, pageConfig(m))
+		if err != nil {
+			return err
+		}
+		sh.Attach(a, w, &m.invalidator)
+		return nil
+	})
 	m.flushSave()
 	return err
 }

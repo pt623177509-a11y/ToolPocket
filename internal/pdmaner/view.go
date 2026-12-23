@@ -104,6 +104,9 @@ func (m *Model) View() {
 		})
 	})
 	m.confirmDialog(t)
+	if m.tray != nil {
+		m.tray.SettingsDialog(t)
+	}
 }
 
 func (m *Model) confirmDialog(t gfx.Theme) {
@@ -180,6 +183,10 @@ func (m *Model) header(t gfx.Theme) {
 				if ui.Button("另存为…").Outline().Clicked() {
 					ui.After(func() { m.saveAs() })
 				}
+			}
+			ui.Spacer()
+			if m.tray != nil {
+				m.tray.GearButton(t)
 			}
 		})
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
@@ -494,7 +501,7 @@ func (m *Model) tabTitle(tab tabRef) string {
 	switch tab.Kind {
 	case selEntity:
 		if e := m.entityByID(tab.ID); e != nil {
-			return entityTitle(e)
+			return titleOf(e.DefName, e.DefKey)
 		}
 	case selDict:
 		if d := m.dictByID(tab.ID); d != nil {

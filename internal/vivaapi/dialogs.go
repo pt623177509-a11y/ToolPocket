@@ -111,6 +111,9 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 						m.persist()
 					}
 				})
+				if m.tray != nil {
+					m.tray.SettingsSection(theme)
+				}
 				ui.Column().Gap(4).Children(func() {
 					ui.Text("默认超时（秒）").Muted().FontSize(12)
 					if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Mono().Changed() {

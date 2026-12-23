@@ -309,7 +309,7 @@ func TestEntityTitleFormat(t *testing.T) {
 	if got := entityTitle(e); got != "T_USER[用户]" {
 		t.Fatalf("entityTitle = %q", got)
 	}
-	if got := m.tabTitle(tabRef{Kind: selEntity, ID: e.ID}); got != "T_USER[用户]" {
+	if got := m.tabTitle(tabRef{Kind: selEntity, ID: e.ID}); got != "用户" {
 		t.Fatalf("tab title = %q", got)
 	}
 }
@@ -611,5 +611,25 @@ func TestDeleteNeedsConfirmAndUndo(t *testing.T) {
 	clickLabel("撤回")
 	if len(m.proj.Entities[0].Fields) != 1 || m.proj.Entities[0].Fields[0].DefKey != "USER_ID" {
 		t.Fatalf("undo button failed: %+v", m.proj.Entities[0].Fields)
+	}
+}
+
+func TestTabTitleUsesDisplayNameOnly(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := m.proj.Entities[0]
+	e.Comment = "用户表"
+	if got := m.tabTitle(tabRef{Kind: selEntity, ID: e.ID}); got != "用户" {
+		t.Fatalf("entity tab title = %q, want display name 用户", got)
+	}
+	m.views[0].Comment = "用户视图"
+	if got := m.tabTitle(tabRef{Kind: selView, ID: m.views[0].ID}); got != "视图一" {
+		t.Fatalf("view tab title = %q, want 视图一", got)
+	}
+	e.DefName = ""
+	if got := m.tabTitle(tabRef{Kind: selEntity, ID: e.ID}); got != "T_USER" {
+		t.Fatalf("empty display name fallback = %q, want T_USER", got)
 	}
 }

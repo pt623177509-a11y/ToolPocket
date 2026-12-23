@@ -13,6 +13,8 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/tray"
 )
 
 // listItem is one row in the left session list: either a project heading or a
@@ -60,6 +62,7 @@ func typeLabel(kind string) string {
 // Model is the AI history page (Claude Code, Codex, Gemini CLI, ...).
 type Model struct {
 	root        string
+	tray        *tray.Shell
 	sources     []Source
 	rootsHint   string
 	agentFilter string

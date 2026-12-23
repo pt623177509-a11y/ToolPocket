@@ -2653,8 +2653,8 @@ func TestRestoresLastInterfaceAndRequestTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	m3 := newModel(m.path, store.NewMemorySecrets())
-	if m3.reqTab != "参数" {
-		t.Fatalf("invalid reqTab fallback = %q", m3.reqTab)
+	if m3.reqTab != "请求体" {
+		t.Fatalf("invalid reqTab fallback for POST = %q, want 请求体", m3.reqTab)
 	}
 }
 
@@ -2922,4 +2922,72 @@ func curlPostPrefix() string {
 		return "curl.exe -X POST"
 	}
 	return "curl -X POST"
+}
+
+func TestInterfaceSubTabDefaultsAndPerTabMemory(t *testing.T) {
+	m, driver := openApp(t)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	// The active GET interface opens on 参数 by default.
+	if m.reqTab != "参数" {
+		t.Fatalf("GET default tab = %q, want 参数", m.reqTab)
+	}
+	// POST interface with a JSON body opens on 请求体 with JSON still selected.
+	clickLabel(t, driver, "接口 POST 示例")
+	if m.reqTab != "请求体" {
+		t.Fatalf("POST default tab = %q, want 请求体", m.reqTab)
+	}
+	post := m.ws.ActiveRequest()
+	if post.Request.Body.Type != store.BodyJSON {
+		t.Fatalf("POST body type = %q, want json", post.Request.Body.Type)
+	}
+	bodyTypeValue := ""
+	for _, h := range driver.Snapshot().Hits {
+		if h.Label == "请求体类型" {
+			bodyTypeValue = h.Value
+		}
+	}
+	if bodyTypeValue != "JSON" {
+		t.Fatalf("body type select shows %q, want JSON", bodyTypeValue)
+	}
+	// Remember a different sub-tab for this interface only.
+	clickLabel(t, driver, "请求头")
+	if m.reqTab != "请求头" {
+		t.Fatalf("after picking headers = %q", m.reqTab)
+	}
+	clickLabel(t, driver, "接口 GET 示例")
+	if m.reqTab != "参数" {
+		t.Fatalf("GET tab after switching back = %q, want 参数", m.reqTab)
+	}
+	clickLabel(t, driver, "接口 POST 示例")
+	if m.reqTab != "请求头" {
+		t.Fatalf("POST tab remembered = %q, want 请求头", m.reqTab)
+	}
+	// An interface carrying a body type (e.g. JSON on a GET) opens on 请求体,
+	// showing that body type, even without a remembered sub-tab.
+	get := m.ws.ActiveRequest()
+	_ = get
+	clickLabel(t, driver, "接口 GET 示例")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	getItem := m.ws.ActiveRequest()
+	getItem.Request.Body.Type = store.BodyJSON
+	delete(m.ws.UI.ReqTabs, getItem.ID)
+	m.persist()
+	clickLabel(t, driver, "接口 POST 示例")
+	clickLabel(t, driver, "接口 GET 示例")
+	if m.reqTab != "请求体" {
+		t.Fatalf("JSON-bodied GET tab = %q, want 请求体", m.reqTab)
+	}
+	if getItem.Request.Body.Type != store.BodyJSON {
+		t.Fatalf("GET body type = %q, want json", getItem.Request.Body.Type)
+	}
+	// Per-interface memory survives a reload.
+	config(m).OnClosed()
+	m2 := newModel(m.path, store.NewMemorySecrets())
+	if got := m2.ws.UI.ReqTabs[post.ID]; got != "请求头" {
+		t.Fatalf("saved POST tab = %q, want 请求头", got)
+	}
 }

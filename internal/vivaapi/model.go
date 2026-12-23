@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -22,6 +23,7 @@ import (
 	"toolpocket/internal/httpclient"
 	"toolpocket/internal/importer"
 	"toolpocket/internal/store"
+	"toolpocket/internal/tray"
 )
 
 type contextCancel = context.CancelFunc
@@ -80,6 +82,9 @@ type model struct {
 
 	delivery    app.Delivery
 	invalidator app.Invalidator
+	tray        *tray.Shell
+	extraMu     sync.Mutex
+	extraInv    []*app.Invalidator
 
 	theme  gfx.Theme
 	isDark bool
@@ -94,6 +99,7 @@ type model struct {
 
 	sideTab         string
 	reqTab          string
+	reqTabKey       string
 	respTab         string
 	envTab          string
 	ifaceSearch     string
@@ -214,6 +220,7 @@ func (m *model) post(update func()) {
 func (m *model) syncUIState() {
 	m.ws.UI = store.UIState{
 		ReqTab:       m.reqTab,
+		ReqTabs:      m.ws.UI.ReqTabs,
 		RespTab:      m.respTab,
 		JSONView:     m.jsonView,
 		SideTab:      m.sideTab,
@@ -411,6 +418,85 @@ func (m *model) resolver() *httpclient.Resolver {
 		envVars = env.Vars
 	}
 	return httpclient.NewResolver(envVars, m.ws.Globals)
+}
+
+func validReqTab(tab string) bool {
+	return oneOf(tab, "参数", "请求头", "请求体", "认证", "前置操作", "后置操作")
+}
+
+// activeReqKey identifies the interface or case shown by the active tab for
+// remembering its selected request sub-tab.
+func (m *model) activeReqKey() string {
+	tab := m.ws.CurrentTab()
+	if tab == nil {
+		if it := m.ws.ActiveRequest(); it != nil {
+			return it.ID
+		}
+		return ""
+	}
+	if tab.CaseID != "" {
+		return tab.ItemID + "|" + tab.CaseID
+	}
+	return tab.ItemID
+}
+
+// defaultReqTab selects the request sub-tab an interface opens with: GET and
+// similar methods show parameters, POST/PUT/PATCH show the body, and any
+// interface that carries a body (JSON, form, text…) opens on its body.
+func (m *model) defaultReqTab() string {
+	item := m.ws.ActiveRequest()
+	if item == nil || item.Request == nil {
+		return "参数"
+	}
+	req := item.Request
+	if cs := m.activeCaseFor(item); cs != nil {
+		req = &cs.Request
+	}
+	if req.Body.Type != "" && req.Body.Type != store.BodyNone {
+		return "请求体"
+	}
+	switch strings.ToUpper(req.Method) {
+	case "POST", "PUT", "PATCH":
+		return "请求体"
+	}
+	return "参数"
+}
+
+// restoreReqTabForActiveTab picks the remembered sub-tab of the active
+// interface (or its method/body default when it has none yet).
+func (m *model) restoreReqTabForActiveTab() {
+	key := m.activeReqKey()
+	m.reqTabKey = key
+	if key != "" {
+		if saved := m.ws.UI.ReqTabs[key]; validReqTab(saved) {
+			m.reqTab = saved
+			return
+		}
+	}
+	m.reqTab = m.defaultReqTab()
+}
+
+// syncReqTabForActiveTab switches m.reqTab when another tab becomes active.
+func (m *model) syncReqTabForActiveTab() {
+	if m.activeReqKey() == m.reqTabKey {
+		return
+	}
+	m.restoreReqTabForActiveTab()
+}
+
+// rememberReqTab stores the active interface's chosen request sub-tab.
+func (m *model) rememberReqTab() {
+	key := m.activeReqKey()
+	if key == "" || !validReqTab(m.reqTab) {
+		return
+	}
+	if m.ws.UI.ReqTabs == nil {
+		m.ws.UI.ReqTabs = map[string]string{}
+	}
+	if m.ws.UI.ReqTabs[key] == m.reqTab {
+		return
+	}
+	m.ws.UI.ReqTabs[key] = m.reqTab
 }
 
 func (m *model) resetRequestView() {
@@ -646,6 +732,46 @@ func (m *model) locateActiveRequest() {
 	m.persist()
 }
 
+// notify wakes the main window and any attached quick window.
+func (m *model) notify() {
+	m.invalidator.Invalidate()
+	m.extraMu.Lock()
+	extra := append([]*app.Invalidator(nil), m.extraInv...)
+	m.extraMu.Unlock()
+	for _, inv := range extra {
+		inv.Invalidate()
+	}
+}
+
+func (m *model) addInvalidator(inv *app.Invalidator) {
+	if inv == nil || inv == &m.invalidator {
+		return
+	}
+	m.extraMu.Lock()
+	for _, existing := range m.extraInv {
+		if existing == inv {
+			m.extraMu.Unlock()
+			return
+		}
+	}
+	m.extraInv = append(m.extraInv, inv)
+	m.extraMu.Unlock()
+}
+
+func (m *model) removeInvalidator(inv *app.Invalidator) {
+	if inv == nil {
+		return
+	}
+	m.extraMu.Lock()
+	defer m.extraMu.Unlock()
+	for i, existing := range m.extraInv {
+		if existing == inv {
+			m.extraInv = append(m.extraInv[:i], m.extraInv[i+1:]...)
+			return
+		}
+	}
+}
+
 // scheduleLocateNext asks for the next paint of the sidebar locate pass.
 func (m *model) scheduleLocateNext() {
 	if m.locateQueued {
@@ -660,7 +786,7 @@ func (m *model) scheduleLocateNext() {
 		if m.locatePhase == 1 {
 			m.locatePhase = 2
 		}
-		m.invalidator.Invalidate()
+		m.notify()
 	})
 }
 

@@ -44,13 +44,14 @@ type Workspace struct {
 // UIState is the remembered selection of the request, response, JSON view and
 // sidebar tabs.
 type UIState struct {
-	ReqTab       string  `json:"reqTab,omitempty"`
-	RespTab      string  `json:"respTab,omitempty"`
-	JSONView     string  `json:"jsonView,omitempty"`
-	SideTab      string  `json:"sideTab,omitempty"`
-	SidebarWidth float32 `json:"sidebarWidth,omitempty"`
-	WindowWidth  int     `json:"windowWidth,omitempty"`
-	WindowHeight int     `json:"windowHeight,omitempty"`
+	ReqTab       string            `json:"reqTab,omitempty"`
+	ReqTabs      map[string]string `json:"reqTabs,omitempty"`
+	RespTab      string            `json:"respTab,omitempty"`
+	JSONView     string            `json:"jsonView,omitempty"`
+	SideTab      string            `json:"sideTab,omitempty"`
+	SidebarWidth float32           `json:"sidebarWidth,omitempty"`
+	WindowWidth  int               `json:"windowWidth,omitempty"`
+	WindowHeight int               `json:"windowHeight,omitempty"`
 }
 
 // Project groups the modules of one system or product; switching projects

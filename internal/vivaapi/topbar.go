@@ -5,6 +5,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/tray"
 )
 
 // moduleColumnWidth is the width of the leftmost module column.
@@ -57,7 +58,17 @@ func (m *model) topBar(theme gfx.Theme) {
 				m.persist()
 			}
 		}
-		if ui.Button("设置").Small().Ghost().Clicked() {
+		if m.tray != nil && m.tray.Suite() {
+			if ui.Button("接口设置").Small().Ghost().Tooltip("VivaAPI 接口设置").Clicked() {
+				m.syncDialogFields()
+				m.settingsOpen = true
+			}
+		} else if m.tray != nil {
+			if tray.GearButton("设置").Clicked() {
+				m.syncDialogFields()
+				m.settingsOpen = true
+			}
+		} else if ui.Button("设置").Small().Ghost().Clicked() {
 			m.syncDialogFields()
 			m.settingsOpen = true
 		}

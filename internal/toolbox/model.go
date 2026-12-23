@@ -72,10 +72,11 @@ type Model struct {
 	idsMsg          string
 
 	// Common tool state.
-	commonInput  string
-	commonResult string
-	bakTableName string
-	bakSQL       string
+	commonInput          string
+	commonResult         string
+	bakTableName         string
+	bakSQL               string
+	autoCopyAfterConvert bool
 
 	toaster ui.Toaster
 }
@@ -138,8 +139,9 @@ func NewWithPrefs(prefsPath string) *Model {
 }
 
 type toolboxPrefs struct {
-	Order        []string `json:"order"`
-	SidebarWidth float32  `json:"sidebarWidth"`
+	Order                []string `json:"order"`
+	SidebarWidth         float32  `json:"sidebarWidth"`
+	AutoCopyAfterConvert bool     `json:"autoCopyAfterConvert,omitempty"`
 }
 
 func (m *Model) loadPrefs() {
@@ -160,6 +162,7 @@ func (m *Model) loadPrefs() {
 	if p.SidebarWidth >= 180 && p.SidebarWidth <= 420 {
 		m.sideSplit.Pos = p.SidebarWidth
 	}
+	m.autoCopyAfterConvert = p.AutoCopyAfterConvert
 	if len(p.Order) == 0 {
 		return
 	}
@@ -190,7 +193,7 @@ func (m *Model) savePrefs() {
 	if m.prefsPath == "" {
 		return
 	}
-	p := toolboxPrefs{SidebarWidth: m.sideSplit.Pos}
+	p := toolboxPrefs{SidebarWidth: m.sideSplit.Pos, AutoCopyAfterConvert: m.autoCopyAfterConvert}
 	for _, t := range m.toolList {
 		p.Order = append(p.Order, t.id)
 	}
@@ -414,16 +417,45 @@ func (m *Model) dropTool(source, target gfx.ID) {
 	m.savePrefs()
 }
 
+// AutoCopyAfterConvert reports whether conversion results are copied to the
+// clipboard automatically. It is off by default.
+func (m *Model) AutoCopyAfterConvert() bool { return m.autoCopyAfterConvert }
+
+// SetAutoCopyAfterConvert stores the automatic copy preference.
+func (m *Model) SetAutoCopyAfterConvert(on bool) {
+	if m.autoCopyAfterConvert == on {
+		return
+	}
+	m.autoCopyAfterConvert = on
+	m.savePrefs()
+}
+
+func (m *Model) autoCopy(text, what string) {
+	if !m.autoCopyAfterConvert || strings.TrimSpace(text) == "" {
+		return
+	}
+	m.copyText(text, what)
+}
+
 func (m *Model) commonToIn() {
 	m.commonResult = idsToInCondition(m.commonInput)
+	if strings.TrimSpace(m.commonInput) != "" {
+		m.autoCopy(m.commonResult, "转换结果")
+	}
 }
 
 func (m *Model) commonRemoveSpaces() {
 	m.commonResult = removeSpacesToInCondition(m.commonInput)
+	if strings.TrimSpace(m.commonInput) != "" {
+		m.autoCopy(m.commonResult, "转换结果")
+	}
 }
 
 func (m *Model) commonCommaSplit() {
 	m.commonResult = commaSplitToInCondition(m.commonInput)
+	if strings.TrimSpace(m.commonInput) != "" {
+		m.autoCopy(m.commonResult, "转换结果")
+	}
 }
 
 func (m *Model) generateBakSQL() {
@@ -431,6 +463,7 @@ func (m *Model) generateBakSQL() {
 		return
 	}
 	m.bakSQL = backupTableSQL(m.bakTableName, time.Now())
+	m.autoCopy(m.bakSQL, "备份 SQL")
 }
 
 func (m *Model) copyText(text, success string) {

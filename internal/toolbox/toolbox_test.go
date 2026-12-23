@@ -292,3 +292,30 @@ func TestToolListOrderPersists(t *testing.T) {
 		t.Fatalf("repaired order = %v", m3.toolList)
 	}
 }
+
+func TestAutoCopyAfterConvertDefaultsOffAndPersists(t *testing.T) {
+	prefs := filepath.Join(t.TempDir(), "toolbox.json")
+	m := NewWithPrefs(prefs)
+	if m.AutoCopyAfterConvert() {
+		t.Fatal("auto copy should default to off")
+	}
+	m.SetAutoCopyAfterConvert(true)
+	if !m.AutoCopyAfterConvert() {
+		t.Fatal("auto copy did not turn on")
+	}
+	raw, err := os.ReadFile(prefs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"autoCopyAfterConvert": true`) {
+		t.Fatalf("prefs missing auto copy flag: %s", raw)
+	}
+	reloaded := NewWithPrefs(prefs)
+	if !reloaded.AutoCopyAfterConvert() {
+		t.Fatal("auto copy did not reload")
+	}
+	reloaded.SetAutoCopyAfterConvert(false)
+	if reloaded.AutoCopyAfterConvert() {
+		t.Fatal("auto copy did not turn off")
+	}
+}

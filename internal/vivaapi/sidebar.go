@@ -242,7 +242,7 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 				}
 				if target != state.Offset {
 					state.ScrollTo(target)
-					m.invalidator.Invalidate()
+					m.notify()
 				}
 				m.finishLocate()
 				break

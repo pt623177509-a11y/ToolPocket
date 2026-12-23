@@ -16,6 +16,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/textview"
+
+	"toolpocket/internal/tray"
 )
 
 func init() { runtime.LockOSThread() }
@@ -90,6 +92,8 @@ type model struct {
 	sqlSvc     string
 
 	toaster ui.Toaster
+
+	tray *tray.Shell
 
 	importOpen     bool
 	importRoot     string
@@ -1278,16 +1282,13 @@ func (m *model) page() {
 		}
 	}
 	filtering := filterQ != ""
-	// the window uses a custom titlebar whose traffic lights sit inside the
-	// sidebar island's header row
-	leading, trailing := ui.TitlebarInsets()
-	titleLeft := leading + 6 // keep clear of the shifted traffic lights
-	if titleLeft < 16 {
-		titleLeft = 16
-	}
-	titleRight := trailing
-	if titleRight < 10 {
-		titleRight = 10
+	// macOS 的窗口按钮在左侧栏内；Windows 的窗口按钮在窗口最右侧。
+	leading, _ := ui.TitlebarInsets()
+	titleLeft := max(16, leading+6)
+	// 标题行需要同时容纳名称和两个按钮，缩窄侧栏时也不裁切。
+	projectMinWidth := titleLeft + 164
+	if m.tray != nil {
+		projectMinWidth += 34 // 独立版还需要为设置齿轮留位。
 	}
 	// island layout: same outer padding, gap, radius and shadow as the other
 	// pages of the suite.
@@ -1306,15 +1307,9 @@ func (m *model) page() {
 		ui.Row().Grow(1).FillWidth().Pad(8).Children(func() {
 			m.dragItems = map[gfx.ID]dragItem{}
 			// col 1: projects (groups)
-			ui.Column().Width(m.splitProj.Pos).FillHeight().Background(t.Card).Radius(14).Border(1, t.Border).Shadow(gfx.ShadowSM).Clip().Children(func() {
-				ui.Row().FillWidth().Height(38).PadLeft(titleLeft).PadRight(titleRight).Gap(6).Items(ui.Center).MovesWindow().Children(func() {
+			ui.Column().Width(max(projectMinWidth, m.splitProj.Pos)).FillHeight().Background(t.Card).Radius(14).Border(1, t.Border).Shadow(gfx.ShadowSM).Clip().Children(func() {
+				ui.Row().FillWidth().Height(38).PadLeft(titleLeft).PadRight(10).Gap(6).Items(ui.Center).MovesWindow().Children(func() {
 					ui.Text("Ignite").FontSize(13).Bold()
-					if runningTotal > 0 {
-						ui.Text(fmt.Sprintf("%d 运行中", runningTotal)).FontSize(10).Bold().Color(t.Success).
-							PadX(6).PadY(2).Background(t.Success.WithAlpha(0.12)).Radius(9)
-					}
-				})
-				ui.Row().FillWidth().PadX(8).PadY(8).Gap(6).Items(ui.Center).Children(func() {
 					ui.Spacer()
 					if ui.Button("添加 npm 服务").XSmall().Outline().Tooltip("添加 npm 服务").Children(func() {
 						ui.Text("+ npm").FontSize(12)
@@ -1326,7 +1321,16 @@ func (m *model) page() {
 					}).Clicked() {
 						m.openImport()
 					}
+					if m.tray != nil {
+						m.tray.GearButton(*t)
+					}
 				})
+				if runningTotal > 0 {
+					ui.Row().FillWidth().PadX(8).PadY(4).Items(ui.Center).Children(func() {
+						ui.Text(fmt.Sprintf("%d 运行中", runningTotal)).FontSize(10).Bold().Color(t.Success).
+							PadX(6).PadY(2).Background(t.Success.WithAlpha(0.12)).Radius(9)
+					})
+				}
 				if len(groups) == 0 {
 					ui.Column().Fill().Center().Pad(16).Gap(8).Children(func() {
 						ui.Text("还没有项目").Muted()
@@ -1392,7 +1396,7 @@ func (m *model) page() {
 					}
 				})
 			})
-			splitProjBar := ui.Splitter(&m.splitProj).SplitterThickness(0.5).Mins(140, 200).MarginX(3.75)
+			splitProjBar := ui.Splitter(&m.splitProj).SplitterThickness(0.5).Mins(projectMinWidth, 200).MarginX(3.75)
 			drawSplit(splitProjBar, &m.splitProj)
 
 			// col 2: services of the selected project
@@ -1548,6 +1552,9 @@ func (m *model) page() {
 		m.renderRemoveModal()
 		ui.Toasts(&m.toaster)
 	})
+	if m.tray != nil {
+		m.tray.SettingsDialog(*t)
+	}
 }
 
 func (m *model) rightPane(t *ui.Theme) {
@@ -2249,7 +2256,7 @@ func config() app.Config {
 		// Winc-style: no native title strip; the sidebar island's header row
 		// sits beside the traffic lights and is the drag region.
 		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: 46, // centers the traffic lights on the 4px pad + 38px sidebar header row
+		TitlebarHeight: 46, // 将窗口按钮与左侧栏标题行居中对齐
 		// macOS draws a 1pt border inside the content edge for a custom-titlebar
 		// window; a transparent color draws none
 		WindowBorderColor: func() app.Color { return app.Color{} },

@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"toolpocket/internal/appdir"
+	"toolpocket/internal/tray"
 )
 
 // Run opens Ignite as a standalone window. Its data lives in the shared
@@ -24,7 +25,24 @@ func Run() error {
 	eng := newEngine(dataDir, "")
 	inv := &app.Invalidator{}
 	eng.SetInvalidator(inv)
-	m := newModel(eng)
+	var m *model
+	sh := tray.New(tray.Options{
+		SettingsPath: appdir.Default().SettingsPath,
+		FixedTool:    tray.ToolIgnite,
+		RenderQuick:  func(string) { m.page() },
+		OnQuickOpen:  func(q *app.Invalidator) { eng.AddInvalidator(q) },
+		OnQuickClose: func(q *app.Invalidator) { eng.RemoveInvalidator(q) },
+	})
+	m = newModel(eng)
+	m.tray = sh
+	if !sh.ClaimSingleInstance("io.toolpocket.ignite") {
+		return nil
+	}
+	defer sh.Close()
+	stop := app.WatchSystemAppearance(func() {
+		sh.SyncSystemAppearance()
+	})
+	defer stop()
 	// Ctrl+C / kill from a terminal ends the services too.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -45,15 +63,26 @@ func Run() error {
 		cfg.OnFrameChange = func(frame gfx.Rect) {
 			m.lastFrame = &frameState{X: frame.X, Y: frame.Y, Width: frame.Width, Height: frame.Height}
 		}
+		cfg.OnCloseRequest = sh.CloseRequested
 		cfg.OnClosed = func() {
 			m.saveUIState()
 			eng.StopAllSync()
 		}
-		w, err := desktop.OpenWindow(a, cfg, ui.PageConfig{View: m.page, FollowSystemTheme: true})
+		first := true
+		view := func() {
+			sh.MainWindowShortcut()
+			if first {
+				first = false
+				sh.SyncSystemAppearance()
+			}
+			m.page()
+		}
+		w, err := desktop.OpenWindow(a, cfg, ui.PageConfig{View: view, Theme: sh.Theme()})
 		if err != nil {
 			return err
 		}
 		m.win = w
+		sh.Attach(a, w, inv)
 		return nil
 	})
 	eng.StopAllSync()

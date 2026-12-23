@@ -8,20 +8,55 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"toolpocket/internal/appdir"
+	"toolpocket/internal/tray"
 )
 
 // Run opens the PDManer viewer/editor as a standalone window.
 func Run() error {
-	m := NewWithPrefs(filepath.Join(appdir.Default().Root, "pdma-files.json"))
+	p := appdir.Default()
+	m := NewWithPrefs(filepath.Join(p.Root, "pdma-files.json"))
 	inv := &app.Invalidator{}
-	cfg := app.Config{
-		Title:       "Pdma",
-		Width:       1360,
-		Height:      900,
-		MinWidth:    1080,
-		MinHeight:   660,
-		Invalidator: inv,
-		OnClosed:    m.OnClosed,
+	var sh *tray.Shell
+	sh = tray.New(tray.Options{
+		SettingsPath: p.SettingsPath,
+		FixedTool:    tray.ToolPDMA,
+		RenderQuick:  func(string) { m.View() },
+	})
+	m.tray = sh
+	if !sh.ClaimSingleInstance("io.toolpocket.pdma") {
+		return nil
 	}
-	return desktop.Run(cfg, ui.PageConfig{View: m.View, FollowSystemTheme: true})
+	defer sh.Close()
+	stop := app.WatchSystemAppearance(func() {
+		sh.SyncSystemAppearance()
+	})
+	defer stop()
+	err := app.RunApplication(func(a *app.Application) error {
+		cfg := app.Config{
+			Title:          "Pdma",
+			Width:          1360,
+			Height:         900,
+			MinWidth:       1080,
+			MinHeight:      660,
+			Invalidator:    inv,
+			OnCloseRequest: sh.CloseRequested,
+			OnClosed:       m.OnClosed,
+		}
+		first := true
+		view := func() {
+			if first {
+				first = false
+				sh.SyncSystemAppearance()
+			}
+			m.View()
+		}
+		w, err := desktop.OpenWindow(a, cfg, ui.PageConfig{View: view, Theme: sh.Theme()})
+		if err != nil {
+			return err
+		}
+		sh.Attach(a, w, inv)
+		return nil
+	})
+	m.OnClosed()
+	return err
 }

@@ -107,8 +107,34 @@ func TestShowsServicesAndSelects(t *testing.T) {
 	if !strings.Contains(driver.Snapshot().Title, "Ignite") {
 		t.Fatal("window title missing Ignite")
 	}
-	if !shows(driver, "Ignite") {
-		t.Fatal("sidebar header should show the app name")
+	var titleCenter, importCenter, npmCenter, buttonsRight, servicesLeft float32
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == "Ignite" {
+			titleCenter = label.Bounds.Y + label.Bounds.Height/2
+			break
+		}
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.IsLabel {
+			continue
+		}
+		switch hit.Label {
+		case "导入服务":
+			importCenter = hit.Bounds.Y + hit.Bounds.Height/2
+			buttonsRight = max(buttonsRight, hit.Bounds.Right())
+		case "添加 npm 服务":
+			npmCenter = hit.Bounds.Y + hit.Bounds.Height/2
+			buttonsRight = max(buttonsRight, hit.Bounds.Right())
+		case "选择 订单服务":
+			servicesLeft = hit.Bounds.X
+		}
+	}
+	if titleCenter == 0 || importCenter == 0 || npmCenter == 0 ||
+		max(titleCenter, importCenter, npmCenter)-min(titleCenter, importCenter, npmCenter) > 1 {
+		t.Fatalf("Ignite 名称和两个按钮未在同一行：名称 %v、导入 %v、npm %v", titleCenter, importCenter, npmCenter)
+	}
+	if servicesLeft == 0 || buttonsRight >= servicesLeft {
+		t.Fatalf("两个按钮应留在左侧栏：右边界 %v，服务栏起点 %v", buttonsRight, servicesLeft)
 	}
 	if !hasHit(driver, "选择项目 demo") {
 		t.Fatal("project column should list demo")

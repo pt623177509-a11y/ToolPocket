@@ -47,7 +47,13 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			if req.Method == "" {
 				req.Method = "GET"
 			}
-			ui.Select(&req.Method, methods, nil).Width(104).Label("请求方法")
+			methodBefore := req.Method
+			if ui.Select(&req.Method, methods, nil).Width(104).Label("请求方法").Changed() || req.Method != methodBefore {
+				if _, remembered := m.ws.UI.ReqTabs[m.activeReqKey()]; !remembered {
+					m.reqTab = m.defaultReqTab()
+				}
+				m.persist()
+			}
 			urlField := ui.TextField(&req.URL, "URL", "输入请求 URL，或粘贴 cURL 命令").Grow(1).Mono()
 			if urlField.Changed() {
 				trimmed := strings.TrimSpace(req.URL)
@@ -85,6 +91,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 			reqTabBefore := m.reqTab
 			ui.Tabs(&m.reqTab, []string{"参数", "请求头", "请求体", "认证", "前置操作", "后置操作"}, nil).Line().FontSize(12).PadY(0).Gap(2)
 			if m.reqTab != reqTabBefore {
+				m.rememberReqTab()
 				m.persist()
 			}
 		})
@@ -345,6 +352,7 @@ func (m *model) bodyTab(theme gfx.Theme, item *store.Item, req *store.Request) {
 			ui.Text("类型").Muted().FontSize(12)
 			if ui.Select(&req.Body.Type, bodyTypes, bodyTypeLabel).Width(230).Label("请求体类型").Changed() {
 				m.bodyKey = ""
+				m.rememberReqTab()
 				m.persist()
 			}
 			switch req.Body.Type {

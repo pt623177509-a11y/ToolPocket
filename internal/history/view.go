@@ -178,6 +178,9 @@ func (m *Model) View() {
 		}
 	}
 	ui.Toasts(&m.toaster)
+	if m.tray != nil {
+		m.tray.SettingsDialog(t)
+	}
 }
 
 func (m *Model) projectPane(t gfx.Theme) {
@@ -192,6 +195,9 @@ func (m *Model) projectPane(t gfx.Theme) {
 			ui.Spacer()
 			if ui.Button("刷新").XSmall().Outline().Tooltip("重新扫描 Claude Code / Codex / Gemini 等 AI 工具历史").Clicked() {
 				m.Refresh()
+			}
+			if m.tray != nil {
+				m.tray.GearButton(t)
 			}
 		})
 		ui.Row().FillWidth().PadSides(12, 8, 4, 12).Gap(8).Items(ui.Center).Children(func() {

@@ -81,6 +81,7 @@ func (m *model) page() {
 		}
 	}
 
+	m.syncReqTabForActiveTab()
 	// The first paint runs on the window thread, where asking the platform
 	// for its appearance is safe.
 	if !m.systemSynced {

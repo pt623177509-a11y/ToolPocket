@@ -32,6 +32,12 @@ func (a *App) OnClosed() {
 // StopAllSync stops every service started by Ignite.
 func (a *App) StopAllSync() { a.eng.StopAllSync() }
 
+// AddInvalidator wakes another window (the quick window) on engine updates.
+func (a *App) AddInvalidator(inv *app.Invalidator) { a.eng.AddInvalidator(inv) }
+
+// RemoveInvalidator stops waking a closed quick window.
+func (a *App) RemoveInvalidator(inv *app.Invalidator) { a.eng.RemoveInvalidator(inv) }
+
 // SavedFrame returns the stored window frame, if any.
 func (a *App) SavedFrame() (gfx.Rect, bool) {
 	if f := a.m.savedFrame; f != nil && f.Width >= 600 && f.Height >= 400 {

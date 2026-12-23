@@ -321,6 +321,8 @@ type Engine struct {
 	services     []Service
 	rt           map[string]*Runtime
 	inv          *app.Invalidator
+	extraMu      sync.Mutex
+	extraInv     []*app.Invalidator
 	jdks         []JDK
 	npms         []NpmOption
 	notify       func(title, text string)
@@ -384,9 +386,46 @@ func (e *Engine) backfillPorts() {
 
 func (e *Engine) SetInvalidator(inv *app.Invalidator) { e.inv = inv }
 
+// AddInvalidator wakes another window (the quick window) on updates.
+func (e *Engine) AddInvalidator(inv *app.Invalidator) {
+	if inv == nil || inv == e.inv {
+		return
+	}
+	e.extraMu.Lock()
+	for _, existing := range e.extraInv {
+		if existing == inv {
+			e.extraMu.Unlock()
+			return
+		}
+	}
+	e.extraInv = append(e.extraInv, inv)
+	e.extraMu.Unlock()
+}
+
+// RemoveInvalidator stops waking a closed quick window.
+func (e *Engine) RemoveInvalidator(inv *app.Invalidator) {
+	if inv == nil {
+		return
+	}
+	e.extraMu.Lock()
+	defer e.extraMu.Unlock()
+	for i, existing := range e.extraInv {
+		if existing == inv {
+			e.extraInv = append(e.extraInv[:i], e.extraInv[i+1:]...)
+			return
+		}
+	}
+}
+
 func (e *Engine) invalidate() {
 	if e.inv != nil {
 		e.inv.Invalidate()
+	}
+	e.extraMu.Lock()
+	extra := append([]*app.Invalidator(nil), e.extraInv...)
+	e.extraMu.Unlock()
+	for _, inv := range extra {
+		inv.Invalidate()
 	}
 }
 

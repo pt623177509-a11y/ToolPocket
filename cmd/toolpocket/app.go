@@ -1,20 +1,23 @@
 package main
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/appconfig"
 	"toolpocket/internal/appdir"
 	"toolpocket/internal/history"
 	"toolpocket/internal/ignite"
 	"toolpocket/internal/pdmaner"
 	"toolpocket/internal/store"
 	"toolpocket/internal/toolbox"
+	"toolpocket/internal/tray"
 	"toolpocket/internal/vivaapi"
 )
 
@@ -26,10 +29,7 @@ const (
 	tabToolbox = "toolbox"
 )
 
-type settings struct {
-	LastTab  string   `json:"lastTab"`
-	TabOrder []string `json:"tabOrder,omitempty"`
-}
+type settings = appconfig.Settings
 
 var defaultTabOrder = []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox}
 
@@ -80,13 +80,26 @@ type model struct {
 	tabOrder   []string
 	tabHits    []gfx.ID
 	tabTargets map[gfx.ID]string
-	tabDrag    ui.DragState
-	ignite     *ignite.App
-	api        *vivaapi.App
-	hist       *history.Model
-	pdma       *pdmaner.Model
-	toolbox    *toolbox.Model
-	paths      paths
+	tabRects   map[string]gfx.Rect
+
+	tabDragSource       string
+	tabDragActive       bool
+	tabDragStartX       float32
+	tabDragStartY       float32
+	tabDragStartScreenX float32
+	tabDragStartScreenY float32
+	tabDragStartOrder   []string
+	tabDragRects        []gfx.Rect
+
+	modHeld atomic.Bool
+
+	ignite  *ignite.App
+	api     *vivaapi.App
+	hist    *history.Model
+	pdma    *pdmaner.Model
+	toolbox *toolbox.Model
+	tray    *tray.Shell
+	paths   paths
 
 	themeInit        bool
 	histNeedActivate bool
@@ -94,28 +107,11 @@ type model struct {
 }
 
 func loadSettings(path string) settings {
-	var s settings
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s
-	}
-	_ = json.Unmarshal(raw, &s)
-	return s
+	return appconfig.Load(path)
 }
 
 func saveSettings(path string, s settings) {
-	if path == "" {
-		return
-	}
-	raw, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, path)
-	}
+	appconfig.Save(path, s)
 }
 
 // defaultPaths takes the shared data locations resolved by internal/appdir.
@@ -146,28 +142,57 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 			fn()
 		}
 	}
+	var m *model
+	sh := tray.New(tray.Options{
+		SettingsPath: p.settingsPath,
+		Suite:        true,
+		RenderQuick:  func(tool string) { m.quickView(tool) },
+		QuickTheme:   func() *gfx.Theme { return api.Theme() },
+		ThemeMode:    api.ThemeMode,
+		SetThemeMode: api.SetThemeMode,
+		OnQuickOpen: func(q *app.Invalidator) {
+			api.AddInvalidator(q)
+			ign.AddInvalidator(q)
+		},
+		OnQuickClose: func(q *app.Invalidator) {
+			api.RemoveInvalidator(q)
+			ign.RemoveInvalidator(q)
+		},
+		ExtraSettings: func(t gfx.Theme) {
+			ui.Column().Gap(8).Children(func() {
+				ui.Text("工具箱").FontSize(12).Muted()
+				on := m.toolbox.AutoCopyAfterConvert()
+				if ui.Switch(&on, "通用信息转换后自动复制结果").Changed() {
+					m.toolbox.SetAutoCopyAfterConvert(on)
+				}
+			})
+		},
+	})
+	api.SetTray(sh)
 	hist := history.NewWithRoots(history.Roots{
 		Claude: p.claudeRoot,
 		Codex:  p.codexRoot,
 		Gemini: p.geminiRoot,
 		Qwen:   p.qwenRoot,
-	}, p.historyCache, p.historyPrefs, post, inv.Invalidate)
+	}, p.historyCache, p.historyPrefs, post, api.Repaint)
 	pd := pdmaner.NewWithPrefs(filepath.Join(p.dataRoot, "pdma-files.json"))
 	box := toolbox.NewWithPrefs(p.toolboxPrefs)
-	s := loadSettings(p.settingsPath)
+	s := *sh.Settings()
 	tab := s.LastTab
 	if !validTab(tab) {
 		tab = tabAPI
 	}
-	m := &model{
+	m = &model{
 		tab:        tab,
 		tabOrder:   normalizeTabOrder(s.TabOrder),
 		tabTargets: map[gfx.ID]string{},
+		tabRects:   map[string]gfx.Rect{},
 		ignite:     ign,
 		api:        api,
 		hist:       hist,
 		pdma:       pd,
 		toolbox:    box,
+		tray:       sh,
 		paths:      p,
 	}
 	if tab == tabHistory {
@@ -177,7 +202,10 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 }
 
 func (m *model) saveSettings() {
-	saveSettings(m.paths.settingsPath, settings{LastTab: m.tab, TabOrder: normalizeTabOrder(m.tabOrder)})
+	st := m.tray.Settings()
+	st.LastTab = m.tab
+	st.TabOrder = normalizeTabOrder(m.tabOrder)
+	m.tray.Save()
 }
 
 func (m *model) setTab(tab string) {
@@ -195,13 +223,14 @@ func (m *model) setTab(tab string) {
 
 func (m *model) config() app.Config {
 	cfg := app.Config{
-		Title:       "ToolPocket",
-		Width:       1360,
-		Height:      900,
-		MinWidth:    1080,
-		MinHeight:   660,
-		Invalidator: m.api.Invalidator(),
-		Delivery:    m.api.Delivery(),
+		Title:          "ToolPocket",
+		Width:          1360,
+		Height:         900,
+		MinWidth:       1080,
+		MinHeight:      660,
+		Invalidator:    m.api.Invalidator(),
+		Delivery:       m.api.Delivery(),
+		OnCloseRequest: m.tray.CloseRequested,
 		OnClosed: func() {
 			m.hist.SavePrefs()
 			m.ignite.OnClosed()
@@ -210,6 +239,9 @@ func (m *model) config() app.Config {
 		},
 		OnFrameChange: func(frame gfx.Rect) {
 			m.ignite.OnFrameChange(frame)
+		},
+		OnPointer: func(event gfx.PointerEvent) gfx.EventResult {
+			return m.handlePointer(event)
 		},
 		OnKey: func(event gfx.KeyEvent) gfx.EventResult {
 			if result, handled := m.handleTabKey(event); handled {
@@ -231,36 +263,40 @@ func (m *model) config() app.Config {
 	return cfg
 }
 
-func themeLabel(v string) string {
-	switch v {
-	case "light":
-		return "浅色"
-	case "dark":
-		return "深色"
-	default:
-		return "跟随系统"
-	}
-}
-
-func (m *model) page() {
+func (m *model) ensureTheme() {
 	if !m.themeInit {
 		m.themeInit = true
 		m.api.InitTheme()
 	}
-	if ui.Shortcut(ui.Primary, "1") {
-		m.setTab(tabIgnite)
+}
+
+func (m *model) quickView(tool string) {
+	m.ensureTheme()
+	if tool == tabHistory {
+		m.histNeedActivate = false
+		m.hist.Activate()
 	}
-	if ui.Shortcut(ui.Primary, "2") {
-		m.setTab(tabAPI)
+	m.wasHistoryTab = tool == tabHistory
+	switch tool {
+	case tabIgnite:
+		m.ignite.View()
+	case tabPDMA:
+		m.pdma.View()
+	case tabHistory:
+		m.hist.View()
+	case tabToolbox:
+		m.toolbox.View()
+	default:
+		m.api.View()
 	}
-	if ui.Shortcut(ui.Primary, "3") {
-		m.setTab(tabPDMA)
-	}
-	if ui.Shortcut(ui.Primary, "4") {
-		m.setTab(tabHistory)
-	}
-	if ui.Shortcut(ui.Primary, "5") {
-		m.setTab(tabToolbox)
+}
+
+func (m *model) page() {
+	m.ensureTheme()
+	for i, tab := range m.tabOrder {
+		if i < 9 && ui.Shortcut(ui.Primary, strconv.Itoa(i+1)) {
+			m.setTab(tab)
+		}
 	}
 	if m.histNeedActivate && m.tab == tabHistory {
 		m.histNeedActivate = false
@@ -270,6 +306,9 @@ func (m *model) page() {
 	t := *ui.PageTheme()
 	ui.Column().Fill().Background(t.Background).Children(func() {
 		m.topTabs(t)
+		if m.tab == tabIgnite {
+			m.tray.MainWindowShortcut()
+		}
 		ui.Column().Grow(1).FillWidth().Children(func() {
 			switch m.tab {
 			case tabIgnite:
@@ -285,6 +324,7 @@ func (m *model) page() {
 			}
 		})
 	})
+	m.tray.SettingsDialog(t)
 }
 
 func tabLabel(tab string) string {
@@ -311,23 +351,30 @@ func (m *model) topTabs(t gfx.Theme) {
 		m.tabTargets = map[gfx.ID]string{}
 		m.tabHits = m.tabHits[:0]
 		ui.Row().Gap(2).Items(ui.Center).Children(func() {
-			for _, tab := range m.tabOrder {
-				m.topTab(t, tab)
+			for i, tab := range m.tabOrder {
+				m.topTab(t, tab, i+1)
 			}
 		})
 		if m.tab != before {
 			m.onTabWidgetChanged(before)
 		}
 		ui.Spacer()
-		mode := m.api.ThemeMode()
-		sel := ui.Select(&mode, []string{store.ThemeSystem, store.ThemeLight, store.ThemeDark}, themeLabel).Width(120).Label("主题")
-		if sel.Changed() {
-			m.api.SetThemeMode(mode)
-		}
+		m.tray.GearButton(t)
 	})
 }
 
-func (m *model) topTab(t gfx.Theme, tab string) {
+const tabHintSlot uint8 = 64
+
+var tabHintMotion = gfx.Motion{Duration: 150 * time.Millisecond, Easing: gfx.EaseOut}
+
+// setModHeld records whether the primary shortcut modifier is held down.
+func (m *model) setModHeld(held bool) {
+	if m.modHeld.Swap(held) != held {
+		m.api.Invalidator().Invalidate()
+	}
+}
+
+func (m *model) topTab(t gfx.Theme, tab string, shortcut int) {
 	selected := m.tab == tab
 	label := tabLabel(tab)
 	ui.Key("tab:" + tab)
@@ -338,6 +385,11 @@ func (m *model) topTab(t gfx.Theme, tab string) {
 	if !selected {
 		ink.Alpha *= 0.60
 	}
+	hintTarget := float32(0)
+	if m.modHeld.Load() && ui.Canvas().WindowActive() {
+		hintTarget = 1
+	}
+	hint := ui.Canvas().Animate(hitID, tabHintSlot, hintTarget, tabHintMotion)
 	row := ui.Row().Height(30).PadX(9).Center().Radius(t.Metrics.RadiusControl).
 		Hover(ui.Look{}.Background(t.Hover)).
 		Focus(ui.Look{}.Ring(2, t.Ring.WithAlpha(0.5))).
@@ -346,10 +398,27 @@ func (m *model) topTab(t gfx.Theme, tab string) {
 		}).Children(func() {
 		ui.Text(label).FontSize(12).Weight(gfx.WeightMedium).Color(ink)
 	})
-	row = row.DragSource(&m.tabDrag).DropTarget(&m.tabDrag, m.canDropTab, m.dropTab)
-	if m.tabDrag.Dragging() && m.tabDrag.Target() == hitID {
-		row = row.Ring(2, t.Ring)
+	if m.tabDragActive && m.tabDragSource == tab {
+		row = row.Ring(2, t.Primary.WithAlpha(0.55)).Shadow(gfx.ShadowMD)
 	}
+	row = row.Draw(func(d *ui.DrawContext) {
+		r := d.Rect
+		m.tabRects[tab] = r
+		if hint > 0.001 {
+			bg := t.Primary
+			bg.Alpha *= hint
+			fg := t.PrimaryForeground
+			fg.Alpha *= hint
+			badge := gfx.Rect{
+				X:      r.X + r.Width - 12,
+				Y:      r.Y + 1 + (1-hint)*2,
+				Width:  11,
+				Height: 11,
+			}
+			d.Canvas.Rounded(badge, 3.5, bg)
+			d.Canvas.LabelCenter(strconv.Itoa(shortcut), badge, gfx.TextStyle{Size: 7.5, Weight: gfx.WeightMedium, Color: fg})
+		}
+	})
 	if selected {
 		row = row.DrawOver(func(d *ui.DrawContext) {
 			r := d.Rect
@@ -361,52 +430,119 @@ func (m *model) topTab(t gfx.Theme, tab string) {
 	}
 }
 
-func (m *model) canDropTab(source, target gfx.ID) bool {
-	if source == target {
-		return false
-	}
-	_, okS := m.tabTargets[source]
-	_, okT := m.tabTargets[target]
-	return okS && okT
+func (m *model) clearTabDrag() {
+	m.tabDragSource = ""
+	m.tabDragActive = false
+	m.tabDragStartOrder = m.tabDragStartOrder[:0]
+	m.tabDragRects = m.tabDragRects[:0]
 }
 
-func (m *model) dropTab(source, target gfx.ID) {
-	src, okS := m.tabTargets[source]
-	dst, okT := m.tabTargets[target]
-	if !okS || !okT || src == dst {
-		return
+func (m *model) hasTab(tab string) bool {
+	for _, t := range m.tabOrder {
+		if t == tab {
+			return true
+		}
 	}
-	srcIdx, dstIdx := -1, -1
-	for i, tab := range m.tabOrder {
+	return false
+}
+
+// previewTabDrag moves the dragged tab to the slot under pointerX, using the
+// tab rectangles captured when the press began so the order stays stable as
+// the tabs slide under the pointer.
+func (m *model) previewTabDrag(pointerX float32) {
+	src := m.tabDragSource
+	rest := make([]string, 0, len(m.tabDragStartOrder))
+	slot := 0
+	for i, tab := range m.tabDragStartOrder {
 		if tab == src {
-			srcIdx = i
+			continue
 		}
-		if tab == dst {
-			dstIdx = i
+		rest = append(rest, tab)
+		if i < len(m.tabDragRects) {
+			r := m.tabDragRects[i]
+			if pointerX > r.X+r.Width/2 {
+				slot++
+			}
 		}
 	}
-	if srcIdx < 0 || dstIdx < 0 {
-		return
+	if slot < 0 {
+		slot = 0
 	}
-	item := m.tabOrder[srcIdx]
-	rest := make([]string, 0, len(m.tabOrder)-1)
-	rest = append(rest, m.tabOrder[:srcIdx]...)
-	rest = append(rest, m.tabOrder[srcIdx+1:]...)
-	if srcIdx < dstIdx {
-		dstIdx--
+	if slot > len(rest) {
+		slot = len(rest)
 	}
-	if dstIdx < 0 {
-		dstIdx = 0
+	order := make([]string, 0, len(m.tabDragStartOrder))
+	order = append(order, rest[:slot]...)
+	order = append(order, src)
+	order = append(order, rest[slot:]...)
+	same := len(order) == len(m.tabOrder)
+	if same {
+		for i := range order {
+			if order[i] != m.tabOrder[i] {
+				same = false
+				break
+			}
+		}
 	}
-	if dstIdx > len(rest) {
-		dstIdx = len(rest)
+	if !same {
+		m.tabOrder = normalizeTabOrder(order)
 	}
-	order := make([]string, 0, len(m.tabOrder))
-	order = append(order, rest[:dstIdx]...)
-	order = append(order, item)
-	order = append(order, rest[dstIdx:]...)
-	m.tabOrder = normalizeTabOrder(order)
-	m.saveSettings()
+}
+
+// handlePointer implements tab drag reordering with a live preview and a
+// wider, more forgiving hit area than the old drop targets.
+func (m *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
+	switch event.Kind {
+	case gfx.PointerDown:
+		if event.Button != gfx.PointerButtonPrimary {
+			return gfx.EventResult{}
+		}
+		tab, ok := m.tabTargets[event.Target]
+		if !ok {
+			return gfx.EventResult{}
+		}
+		m.tabDragSource = tab
+		m.tabDragActive = false
+		m.tabDragStartX, m.tabDragStartY = event.X, event.Y
+		m.tabDragStartScreenX, m.tabDragStartScreenY = event.ScreenX, event.ScreenY
+		m.tabDragStartOrder = append(m.tabDragStartOrder[:0], m.tabOrder...)
+		m.tabDragRects = m.tabDragRects[:0]
+		for _, tabID := range m.tabDragStartOrder {
+			m.tabDragRects = append(m.tabDragRects, m.tabRects[tabID])
+		}
+		return gfx.EventResult{}
+	case gfx.PointerMove:
+		if m.tabDragSource == "" {
+			return gfx.EventResult{}
+		}
+		if !m.tabDragActive {
+			dx := event.X - m.tabDragStartX
+			dy := event.Y - m.tabDragStartY
+			if dx*dx+dy*dy < 25 {
+				return gfx.EventResult{}
+			}
+			if !m.hasTab(m.tabDragSource) {
+				m.clearTabDrag()
+				return gfx.EventResult{}
+			}
+			m.tabDragActive = true
+		}
+		x := m.tabDragStartX + (event.ScreenX - m.tabDragStartScreenX)
+		m.previewTabDrag(x)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.PointerUp:
+		if m.tabDragSource == "" {
+			return gfx.EventResult{}
+		}
+		wasDrag := m.tabDragActive
+		m.clearTabDrag()
+		if wasDrag {
+			m.saveSettings()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{}
 }
 
 // handleTabKey keeps the top tabs' roving keyboard behavior: Left/Right move

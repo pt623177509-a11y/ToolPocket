@@ -5,6 +5,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/tray"
 )
 
 // App is the VivaAPI page hosted inside the unified window.
@@ -22,8 +23,20 @@ func New(path string, sec store.SecretStore) *App {
 func (a *App) View() { a.m.page() }
 
 func (a *App) Invalidator() *app.Invalidator { return &a.m.invalidator }
-func (a *App) Delivery() *app.Delivery       { return &a.m.delivery }
-func (a *App) Theme() *gfx.Theme             { return &a.m.theme }
+
+// AddInvalidator wakes another window (the quick window) on repaints.
+func (a *App) AddInvalidator(inv *app.Invalidator) { a.m.addInvalidator(inv) }
+
+// RemoveInvalidator stops waking a closed quick window.
+func (a *App) RemoveInvalidator(inv *app.Invalidator) { a.m.removeInvalidator(inv) }
+
+// Repaint wakes the main window and every attached quick window.
+func (a *App) Repaint() { a.m.notify() }
+
+// SetTray connects the page's settings dialog to a tray shell.
+func (a *App) SetTray(sh *tray.Shell)  { a.m.tray = sh }
+func (a *App) Delivery() *app.Delivery { return &a.m.delivery }
+func (a *App) Theme() *gfx.Theme       { return &a.m.theme }
 
 // OnClosed flushes pending workspace saves.
 func (a *App) OnClosed() { a.m.flushSave() }
