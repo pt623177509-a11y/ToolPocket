@@ -367,8 +367,12 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 			if !hasContentType {
 				headers = append(headers, [2]string{"Content-Type", rawContentType(bodyType)})
 			}
-			if req.Body.Raw != "" {
-				bodyArgs = append(bodyArgs, [2]string{"-d", req.Body.Raw})
+			raw := req.Body.Raw
+			if bodyType == store.BodyJSON {
+				raw = store.FilterJSONBody(raw, req.Body.DisabledJSON)
+			}
+			if raw != "" {
+				bodyArgs = append(bodyArgs, [2]string{"-d", raw})
 			}
 		}
 	}

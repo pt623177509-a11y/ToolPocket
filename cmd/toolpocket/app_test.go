@@ -1136,3 +1136,31 @@ func TestTabShortcutBadgesShowWhileModifierHeldWithoutShift(t *testing.T) {
 		t.Fatalf("badges still visible after modifier released: %v", got)
 	}
 }
+
+func TestCustomTitlebarKeepsTabsAndWindowControlsOnOneRow(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+	cfg := m.config()
+	if cfg.WindowMode != app.WindowCustomTitlebar || cfg.TitlebarHeight < 40 {
+		t.Fatalf("ToolPocket should use a custom titlebar, mode=%v height=%v", cfg.WindowMode, cfg.TitlebarHeight)
+	}
+	tab := topTabHit(t, driver, "Ignite")
+	var settings gfx.Rect
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.Label == "设置" {
+			settings = hit.Bounds
+			break
+		}
+	}
+	if settings.Width == 0 {
+		t.Fatal("settings button not found in titlebar")
+	}
+	tabY := tab.Bounds.Y + tab.Bounds.Height/2
+	settingsY := settings.Y + settings.Height/2
+	if diff := tabY - settingsY; diff < -2 || diff > 2 {
+		t.Fatalf("tabs and titlebar controls are not on one row: tab center=%v settings center=%v", tabY, settingsY)
+	}
+	if tab.Bounds.Y+tab.Bounds.Height > cfg.TitlebarHeight+2 {
+		t.Fatalf("tabs fall below the titlebar row: tab=%+v height=%v", tab.Bounds, cfg.TitlebarHeight)
+	}
+}

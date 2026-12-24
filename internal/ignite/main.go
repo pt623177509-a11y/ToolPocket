@@ -187,6 +187,7 @@ type model struct {
 	groupOrder []string
 
 	selectedFolder string
+	hosted         bool // hosted inside ToolPocket, whose own titlebar owns the window buttons
 
 	folderModalOpen    bool
 	folderModalMode    string // "new" or "rename"
@@ -1628,6 +1629,9 @@ func (m *model) page() {
 	// macOS 的窗口按钮在左侧栏内；Windows 的窗口按钮在窗口最右侧。
 	leading, _ := ui.TitlebarInsets()
 	titleLeft := max(16, leading+6)
+	if m.hosted {
+		titleLeft = 16
+	}
 	// 侧栏需要同时容纳项目操作按钮、名称和计数，缩窄时也不裁切。
 	projectMinWidth := titleLeft + 164
 	if m.tray != nil {
@@ -2854,13 +2858,6 @@ func (m *model) renderFolderModal() {
 func config() app.Config {
 	return app.Config{
 		Title: "Ignite", Width: 1120, Height: 740, MinWidth: 1100, MinHeight: 560,
-		// Winc-style: no native title strip; the sidebar island's header row
-		// sits beside the traffic lights and is the drag region.
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: 46, // 将窗口按钮与左侧栏标题行居中对齐
-		// macOS draws a 1pt border inside the content edge for a custom-titlebar
-		// window; a transparent color draws none
-		WindowBorderColor: func() app.Color { return app.Color{} },
 	}
 }
 

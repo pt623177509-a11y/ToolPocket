@@ -17,6 +17,7 @@ const (
 	jsonTypeColumnWidth float32 = 96
 	jsonIndexWidth      float32 = 36
 	jsonDeleteWidth     float32 = 40
+	jsonEnableWidth     float32 = 26
 	jsonColumnGap       float32 = 4
 	jsonRowPad          float32 = 4
 	jsonIndent          float32 = 14
@@ -28,7 +29,7 @@ const (
 func (m *model) jsonFieldRoom(depth int) float32 {
 	return ui.PageBounds().Width - moduleColumnWidth - m.sideSplit.Pos -
 		2*islandPad - 2*islandGap - 2 - 24 - 2*jsonScrollPad -
-		float32(depth)*jsonIndent - 2*jsonRowPad - jsonTypeColumnWidth - jsonDeleteWidth - 3*jsonColumnGap
+		float32(depth)*jsonIndent - 2*jsonRowPad - jsonEnableWidth - jsonTypeColumnWidth - jsonDeleteWidth - 4*jsonColumnGap
 }
 
 // jsonKeyWidth 使用输入框实际的等宽字体测量同级字段名，并给值列留出空间。
@@ -361,6 +362,7 @@ func (m *model) jsonStructureView(theme gfx.Theme, item *store.Item, req *store.
 			switch m.jsonRoot.Kind {
 			case "object":
 				ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(jsonIndent + jsonRowPad).Children(func() {
+					ui.Text("启用").FontSize(10).Color(muted).Width(jsonEnableWidth).TextCenter()
 					ui.Text("字段名").FontSize(11).Color(muted).Width(m.jsonKeyWidth(m.jsonRoot.Children, 1))
 					ui.Text("类型").FontSize(11).Color(muted).Width(jsonTypeColumnWidth)
 					ui.Text("值").FontSize(11).Color(muted).Grow(1)
@@ -368,21 +370,43 @@ func (m *model) jsonStructureView(theme gfx.Theme, item *store.Item, req *store.
 				})
 			case "array":
 				ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(jsonIndent + jsonRowPad).Children(func() {
+					ui.Text("启用").FontSize(10).Color(muted).Width(jsonEnableWidth).TextCenter()
 					ui.Text("索引").FontSize(11).Color(muted).Width(jsonIndexWidth)
 					ui.Text("类型").FontSize(11).Color(muted).Width(jsonTypeColumnWidth)
 					ui.Text("值").FontSize(11).Color(muted).Grow(1)
 					ui.Text("操作").FontSize(11).Color(muted).Width(jsonDeleteWidth).TextCenter()
 				})
 			}
-			m.jsonNodeRows(theme, req, m.jsonRoot, 0, nil, -1, true, 0)
+			m.jsonNodeRows(theme, req, m.jsonRoot, 0, nil, -1, true, 0, "")
 		})
 	})
 }
 
-func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree, depth int, parent *jsonTree, index int, isRoot bool, keyWidth float32) {
+func jsonFieldEnabled(req *store.Request, path string) bool {
+	for _, p := range req.Body.DisabledJSON {
+		if p == path {
+			return false
+		}
+	}
+	return true
+}
+
+func setJSONFieldEnabled(req *store.Request, path string, on bool) {
+	kept := req.Body.DisabledJSON[:0]
+	for _, p := range req.Body.DisabledJSON {
+		if p != path {
+			kept = append(kept, p)
+		}
+	}
+	req.Body.DisabledJSON = kept
+	if !on {
+		req.Body.DisabledJSON = append(req.Body.DisabledJSON, path)
+	}
+}
+
+func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree, depth int, parent *jsonTree, index int, isRoot bool, keyWidth float32, path string) {
 	ui.Key(node.ID)
 	changed := false
-	remove := false
 	rowBg := gfx.Color{}
 	if isRoot {
 		rowBg = theme.Muted.WithAlpha(0.45)
@@ -390,6 +414,15 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 		rowBg = theme.Muted.WithAlpha(0.28)
 	}
 	ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(float32(depth)*jsonIndent + jsonRowPad).Radius(6).Background(rowBg).Children(func() {
+		ui.Row().Width(jsonEnableWidth).Justify(ui.Center).Children(func() {
+			if isRoot || parent == nil {
+				return
+			}
+			if toggleCheck(theme, jsonFieldEnabled(req, path), "字段启用").Tooltip("取消勾选后，发送请求时不带这个字段").Clicked() {
+				setJSONFieldEnabled(req, path, !jsonFieldEnabled(req, path))
+				m.persist()
+			}
+		})
 		if parent != nil {
 			if parent.Kind == "array" {
 				ui.Text(fmt.Sprintf("[%d]", index)).FontSize(11).Muted().Mono().Width(jsonIndexWidth)
@@ -459,27 +492,18 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 			ui.Text(fmt.Sprintf("%d 个元素", len(node.Children))).Muted().FontSize(12).Grow(1)
 		}
 		if !isRoot && parent != nil {
-			if ui.Button("删除").XSmall().Ghost().Tooltip("删除该字段").Clicked() {
-				remove = true
-			}
+			p, idx := parent, index
+			nodeID := node.ID
+			m.deleteButton("json:"+nodeID, "删除该字段", func() {
+				if idx >= 0 && idx < len(p.Children) {
+					p.Children = append(p.Children[:idx], p.Children[idx+1:]...)
+					m.applyJSONTree(req)
+				}
+			})
 		}
 	})
 	if changed {
 		m.applyJSONTree(req)
-	}
-	if remove && parent != nil {
-		p, idx := parent, index
-		label := node.Key
-		if label == "" {
-			label = fmt.Sprintf("[%d]", idx)
-		}
-		m.askConfirm("删除字段「"+label+"」？", "删除后无法恢复。", "删除", func() {
-			if idx >= 0 && idx < len(p.Children) {
-				p.Children = append(p.Children[:idx], p.Children[idx+1:]...)
-				m.applyJSONTree(req)
-			}
-		})
-		return
 	}
 	if node.Kind == "object" || node.Kind == "array" {
 		var childKeyWidth float32
@@ -487,7 +511,12 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 			childKeyWidth = m.jsonKeyWidth(node.Children, depth+1)
 		}
 		for i := range node.Children {
-			m.jsonNodeRows(theme, req, node.Children[i], depth+1, node, i, false, childKeyWidth)
+			child := node.Children[i]
+			childPath := store.ChildIndexPointer(path, i)
+			if node.Kind == "object" {
+				childPath = store.ChildKeyPointer(path, child.Key)
+			}
+			m.jsonNodeRows(theme, req, child, depth+1, node, i, false, childKeyWidth, childPath)
 		}
 		addLabel := "＋ 添加字段"
 		if node.Kind == "array" {

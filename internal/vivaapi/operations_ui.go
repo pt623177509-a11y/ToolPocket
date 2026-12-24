@@ -55,19 +55,17 @@ func (m *model) preOpsTab(theme gfx.Theme, req *store.Request) {
 							m.opKindTag(theme, "变量设置")
 						}
 						ui.Spacer()
-						if ui.Button("删除").XSmall().Ghost().Tooltip("删除该步骤").Clicked() {
-							opID := op.ID
-							m.askConfirm("删除这个前置步骤？", "该步骤的配置会一起删除。", "删除", func() {
-								kept := req.PreOps[:0]
-								for _, o := range req.PreOps {
-									if o.ID != opID {
-										kept = append(kept, o)
-									}
+						opID := op.ID
+						m.deleteButton("pre:"+opID, "删除该步骤", func() {
+							kept := req.PreOps[:0]
+							for _, o := range req.PreOps {
+								if o.ID != opID {
+									kept = append(kept, o)
 								}
-								req.PreOps = kept
-								m.persist()
-							})
-						}
+							}
+							req.PreOps = kept
+							m.persist()
+						})
 					})
 					switch op.Kind {
 					case store.PreOpScript:
@@ -102,14 +100,11 @@ func (m *model) preVarEditor(theme gfx.Theme, vars *[]store.KV) {
 				if keyField.Changed() || valueField.Changed() {
 					changed = true
 				}
-				if ui.Button("删除").XSmall().Ghost().Tooltip("删除该变量").Clicked() {
-					kvID := kv.ID
-					kvKey := kv.Key
-					m.askConfirm("删除变量「"+kvKey+"」？", "删除后无法恢复。", "删除", func() {
-						removeKVByID(vars, kvID)
-						m.persist()
-					})
-				}
+				kvID := kv.ID
+				m.deleteButton("opvar:"+kvID, "删除该变量", func() {
+					removeKVByID(vars, kvID)
+					m.persist()
+				})
 				if changed {
 					m.persist()
 				}
@@ -225,19 +220,17 @@ func (m *model) postOpsTab(theme gfx.Theme, req *store.Request) {
 						} else {
 							ui.Spacer()
 						}
-						if ui.Button("删除").XSmall().Ghost().Tooltip("删除该步骤").Clicked() {
-							opID := op.ID
-							m.askConfirm("删除这个后置步骤？", "该步骤的配置会一起删除。", "删除", func() {
-								kept := req.PostOps[:0]
-								for _, o := range req.PostOps {
-									if o.ID != opID {
-										kept = append(kept, o)
-									}
+						opID := op.ID
+						m.deleteButton("post:"+opID, "删除该步骤", func() {
+							kept := req.PostOps[:0]
+							for _, o := range req.PostOps {
+								if o.ID != opID {
+									kept = append(kept, o)
 								}
-								req.PostOps = kept
-								m.persist()
-							})
-						}
+							}
+							req.PostOps = kept
+							m.persist()
+						})
 					})
 					switch op.Kind {
 					case store.PostOpAssert:

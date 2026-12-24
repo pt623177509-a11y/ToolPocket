@@ -48,6 +48,10 @@ type requestRun struct {
 	bitmap         *gfx.Bitmap
 	image          *uiimage.State
 
+	// detailDecoded is the response's base64 detailMessage decoded, empty when
+	// it has none or is not base64.
+	detailDecoded string
+
 	// Results of pre/post operations for this run.
 	assertions   []assertionResult
 	extracts     []extractResult
@@ -214,6 +218,7 @@ type model struct {
 	settingsTab      string
 	timeoutText      string
 	historyLimitText string
+	undoStepsText    string
 
 	importMenuOpen  bool
 	moduleMenuOpen  bool
@@ -233,6 +238,26 @@ type model struct {
 	wsFileHash         [32]byte
 	wsModTime          time.Time
 	lastWorkspaceCheck time.Time
+
+	// Undo history: the workspace at the last change and the steps before it.
+	// undoEditPaths are the string values last edited, so the next keystroke in
+	// the same field merges into that step instead of making a new one.
+	undoStack       []undoStep
+	undoBase        []byte
+	undoBaseContent []byte
+	undoBaseHash    [32]byte
+	undoEditPaths   []string
+
+	// deleteArmed is the row whose delete button was pressed once; pressing it
+	// again removes the row.
+	deleteArmed   string
+	deleteArmedAt time.Time
+
+	// Detail decode panel: its splitter position, the response it was last
+	// opened for, and the response whose panel the user closed.
+	detailSplit  ui.SplitterState
+	detailPosKey string
+	detailClosed string
 }
 
 // ---------- persistence & theme ----------
@@ -276,6 +301,7 @@ func (m *model) rememberWindowSize(width, height int) {
 func (m *model) persist() {
 	m.syncUIState()
 	if raw := marshalWorkspace(m.ws); raw != nil {
+		m.recordUndo(raw)
 		m.saver.schedule(raw)
 	}
 }
@@ -432,6 +458,7 @@ func (m *model) highlighterFor(language string) highlightFunc {
 func (m *model) syncDialogFields() {
 	m.timeoutText = strconv.Itoa(m.ws.Settings.TimeoutSeconds)
 	m.historyLimitText = strconv.Itoa(m.ws.Settings.HistoryLimit)
+	m.undoStepsText = strconv.Itoa(m.ws.Settings.UndoSteps)
 	if m.ws.FindEnvironment(m.envEditID) == nil {
 		m.envEditID = m.ws.ActiveEnvID
 		if m.ws.FindEnvironment(m.envEditID) == nil && len(m.ws.Environments) > 0 {
@@ -1085,13 +1112,8 @@ func (m *model) reloadWorkspaceIfChanged() bool {
 	}
 	m.ws = ws
 	m.wsFileHash, m.wsModTime = hash, info.ModTime()
-	m.bodyKey, m.jsonKey, m.jsonRoot, m.jsonErr = "", "", nil, ""
-	m.urlEditKey = ""
-	m.reqTabKey = ""
-	m.cleanupRuns()
-	if m.editingFolderID != "" && m.ws.FindRequest(m.editingFolderID) != nil {
-		m.editingFolderID = ""
-	}
+	m.resetUndo()
+	m.restoreWorkspace(ws)
 	return true
 }
 
@@ -1823,6 +1845,13 @@ func (m *model) onSettingsChanged() {
 		if len(m.ws.History) > n {
 			m.ws.History = m.ws.History[:n]
 		}
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(m.undoStepsText)); err == nil && n > 0 {
+		if n > 200 {
+			n = 200
+		}
+		m.ws.Settings.UndoSteps = n
+		m.trimUndo()
 	}
 	m.persist()
 }

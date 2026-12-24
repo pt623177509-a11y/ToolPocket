@@ -1,6 +1,7 @@
 package pdmaner
 
 import (
+	"bytes"
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/store"
 	"toolpocket/internal/tray"
 )
 
@@ -123,12 +126,19 @@ type Model struct {
 	savedSession prefsState
 	restoring    bool
 
-	confirmOpen   bool
-	confirmTitle  string
-	confirmText   string
-	confirmLabel  string
-	confirmAction func()
+	// deleteArmed is the id of the delete button pressed once; pressing it
+	// again removes the item.
+	deleteArmed   string
+	deleteArmedAt time.Time
 	undoStack     []undoEntry
+	// Undo bookkeeping: the project as it was at the last recorded point, the
+	// change pushUndo named, and the string values last edited (keystrokes in
+	// the same field merge into one step).
+	undoBaseProj  []byte
+	undoBaseTabs  []tabRef
+	undoBaseTab   int
+	undoLabel     string
+	undoEditPaths []string
 
 	tableQuery string
 	fieldQuery string
@@ -205,6 +215,7 @@ func (m *Model) openTab(kind, id string) {
 		if t.Kind == kind && t.ID == id {
 			if m.activeTab != i {
 				m.activeTab = i
+				m.touchUndoTabs()
 				m.persistState()
 			}
 			return
@@ -212,6 +223,7 @@ func (m *Model) openTab(kind, id string) {
 	}
 	m.tabs = append(m.tabs, tabRef{Kind: kind, ID: id})
 	m.activeTab = len(m.tabs) - 1
+	m.touchUndoTabs()
 	m.persistState()
 }
 
@@ -226,6 +238,7 @@ func (m *Model) closeTab(i int) {
 	if m.activeTab < 0 {
 		m.activeTab = 0
 	}
+	m.touchUndoTabs()
 	m.persistState()
 }
 
@@ -436,10 +449,10 @@ func (m *Model) openFile(path string) error {
 	m.pathInput = path
 	m.dirty = false
 	m.undoStack = nil
-	m.confirmOpen = false
-	m.confirmAction = nil
+	m.deleteArmed = ""
 	m.resetTabs()
 	m.rebuildMeta()
+	m.resetUndoBase()
 	m.rememberFile(path)
 	m.persistState()
 	return nil
@@ -453,24 +466,85 @@ type undoEntry struct {
 	activeTab int
 }
 
-func (m *Model) pushUndo(label string) {
+// pushUndo names the change that follows; recordUndoChange, run from
+// markDirty once the change is in the project, snapshots the state from
+// before it.
+func (m *Model) pushUndo(label string) { m.undoLabel = label }
+
+// recordUndoChange records an undo step for the change markDirty just saw.
+// Consecutive keystrokes in one field merge into a single step; adding or
+// removing a row, toggling a switch or a named structural change starts a new
+// one, so undoing typed text never drops the row it was typed into.
+func (m *Model) recordUndoChange() {
 	if m.proj == nil {
 		return
 	}
-	raw, err := json.Marshal(m.proj)
+	cur, err := json.Marshal(m.proj)
 	if err != nil {
 		return
 	}
-	entry := undoEntry{
-		label:     label,
-		projJSON:  raw,
-		tabs:      append([]tabRef(nil), m.tabs...),
-		activeTab: m.activeTab,
+	label := m.undoLabel
+	m.undoLabel = ""
+	if m.undoBaseProj == nil {
+		m.undoBaseProj = cur
+		m.undoBaseTabs = append([]tabRef(nil), m.tabs...)
+		m.undoBaseTab = m.activeTab
+		m.undoEditPaths = nil
+		return
 	}
-	m.undoStack = append(m.undoStack, entry)
-	if len(m.undoStack) > 50 {
-		m.undoStack = m.undoStack[len(m.undoStack)-50:]
+	if bytes.Equal(cur, m.undoBaseProj) {
+		return
 	}
+	merged := false
+	if paths, ok := store.JSONStringDiff(m.undoBaseProj, cur); ok && len(paths) > 0 && label == "" {
+		merged = slices.Equal(paths, m.undoEditPaths)
+		m.undoEditPaths = paths
+	} else {
+		m.undoEditPaths = nil
+	}
+	if !merged {
+		if label == "" {
+			label = "编辑"
+		}
+		m.undoStack = append(m.undoStack, undoEntry{
+			label:     label,
+			projJSON:  m.undoBaseProj,
+			tabs:      m.undoBaseTabs,
+			activeTab: m.undoBaseTab,
+		})
+		if len(m.undoStack) > 50 {
+			m.undoStack = m.undoStack[len(m.undoStack)-50:]
+		}
+	}
+	m.undoBaseProj = cur
+	m.undoBaseTabs = append([]tabRef(nil), m.tabs...)
+	m.undoBaseTab = m.activeTab
+}
+
+// resetUndoBase takes the current project as the state undo returns to.
+// touchUndoTabs keeps the undo base's tabs in step with the window's tabs, so
+// an undo returns to the tabs that were open when the change started. A
+// structural change that closes tabs keeps the old ones: pushUndo named it
+// first.
+func (m *Model) touchUndoTabs() {
+	if m.undoLabel != "" {
+		return
+	}
+	m.undoBaseTabs = append([]tabRef(nil), m.tabs...)
+	m.undoBaseTab = m.activeTab
+}
+
+func (m *Model) resetUndoBase() {
+	m.undoBaseProj, m.undoBaseTabs, m.undoBaseTab = nil, nil, 0
+	m.undoEditPaths, m.undoLabel = nil, ""
+	if m.proj == nil {
+		return
+	}
+	if raw, err := json.Marshal(m.proj); err == nil {
+		m.undoBaseProj = raw
+	}
+	m.undoBaseTabs = append([]tabRef(nil), m.tabs...)
+	m.undoBaseTab = m.activeTab
 }
 
 func (m *Model) canUndo() bool { return len(m.undoStack) > 0 }
@@ -490,73 +564,11 @@ func (m *Model) undo() {
 	m.activeTab = last.activeTab
 	m.rebuildMeta()
 	m.rebuildSelects()
+	m.resetUndoBase()
 	m.dirty = true
 	m.errMsg = ""
 	m.status = "已撤回：" + last.label
 	m.persistState()
-}
-
-func (m *Model) askDelete(title, text string, action func()) {
-	m.confirmTitle = title
-	m.confirmText = text
-	m.confirmLabel = "确认删除"
-	m.confirmAction = action
-	m.confirmOpen = true
-}
-
-func (m *Model) askDeleteEntity(id string) {
-	name := id
-	if e := m.entityByID(id); e != nil {
-		name = titleOf(e.DefName, e.DefKey)
-	}
-	m.askDelete("删除表", "确定删除表「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeEntity(id) })
-}
-
-func (m *Model) askDeleteField(entityID, fieldID string) {
-	name := fieldID
-	if e := m.entityByID(entityID); e != nil {
-		for _, f := range e.Fields {
-			if f.ID == fieldID {
-				name = titleOf(f.DefName, f.DefKey)
-				break
-			}
-		}
-	}
-	m.askDelete("删除字段", "确定删除字段「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeField(entityID, fieldID) })
-}
-
-func (m *Model) askDeleteDict(id string) {
-	name := id
-	if d := m.dictByID(id); d != nil {
-		name = titleOf(d.DefName, d.DefKey)
-	}
-	m.askDelete("删除字典", "确定删除字典「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDict(id) })
-}
-
-func (m *Model) askDeleteDictItem(dictID, itemID string) {
-	name := itemID
-	if d := m.dictByID(dictID); d != nil {
-		for _, it := range d.Items {
-			if it.ID == itemID {
-				name = titleOf(it.DefName, it.DefKey)
-				break
-			}
-		}
-	}
-	m.askDelete("删除选项", "确定删除选项「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDictItem(dictID, itemID) })
-}
-
-func (m *Model) askDeleteDomain(id string) {
-	name := id
-	if m.proj != nil {
-		for _, d := range m.proj.Domains {
-			if d.ID == id {
-				name = titleOf(d.DefName, d.DefKey)
-				break
-			}
-		}
-	}
-	m.askDelete("删除域", "确定删除域「"+name+"」吗？删除后可通过「撤回」或 "+shortcutKey("Z")+" 恢复。", func() { m.removeDomain(id) })
 }
 
 func (m *Model) pickFile() {
@@ -593,12 +605,12 @@ func (m *Model) newProject() {
 	m.pathInput = ""
 	m.dirty = true
 	m.undoStack = nil
-	m.confirmOpen = false
-	m.confirmAction = nil
+	m.deleteArmed = ""
 	m.errMsg = ""
 	m.status = "已新建空白模型，保存时填写路径或使用「另存为…」"
 	m.resetTabs()
 	m.rebuildMeta()
+	m.resetUndoBase()
 	m.persistState()
 }
 
@@ -1036,7 +1048,7 @@ func (m *Model) addEntity() {
 	m.proj.Entities = append(m.proj.Entities, e)
 	m.collapsed["entities"] = false
 	m.openTab(selEntity, e.ID)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) cloneEntity(id string) {
@@ -1071,7 +1083,7 @@ func (m *Model) cloneEntity(id string) {
 	}
 	m.proj.Entities = append(m.proj.Entities, &cp)
 	m.openTab(selEntity, cp.ID)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) removeEntity(id string) {
@@ -1090,7 +1102,7 @@ func (m *Model) removeEntity(id string) {
 		}
 	}
 	m.closeTabsFor(selEntity, id)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) addField(entityID string) {
@@ -1117,7 +1129,7 @@ func (m *Model) addField(entityID string) {
 		BaseType: m.defaultTypeID,
 	}
 	e.Fields = append(e.Fields, f)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) removeField(entityID, fieldID string) {
@@ -1139,7 +1151,7 @@ func (m *Model) removeField(entityID, fieldID string) {
 			break
 		}
 	}
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) addDict() {
@@ -1167,7 +1179,7 @@ func (m *Model) addDict() {
 	m.collapsed["dicts"] = false
 	m.rebuildSelects()
 	m.openTab(selDict, d.ID)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) removeDict(id string) {
@@ -1187,7 +1199,7 @@ func (m *Model) removeDict(id string) {
 	}
 	m.closeTabsFor(selDict, id)
 	m.rebuildSelects()
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) addDictItem(dictID string) {
@@ -1229,7 +1241,7 @@ func (m *Model) addDictItem(dictID string) {
 		ID:      newUUID(),
 	}
 	d.Items = append(d.Items, it)
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) removeDictItem(dictID, itemID string) {
@@ -1251,7 +1263,7 @@ func (m *Model) removeDictItem(dictID, itemID string) {
 			break
 		}
 	}
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) addDomain() {
@@ -1275,7 +1287,7 @@ func (m *Model) addDomain() {
 	}
 	m.proj.Domains = append(m.proj.Domains, d)
 	m.rebuildSelects()
-	m.dirty = true
+	m.markDirty()
 }
 
 func (m *Model) removeDomain(id string) {
@@ -1297,10 +1309,13 @@ func (m *Model) removeDomain(id string) {
 		}
 	}
 	m.rebuildSelects()
-	m.dirty = true
+	m.markDirty()
 }
 
-func (m *Model) markDirty() { m.dirty = true }
+func (m *Model) markDirty() {
+	m.dirty = true
+	m.recordUndoChange()
+}
 
 func shortcutKey(key string) string {
 	if runtime.GOOS == "darwin" {

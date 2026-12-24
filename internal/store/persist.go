@@ -58,8 +58,14 @@ func Load(path string, sec SecretStore) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Decode(data, sec)
+}
+
+// Decode reads a workspace snapshot from raw JSON, restoring the values marked
+// secret from sec.
+func Decode(raw []byte, sec SecretStore) (*Workspace, error) {
 	var ws Workspace
-	if err := json.Unmarshal(data, &ws); err != nil {
+	if err := json.Unmarshal(raw, &ws); err != nil {
 		return nil, fmt.Errorf("read workspace: %w", err)
 	}
 	if ws.Version == 0 {
@@ -80,19 +86,31 @@ func Save(path string, ws *Workspace, sec SecretStore) error {
 	return SaveSnapshot(path, raw, sec)
 }
 
+// SnapshotBytes turns a JSON snapshot into the exact bytes SaveSnapshot writes:
+// secret values moved to sec and the workspace indented. A caller that needs
+// to recognise its own writes on disk compares against these bytes, not raw.
+func SnapshotBytes(raw []byte, sec SecretStore) ([]byte, error) {
+	var clone Workspace
+	if err := json.Unmarshal(raw, &clone); err != nil {
+		return nil, err
+	}
+	dehydrate(&clone, sec)
+	return json.MarshalIndent(&clone, "", "  ")
+}
+
 // SaveSnapshot dehydrates and writes a JSON snapshot produced earlier on the
 // window thread, so slow keychain and disk work can run on a saver goroutine.
 func SaveSnapshot(path string, raw []byte, sec SecretStore) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	var clone Workspace
-	if err := json.Unmarshal(raw, &clone); err != nil {
-		return err
-	}
-	dehydrate(&clone, sec)
-	out, err := json.MarshalIndent(&clone, "", "  ")
+	out, err := SnapshotBytes(raw, sec)
 	if err != nil {
+		return err
+	}
+	return WriteSnapshot(path, out)
+}
+
+// WriteSnapshot replaces the file at path with out, atomically.
+func WriteSnapshot(path string, out []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".workspace-*.json")

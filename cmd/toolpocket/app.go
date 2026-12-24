@@ -235,6 +235,8 @@ func (m *model) config() app.Config {
 		Height:         900,
 		MinWidth:       1080,
 		MinHeight:      660,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: 46,
 		Invalidator:    m.api.Invalidator(),
 		Delivery:       m.api.Delivery(),
 		OnCloseRequest: m.tray.CloseRequested,
@@ -247,6 +249,7 @@ func (m *model) config() app.Config {
 		OnFrameChange: func(frame gfx.Rect) {
 			m.ignite.OnFrameChange(frame)
 		},
+		WindowBorderColor: func() app.Color { return app.Color{} },
 		OnPointer: func(event gfx.PointerEvent) gfx.EventResult {
 			return m.handlePointer(event)
 		},
@@ -350,30 +353,34 @@ func tabLabel(tab string) string {
 }
 
 func (m *model) topTabs(t gfx.Theme) {
-	ui.Row().FillWidth().MarginX(8).MarginTop(8).Height(42).Radius(12).Border(1, t.Border).
-		Background(t.Card).Shadow(gfx.ShadowSM).PadSides(0, 12, 0, 12).Gap(10).Items(ui.Center).Children(func() {
-		ui.Row().Gap(6).Items(ui.Center).Children(func() {
-			if bm := appLogoBitmap(); bm.Width > 0 {
-				ui.Row().Size(22, 22).Draw(func(d *ui.DrawContext) {
-					d.Canvas.DrawBitmap(bm, d.Rect)
-				})
+	left, right := uistyle.TitlebarPadding(false)
+	ui.Column().FillWidth().Children(func() {
+		ui.Row().FillWidth().Height(46).PadLeft(left).PadRight(right).
+			Gap(10).Items(ui.Center).MovesWindow().Children(func() {
+			ui.Row().Gap(6).Items(ui.Center).Children(func() {
+				if bm := appLogoBitmap(); bm.Width > 0 {
+					ui.Row().Size(22, 22).Draw(func(d *ui.DrawContext) {
+						d.Canvas.DrawBitmap(bm, d.Rect)
+					})
+				}
+				ui.Text("ToolPocket").FontSize(13).Bold().Color(t.Foreground)
+			})
+			ui.Divider().Height(18)
+			before := m.tab
+			m.tabTargets = map[gfx.ID]string{}
+			m.tabHits = m.tabHits[:0]
+			ui.Row().Gap(2).Pad(3).Radius(10).Background(t.Muted.WithAlpha(0.55)).Children(func() {
+				for i, tab := range m.tabOrder {
+					m.topTab(t, tab, i+1)
+				}
+			})
+			if m.tab != before {
+				m.onTabWidgetChanged(before)
 			}
-			ui.Text("ToolPocket").FontSize(13).Bold().Color(t.Foreground)
+			ui.Spacer()
+			m.tray.GearButton(t)
 		})
-		ui.Divider().Height(20)
-		before := m.tab
-		m.tabTargets = map[gfx.ID]string{}
-		m.tabHits = m.tabHits[:0]
-		ui.Row().Gap(2).Items(ui.Center).Children(func() {
-			for i, tab := range m.tabOrder {
-				m.topTab(t, tab, i+1)
-			}
-		})
-		if m.tab != before {
-			m.onTabWidgetChanged(before)
-		}
-		ui.Spacer()
-		m.tray.GearButton(t)
+		ui.Divider()
 	})
 }
 
@@ -404,9 +411,13 @@ func (m *model) topTab(t gfx.Theme, tab string, shortcut int) {
 		hintTarget = 1
 	}
 	hint := ui.Canvas().Animate(hitID, tabHintSlot, hintTarget, tabHintMotion)
-	row := ui.Row().Height(30).PadX(9).Center().Radius(t.Metrics.RadiusControl).
-		Hover(ui.Look{}.Background(t.Hover)).
-		Focus(ui.Look{}.Ring(2, t.Ring.WithAlpha(0.5))).
+	row := ui.Row().Height(28).PadX(10).Center().Radius(7).Transition()
+	if selected {
+		row = row.Background(t.Card).Shadow(gfx.ShadowXS)
+	} else {
+		row = row.Hover(ui.Look{}.Background(t.Hover))
+	}
+	row = row.Focus(ui.Look{}.Ring(2, t.Ring.WithAlpha(0.5))).
 		HitWith(hitID, label, gfx.HitOptions{
 			Role: gfx.RoleTab, Value: label, Selected: selected, SkipTab: !selected,
 		}).Children(func() {
@@ -430,12 +441,6 @@ func (m *model) topTab(t gfx.Theme, tab string, shortcut int) {
 			d.Canvas.LabelCenter(strconv.Itoa(shortcut), badge, gfx.TextStyle{Size: 7.5, Weight: gfx.WeightMedium, Color: fg})
 		}
 	})
-	if selected {
-		row = row.DrawOver(func(d *ui.DrawContext) {
-			r := d.Rect
-			d.Canvas.Rounded(gfx.Rect{X: r.X, Y: r.Y + r.Height - 2, Width: r.Width, Height: 2}, 1, t.Foreground)
-		})
-	}
 	if m.tabDragActive && m.tabDragSource == tab {
 		row = row.Opacity(uistyle.DragSourceOpacity).DrawOver(func(d *ui.DrawContext) {
 			uistyle.DrawInsertionLine(d, true)

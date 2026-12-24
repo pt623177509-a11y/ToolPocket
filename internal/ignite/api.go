@@ -16,6 +16,7 @@ func New(dataDir string, inv *app.Invalidator) *App {
 	eng := newEngine(dataDir, "")
 	eng.SetInvalidator(inv)
 	m := newModel(eng)
+	m.hosted = true
 	return &App{m: m, eng: eng}
 }
 

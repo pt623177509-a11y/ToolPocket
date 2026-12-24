@@ -5,6 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 )
 
 const fixtureUser = `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"请帮我修复登录 bug"},"uuid":"u1","timestamp":"2026-12-20T10:00:00.000Z","cwd":"/tmp/demo"}`
@@ -531,5 +535,51 @@ func TestWindowsResumeCommand(t *testing.T) {
 	want := `Set-Location -LiteralPath 'C:\Users\Test User\Team''s Project' -ErrorAction Stop; codex resume 'demo-id'`
 	if got := resumeCommand(meta, "windows"); got != want {
 		t.Fatalf("恢复命令 = %q, 期望 %q", got, want)
+	}
+}
+
+// The project list shows one line, the project name; the full path is in the
+// hover tip instead of a second line under the name.
+func TestProjectRowShowsNameOnlyWithPathTip(t *testing.T) {
+	root, _ := writeFixture(t)
+	m := New(root, filepath.Join(t.TempDir(), "index.json"), filepath.Join(t.TempDir(), "history.json"), nil, nil)
+	if err := m.ReloadSync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.projects) != 1 {
+		t.Fatalf("projects = %+v", m.projects)
+	}
+	p := m.projects[0]
+	full := p.Path
+	if full == "" {
+		full = p.Dir
+	}
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "AI 历史", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := driver.Snapshot()
+	found := false
+	for _, h := range snap.Hits {
+		if h.Label == "项目 "+p.Name {
+			found = true
+			if h.Hint != full {
+				t.Fatalf("project row tooltip = %q, want the full path %q", h.Hint, full)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("project row %q not found", "项目 "+p.Name)
+	}
+	// Nothing in the project column paints the path.
+	for _, l := range snap.Labels {
+		if l.Bounds.X < m.projectSplit.Pos && (strings.Contains(l.Value, full) || strings.Contains(l.Value, "/tmp")) {
+			t.Fatalf("project path still painted in the project list: %q", l.Value)
+		}
 	}
 }

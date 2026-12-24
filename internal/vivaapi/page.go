@@ -94,6 +94,9 @@ func (m *model) page() {
 			m.ifaceFocusReq = m.focusSeq
 		}
 	}
+	if ui.Shortcut(ui.Primary, "z") {
+		m.undo()
+	}
 	if ui.Shortcut(0, "escape") {
 		if id := m.ws.ActiveTabKey(); id != "" {
 			m.cancelRequest(id)
@@ -111,6 +114,9 @@ func (m *model) page() {
 		m.syncNativeAppearance()
 	}
 
+	if m.deleteArmed != "" && time.Since(m.deleteArmedAt) > deleteArmWindow {
+		m.deleteArmed = ""
+	}
 	m.clearDragRegistry()
 	m.trackSidebarWidth()
 	m.trackResponseHeight()

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -767,5 +768,35 @@ func TestTabPinningMultiOpenAndBulkClose(t *testing.T) {
 	lt := loaded.CurrentTab()
 	if lt == nil || lt.ID != getID || !lt.Pinned || len(loaded.TabList()) != 1 {
 		t.Fatalf("loaded tab = %+v", lt)
+	}
+}
+
+// SnapshotBytes must be exactly what SaveSnapshot puts on disk, so a caller can
+// recognise its own writes by hash.
+func TestSnapshotBytesMatchFile(t *testing.T) {
+	ws := New()
+	ws.Globals = append(ws.Globals, Var{ID: "g1", Key: "token", Value: "secret-value", Enabled: true, Secret: true})
+	raw, err := json.Marshal(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := NewMemorySecrets()
+	path := filepath.Join(t.TempDir(), "workspace.json")
+	if err := SaveSnapshot(path, raw, sec); err != nil {
+		t.Fatal(err)
+	}
+	out, err := SnapshotBytes(raw, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out, onDisk) {
+		t.Fatalf("SnapshotBytes differs from the file: %d vs %d bytes", len(out), len(onDisk))
+	}
+	if strings.Contains(string(onDisk), "secret-value") {
+		t.Fatal("secret value stayed in the file")
 	}
 }

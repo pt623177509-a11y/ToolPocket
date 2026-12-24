@@ -288,6 +288,10 @@ type Body struct {
 	Raw  string `json:"raw,omitempty"`
 	Form []KV   `json:"form,omitempty"`
 	File string `json:"file,omitempty"`
+	// DisabledJSON lists JSON Pointers (RFC 6901) of body fields the user
+	// unchecked in the structure view; they are left out when the request is
+	// sent. Raw keeps the document as written.
+	DisabledJSON []string `json:"disabledJson,omitempty"`
 }
 
 // Auth types.
@@ -356,6 +360,8 @@ type Settings struct {
 	SkipTLSVerify   bool   `json:"skipTlsVerify"`
 	UseSystemProxy  bool   `json:"useSystemProxy"`
 	HistoryLimit    int    `json:"historyLimit"`
+	// UndoSteps is how many undo steps are kept (default 20).
+	UndoSteps int `json:"undoSteps,omitempty"`
 	// ErrorInfoEnabled shows a copyable error-info query link under a 500
 	// response whose body carries an id.
 	ErrorInfoEnabled bool `json:"errorInfoEnabled"`
@@ -374,6 +380,7 @@ func DefaultSettings() Settings {
 		SkipTLSVerify:    false,
 		UseSystemProxy:   false,
 		HistoryLimit:     500,
+		UndoSteps:        20,
 		ErrorInfoEnabled: false,
 		ErrorInfoPath:    "/error-info/query?id=",
 	}
@@ -390,6 +397,12 @@ func (s *Settings) Normalize() {
 	}
 	if s.HistoryLimit < 1 {
 		s.HistoryLimit = d.HistoryLimit
+	}
+	if s.UndoSteps < 1 {
+		s.UndoSteps = d.UndoSteps
+	}
+	if s.UndoSteps > 200 {
+		s.UndoSteps = 200
 	}
 	if s.UserAgent == "" {
 		s.UserAgent = d.UserAgent

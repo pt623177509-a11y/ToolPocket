@@ -94,7 +94,10 @@ func BuildRequest(ctx context.Context, req store.Request, settings store.Setting
 	var body io.Reader
 	contentType := ""
 	switch req.Body.Type {
-	case store.BodyJSON, store.BodyText, store.BodyXML, store.BodyHTML:
+	case store.BodyJSON:
+		body = strings.NewReader(store.FilterJSONBody(req.Body.Raw, req.Body.DisabledJSON))
+		contentType = rawContentType(req.Body.Type)
+	case store.BodyText, store.BodyXML, store.BodyHTML:
 		body = strings.NewReader(req.Body.Raw)
 		contentType = rawContentType(req.Body.Type)
 	case store.BodyForm:

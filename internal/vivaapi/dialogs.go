@@ -164,11 +164,19 @@ func (m *model) vivaapiSettingsView(theme gfx.Theme) {
 				m.persist()
 			}
 		})
-		ui.Column().Gap(4).Children(func() {
-			ui.Text("历史记录保留条数").Muted().FontSize(12)
-			if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Changed() {
-				m.onSettingsChanged()
-			}
+		ui.Row().Gap(14).Children(func() {
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("历史记录保留条数").Muted().FontSize(12)
+				if ui.TextField(&m.historyLimitText, "历史记录保留条数", "500").Width(160).Changed() {
+					m.onSettingsChanged()
+				}
+			})
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("撤销步数（默认 20，最多 200）").Muted().FontSize(12)
+				if ui.TextField(&m.undoStepsText, "撤销步数", "20").Width(160).Changed() {
+					m.onSettingsChanged()
+				}
+			})
 		})
 		ui.Column().Gap(6).Children(func() {
 			if ui.Switch(&m.ws.Settings.ErrorInfoEnabled, "错误返回拼接（错误响应含 id 时显示查询地址）").Changed() {
@@ -424,7 +432,6 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 			shown++
 			ui.Key(v.ID)
 			varID := v.ID
-			varKey := v.Key
 			rowBg := gfx.Color{}
 			if shown%2 == 0 {
 				rowBg = theme.Muted.WithAlpha(0.25)
@@ -449,19 +456,12 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 					v.Secret = !v.Secret
 					changed = true
 				}
-				if ui.Button("删除").XSmall().Ghost().Tooltip("删除这一行").Clicked() {
-					id := varID
-					label := varKey
-					if label == "" {
-						label = "未命名变量"
+				m.deleteButton("var:"+varID, "删除这一行", func() {
+					removeVarByID(vars, varID)
+					if onChange != nil {
+						onChange()
 					}
-					m.askConfirm("删除变量「"+label+"」？", "删除后引用该变量的请求可能无法解析。", "删除", func() {
-						removeVarByID(vars, id)
-						if onChange != nil {
-							onChange()
-						}
-					})
-				}
+				})
 				if changed {
 					if onChange != nil {
 						onChange()

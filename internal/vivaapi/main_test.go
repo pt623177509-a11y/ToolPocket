@@ -2247,22 +2247,21 @@ func TestDeleteRequiresConfirmation(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	// Parameter row deletion asks first and keeps the row until confirmed.
+	// Parameter row deletion arms on the first press, without a dialog, and
+	// removes the row on the second.
 	clickLabel(t, driver, "删除")
-	if !shows(driver, "删除参数「q」？") {
-		t.Fatalf("param delete confirm missing: %v", driver.Snapshot().Labels)
+	if shows(driver, "删除参数「q」？") {
+		t.Fatal("row delete must not open a dialog")
 	}
 	if len(item.Request.Params) != 1 {
-		t.Fatal("param row deleted before confirmation")
+		t.Fatal("param row deleted on the first press")
 	}
-	clickLabel(t, driver, "取消")
-	if len(item.Request.Params) != 1 {
-		t.Fatal("cancel still deleted the param row")
+	if _, ok := findHit(driver, func(l string) bool { return l == "确认" }); !ok {
+		t.Fatalf("armed delete button missing: %v", driver.Snapshot().Labels)
 	}
-	clickLabel(t, driver, "删除")
-	clickLabel(t, driver, "删除")
+	clickLabel(t, driver, "确认")
 	if len(item.Request.Params) != 0 {
-		t.Fatalf("param row not deleted after confirm: %+v", item.Request.Params)
+		t.Fatalf("param row not deleted on the second press: %+v", item.Request.Params)
 	}
 
 	// Environment deletion asks first too.

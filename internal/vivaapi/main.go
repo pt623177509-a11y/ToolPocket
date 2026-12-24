@@ -42,6 +42,24 @@ func (s *saver) schedule(raw []byte) {
 	s.mu.Unlock()
 }
 
+// write saves raw and remembers the hash of the bytes that reached the disk.
+// They are not raw (indented, secret values left out), and the reload check
+// compares the file's hash with this one to tell this window's own writes from
+// another window's.
+func (s *saver) write(raw []byte) error {
+	out, err := store.SnapshotBytes(raw, s.sec)
+	if err != nil {
+		return err
+	}
+	if err := store.WriteSnapshot(s.path, out); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.lastHash, s.hasHash = sha256.Sum256(out), true
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *saver) flush() {
 	s.mu.Lock()
 	raw := s.pending
@@ -50,12 +68,8 @@ func (s *saver) flush() {
 	if raw == nil {
 		return
 	}
-	if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
+	if err := s.write(raw); err != nil && s.onErr != nil {
 		s.onErr(err)
-	} else {
-		s.mu.Lock()
-		s.lastHash, s.hasHash = sha256.Sum256(raw), true
-		s.mu.Unlock()
 	}
 }
 
@@ -70,12 +84,8 @@ func (s *saver) flushNow() {
 	s.pending = nil
 	s.mu.Unlock()
 	if raw != nil {
-		if err := store.SaveSnapshot(s.path, raw, s.sec); err != nil && s.onErr != nil {
+		if err := s.write(raw); err != nil && s.onErr != nil {
 			s.onErr(err)
-		} else {
-			s.mu.Lock()
-			s.lastHash, s.hasHash = sha256.Sum256(raw), true
-			s.mu.Unlock()
 		}
 	}
 }
@@ -172,6 +182,10 @@ func newModel(path string, sec store.SecretStore) *model {
 	if m.syncModuleURLPrefixes() {
 		m.persist()
 	}
+	m.undoBase = marshalWorkspace(m.ws)
+	m.undoBaseContent = workspaceContent(m.ws)
+	m.undoBaseHash = sha256.Sum256(m.undoBaseContent)
+	m.undoEditPaths = nil
 	if loadErr != nil {
 		m.pendingToast = [3]string{"读取工作区失败", loadErr.Error() + "，已使用默认数据", "error"}
 	}

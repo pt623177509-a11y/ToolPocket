@@ -172,10 +172,9 @@ func (m *model) baseURLTag(theme gfx.Theme, name string) {
 	} else {
 		tip += " → " + value
 	}
-	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(5).Radius(6).Items(ui.Center).
+	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).
 		Background(bg).Hit(ui.ID(), "前置URL "+name).Tooltip(tip).Children(func() {
-		ui.Text("前置URL").FontSize(10).Bold().Color(fg)
-		ui.Text(label).FontSize(12).Mono().Color(fg).MaxWidth(240).Ellipsis()
+		ui.Text(label).FontSize(12).Mono().Color(fg)
 	})
 }
 
@@ -328,7 +327,6 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			kv := &(*kvs)[i]
 			ui.Key(kv.ID)
 			kvID := kv.ID
-			kvKey := kv.Key
 			rowBg := gfx.Color{}
 			if i%2 == 1 {
 				rowBg = theme.Muted.WithAlpha(0.28)
@@ -418,20 +416,13 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 						changed = true
 					}
 				}
-				if ui.Button("删除").XSmall().Ghost().Tooltip("删除这一行").Clicked() {
-					id := kvID
-					label := kvKey
-					if label == "" {
-						label = opts.prefix
+				m.deleteButton("kv:"+kvID, "删除这一行", func() {
+					removeKVByID(kvs, kvID)
+					if opts.onChange != nil {
+						opts.onChange()
 					}
-					m.askConfirm("删除"+opts.prefix+"「"+label+"」？", "删除后无法恢复。", "删除", func() {
-						removeKVByID(kvs, id)
-						if opts.onChange != nil {
-							opts.onChange()
-						}
-						m.persist()
-					})
-				}
+					m.persist()
+				})
 				if changed {
 					if opts.onChange != nil {
 						opts.onChange()
@@ -442,7 +433,13 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 		}
 		ui.Row().PadSides(6, 4, 0, 4).Children(func() {
 			if ui.Button(opts.addLabel).Small().Ghost().Clicked() {
-				*kvs = append(*kvs, store.KV{ID: store.NewID("kv"), Enabled: true})
+				row := store.KV{ID: store.NewID("kv"), Enabled: true}
+				if opts.showType {
+					// Give the row its type now: a default filled in during a
+					// later paint would look like a second edit to undo.
+					row.Type = store.ParamString
+				}
+				*kvs = append(*kvs, row)
 				if opts.onChange != nil {
 					opts.onChange()
 				}

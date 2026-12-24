@@ -1,11 +1,13 @@
 package vivaapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
@@ -16,6 +18,14 @@ import (
 
 	"toolpocket/internal/httpclient"
 	"toolpocket/internal/store"
+)
+
+const (
+	// detailDefaultHeight is how tall the decoded detailMessage pane opens;
+	// detailMinContent and detailMinBlock are the limits its splitter keeps.
+	detailDefaultHeight float32 = 180
+	detailMinContent    float32 = 100
+	detailMinBlock      float32 = 64
 )
 
 func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
@@ -131,7 +141,26 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 			}
 		})
 		ui.Divider()
-		ui.Column().Grow(1).FillWidth().Children(func() {
+		// The decoded detailMessage sits at the bottom in its own pane: its top
+		// edge is a splitter that resizes it, and it can be closed and reopened.
+		detailKey := m.activeTabKey() + "|" + item.ID + "|" + strconv.Itoa(run.version)
+		decoded := run.detailDecoded
+		showDetail := decoded != "" && m.detailClosed != detailKey
+		if showDetail && m.detailPosKey != detailKey {
+			m.detailPosKey = detailKey
+			paneH := m.respSplit.Span - m.respSplit.Pos - 8
+			if paneH < detailMinContent+detailMinBlock+24 {
+				paneH = 360
+			}
+			m.detailSplit.Pos = max(detailMinContent, paneH-detailDefaultHeight)
+		}
+		content := ui.Column().FillWidth()
+		if showDetail {
+			content = content.Height(m.detailSplit.Pos)
+		} else {
+			content = content.Grow(1)
+		}
+		content.Children(func() {
 			switch m.respTab {
 			case "原始":
 				key := m.activeTabKey() + "|" + item.ID + "|raw|" + strconv.Itoa(run.version)
@@ -148,6 +177,38 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 				m.responsePretty(theme, item, run)
 			}
 		})
+		if decoded != "" {
+			if !showDetail {
+				ui.Row().FillWidth().PadSides(8, 12, 8, 12).Items(ui.Center).Children(func() {
+					ui.Spacer()
+					if ui.Button("显示 detailMessage 解码").XSmall().Ghost().Tooltip("展开解码后的 detailMessage").Clicked() {
+						m.detailClosed = ""
+						m.detailPosKey = ""
+					}
+				})
+			} else {
+				ui.Splitter(&m.detailSplit).Label("调整解码内容高度").Mins(detailMinContent, detailMinBlock)
+				ui.Column().Grow(1).FillWidth().PadSides(8, 12, 10, 12).Gap(4).Children(func() {
+					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						ui.Text("detailMessage 解码（Base64）").Muted().FontSize(11).Grow(1)
+						if ui.Button("复制").Small().Ghost().Tooltip("复制解码后的 detailMessage").Clicked() {
+							if err := ui.SetClipboardText(decoded); err != nil {
+								m.toaster.Show("复制失败", err.Error(), ui.ToastError)
+							} else {
+								m.toaster.Show("已复制解码后的 detailMessage", "", ui.ToastSuccess)
+							}
+						}
+						if ui.Button("关闭").Small().Ghost().Tooltip("收起 detailMessage 解码").Clicked() {
+							m.detailClosed = detailKey
+						}
+					})
+					ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 10, 8, 10).Radius(8).
+						Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.3)).Children(func() {
+						ui.Wrap(decoded).Mono().FontSize(12).OverflowWrap(ui.OverflowWrapAnywhere)
+					})
+				})
+			}
+		}
 		if link := m.errorInfoURL(run); link != "" {
 			ui.Divider()
 			ui.Column().FillWidth().PadSides(8, 12, 10, 12).Gap(4).Children(func() {
@@ -179,6 +240,85 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 			})
 		}
 	})
+}
+
+// detailMessageDecoded returns the body's detailMessage decoded from base64
+// when it is one: an error response sends the server's stack trace that way,
+// which is unreadable in the body above.
+func detailMessageDecoded(body []byte) string {
+	var payload struct {
+		DetailMessage string `json:"detailMessage"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	return decodeBase64Text(payload.DetailMessage)
+}
+
+// decodeBase64Text decodes a base64 string when the result is readable text.
+// It accepts what the toolbox's Base64 tool does: standard or URL-safe, padded
+// or not, with whitespace ignored, and the variant some servers send where the
+// text was rotated two characters left (the 变体解码 of the toolbox moves the
+// last two characters back to the front). Anything else yields "", so a plain
+// message is never taken for an encoded one.
+func decodeBase64Text(s string) string {
+	s = stripBase64Space(s)
+	if len(s) < 16 {
+		return ""
+	}
+	candidates := []string{s}
+	if trimmed := strings.TrimRight(s, "="); len(trimmed) >= 2 {
+		candidates = append(candidates, trimmed[len(trimmed)-2:]+trimmed[:len(trimmed)-2])
+	}
+	for _, c := range candidates {
+		if out, ok := decodeBase64Bytes(c); ok && readableText(out) {
+			return string(out)
+		}
+	}
+	return ""
+}
+
+// decodeBase64Bytes decodes one candidate with any of the base64 alphabets,
+// padding optional.
+func decodeBase64Bytes(s string) ([]byte, bool) {
+	s = strings.TrimRight(s, "=")
+	if len(s) < 16 || len(s)%4 == 1 {
+		return nil, false
+	}
+	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+		out, err := enc.DecodeString(s)
+		if err == nil && len(out) >= 8 {
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+// stripBase64Space removes whitespace pasted or sent along with base64 text.
+func stripBase64Space(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// readableText reports whether b is valid UTF-8 without control characters
+// other than line breaks and tabs.
+func readableText(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	for _, r := range string(b) {
+		if r == '\n' || r == '\r' || r == '\t' {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // errorInfoURL builds the error-info query link shown under an error response
@@ -413,6 +553,7 @@ func (m *model) prepareResponse(run *requestRun) {
 	if resp == nil {
 		return
 	}
+	run.detailDecoded = detailMessageDecoded(resp.Body)
 	ct := strings.ToLower(resp.ContentType)
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
 		ct = strings.TrimSpace(ct[:i])

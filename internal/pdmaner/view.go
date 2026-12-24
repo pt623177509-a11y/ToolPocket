@@ -94,6 +94,9 @@ func (m *Model) revealRowLabel(theme gfx.Theme, owner gfx.ID, rowRect *gfx.Rect,
 // View paints the PDManer document viewer/editor (three panes: files on the
 // left, model categories in the middle, open tabs on the right).
 func (m *Model) View() {
+	if m.deleteArmed != "" && time.Since(m.deleteArmedAt) > deleteArmWindow {
+		m.deleteArmed = ""
+	}
 	if ui.Shortcut(ui.Primary, "z") {
 		ui.After(func() { m.undo() })
 	}
@@ -107,38 +110,8 @@ func (m *Model) View() {
 			m.tabsPane(t)
 		})
 	})
-	m.confirmDialog(t)
 	if m.tray != nil {
 		m.tray.SettingsDialog(t)
-	}
-}
-
-func (m *Model) confirmDialog(t gfx.Theme) {
-	if !m.confirmOpen {
-		return
-	}
-	ui.Modal(&m.confirmOpen, m.confirmTitle, ui.ModalSpec{Width: 460, Description: m.confirmText}, nil, func() {
-		ui.Row().Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button("取消").Outline().Clicked() {
-				m.confirmOpen = false
-				m.confirmAction = nil
-			}
-			label := m.confirmLabel
-			if label == "" {
-				label = "确认删除"
-			}
-			if ui.Button(label).Danger().Clicked() {
-				action := m.confirmAction
-				m.confirmOpen = false
-				m.confirmAction = nil
-				if action != nil {
-					ui.After(action)
-				}
-			}
-		})
-	})
-	if !m.confirmOpen {
-		m.confirmAction = nil
 	}
 }
 
@@ -850,10 +823,7 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 			id := e.ID
 			ui.After(func() { m.cloneEntity(id) })
 		}
-		if ui.Button("删除表").XSmall().DangerOutline().Clicked() {
-			id := e.ID
-			ui.After(func() { m.askDeleteEntity(id) })
-		}
+		m.deleteButton("entity:"+e.ID, "删除表", "删除这张表", func() { m.removeEntity(e.ID) })
 	})
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 		ui.Text(fmt.Sprintf("%d 个字段", len(e.Fields))).FontSize(11).Muted()
@@ -976,10 +946,7 @@ func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field, typeW float32) {
 			f.RefDict = dictVal
 			m.markDirty()
 		}
-		if ui.Button("删").XSmall().DangerOutline().Tooltip("删除字段").Clicked() {
-			eid, fid := e.ID, f.ID
-			ui.After(func() { m.askDeleteField(eid, fid) })
-		}
+		m.deleteButton("field:"+e.ID+":"+f.ID, "删除字段", "删除该字段", func() { m.removeField(e.ID, f.ID) })
 	})
 }
 
@@ -988,10 +955,7 @@ func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
 		m.detailTextField(&d.DefKey, "字典代码", "字典代码").Width(140)
 		m.detailTextField(&d.DefName, "字典名称", "字典名称").Width(140)
 		m.detailTextField(&d.Intro, "字典说明", "字典说明").Width(220)
-		if ui.Button("删除字典").XSmall().DangerOutline().Clicked() {
-			id := d.ID
-			ui.After(func() { m.askDeleteDict(id) })
-		}
+		m.deleteButton("dict:"+d.ID, "删除字典", "删除这个字典", func() { m.removeDict(d.ID) })
 	})
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 		ui.Text(fmt.Sprintf("%d 个选项", len(d.Items))).FontSize(11).Muted()
@@ -1018,10 +982,7 @@ func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
 				if ui.Checkbox(&it.Enabled, "启用").Changed() {
 					m.markDirty()
 				}
-				if ui.Button("删除选项").XSmall().DangerOutline().Clicked() {
-					did, itemID := d.ID, it.ID
-					ui.After(func() { m.askDeleteDictItem(did, itemID) })
-				}
+				m.deleteButton("dictitem:"+d.ID+":"+it.ID, "删除选项", "删除这个选项", func() { m.removeDictItem(d.ID, it.ID) })
 			})
 		}
 	})
@@ -1057,10 +1018,7 @@ func (m *Model) domainsDetail(t gfx.Theme) {
 				m.detailTextField((*string)(&d.Len), "长度", "长度").Width(64)
 				m.detailTextField((*string)(&d.Scale), "小数位", "小数位").Width(72)
 				m.detailTextField(&d.UiHint, "UI提示", "UI提示").Width(150)
-				if ui.Button("删除域").XSmall().DangerOutline().Clicked() {
-					id := d.ID
-					ui.After(func() { m.askDeleteDomain(id) })
-				}
+				m.deleteButton("domain:"+d.ID, "删除域", "删除这个域", func() { m.removeDomain(d.ID) })
 			})
 		}
 	})
@@ -1132,4 +1090,26 @@ func (m *Model) diagramDetail(t gfx.Theme, dg diagramInfo) {
 		ui.Paragraph(dg.Comment, 2).FontSize(12).Muted()
 	}
 	ui.Paragraph(fmt.Sprintf("画布包含 %d 个节点；画布数据保持原样，编辑保存不会丢失。", len(dg.Canvas.Cells)), 2).FontSize(12).Muted()
+}
+
+// deleteArmWindow is how long a delete button waits for the second press
+// before it turns back into its normal label on its own.
+const deleteArmWindow = 4 * time.Second
+
+// deleteButton is a delete action: the first press arms it and shows "确认";
+// the second removes the item. No dialog interrupts the work, and 撤回 or
+// ⌘Z/Ctrl+Z restores what was removed.
+func (m *Model) deleteButton(id, label, tip string, remove func()) {
+	if m.deleteArmed == id {
+		if ui.Button("确认").XSmall().Danger().Tooltip("再点一次删除，" + shortcutKey("Z") + " 可撤回").Clicked() {
+			m.deleteArmed = ""
+			ui.After(remove)
+		}
+		return
+	}
+	if ui.Button(label).XSmall().DangerOutline().Tooltip(tip).Clicked() {
+		m.deleteArmed = id
+		m.deleteArmedAt = time.Now()
+		ui.Canvas().RequestFrameIn(deleteArmWindow)
+	}
 }

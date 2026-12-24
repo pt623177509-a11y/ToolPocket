@@ -291,5 +291,6 @@ func (m *Model) activateTab(i int) {
 		return
 	}
 	m.activeTab = i
+	m.touchUndoTabs()
 	m.persistState()
 }

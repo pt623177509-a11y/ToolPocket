@@ -239,13 +239,15 @@ func (m *Model) projectPane(t gfx.Theme) {
 				if path == "" {
 					path = p.Dir
 				}
-				m.projectRow(t, p.Dir, p.Name, shortenPath(path, 22), len(p.Sessions))
+				m.projectRow(t, p.Dir, p.Name, path, len(p.Sessions))
 			}
 		})
 	})
 }
 
-func (m *Model) projectRow(t gfx.Theme, dir, name, sub string, count int) {
+// projectRow is one project of the list: the name on a single line, with the
+// project's full path shown in the hover tip.
+func (m *Model) projectRow(t gfx.Theme, dir, name, tip string, count int) {
 	selected := m.projectFilter == dir
 	bg := gfx.Color{}
 	if selected {
@@ -258,11 +260,8 @@ func (m *Model) projectRow(t gfx.Theme, dir, name, sub string, count int) {
 	ui.Key("project:" + key)
 	hitID := ui.ID()
 	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Gap(8).Items(ui.Center).
-		Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Hit(hitID, "项目 "+name).Children(func() {
-		ui.Column().Grow(1).Gap(2).Children(func() {
-			ui.Paragraph(name, 1).FontSize(12).Color(t.Foreground)
-			ui.Paragraph(sub, 1).FontSize(10).Muted()
-		})
+		Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Hit(hitID, "项目 "+name).Tooltip(tip).Children(func() {
+		ui.Text(name).FontSize(12).Color(t.Foreground).Grow(1).Ellipsis()
 		ui.Text(fmt.Sprintf("%d", count)).FontSize(10).Muted().Shrink(0)
 	})
 	if row.Clicked() {
@@ -415,19 +414,6 @@ func (m *Model) sessionRows(t gfx.Theme) {
 			}
 		}
 	}
-}
-
-// shortenPath keeps the tail of a long path so it fits a narrow column.
-func shortenPath(path string, max int) string {
-	r := []rune(path)
-	if len(r) <= max {
-		return path
-	}
-	keep := max - 1
-	if keep < 1 {
-		keep = 1
-	}
-	return "…" + string(r[len(r)-keep:])
 }
 
 func sessionStart(s SessionMeta) time.Time {

@@ -1,9 +1,11 @@
 package vivaapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,5 +88,160 @@ func TestErrorInfoLink(t *testing.T) {
 	r.resp.Body = []byte(`{"id":"abc"}`)
 	if got := m.errorInfoURL(r); got != "" {
 		t.Fatalf("normal 200 produced %q", got)
+	}
+}
+
+func TestDetailMessageBase64Decoded(t *testing.T) {
+	trace := "org.springframework.http.converter.HttpMessageNotReadableException: Could not read JSON\n\tat com.demo.Foo.bar(Foo.java:164)"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":          500,
+			"message":       "服务器端出现异常，请联系维护人员进行处理",
+			"detailMessage": base64.StdEncoding.EncodeToString([]byte(trace)),
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	m, driver := openApp(t)
+	typeInto(t, driver, "URL", srv.URL+"/api")
+	clickLabel(t, driver, "发送")
+	waitFor(t, driver, "500", 3*time.Second)
+	if !shows(driver, "Foo.java:164") {
+		var got []string
+		for _, l := range driver.Snapshot().Labels {
+			got = append(got, l.Value)
+		}
+		t.Fatalf("decoded detailMessage not shown; screen has: %s", strings.Join(got, " | "))
+	}
+	item := m.ws.ActiveRequest()
+	if got := m.runs[item.ID].detailDecoded; got != trace {
+		t.Fatalf("detailDecoded = %q", got)
+	}
+
+	// Variants decode; a plain message is left alone.
+	if got := decodeBase64Text(base64.RawURLEncoding.EncodeToString([]byte(trace))); got != trace {
+		t.Fatalf("url-safe unpadded = %q", got)
+	}
+	// A value in the rotated variant the toolbox decodes with 变体解码: the
+	// first two characters moved to the end. The same holds when the text's
+	// length leaves padding "=" inside the rotated string.
+	for _, text := range []string{trace, trace + "!", trace + "!!"} {
+		plain := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(text)), "=")
+		rotated := plain[2:] + plain[:2]
+		if got := decodeBase64Text(rotated); got != text {
+			t.Fatalf("variant decode of %d bytes = %q, want %q", len(text), got, text)
+		}
+		body, _ := json.Marshal(map[string]any{"detailMessage": rotated})
+		if got := detailMessageDecoded(body); got != text {
+			t.Fatalf("detailMessageDecoded on a variant value = %q", got)
+		}
+	}
+	// Line-wrapped base64 decodes too.
+	wrapped := base64.StdEncoding.EncodeToString([]byte(trace))
+	if got := decodeBase64Text(wrapped[:20] + "\n" + wrapped[20:]); got != trace {
+		t.Fatalf("wrapped value = %q", got)
+	}
+	for _, plain := range []string{"", "服务器端出现异常", "参数错误：id 不能为空", "IllegalArgumentException"} {
+		if got := decodeBase64Text(plain); got != "" {
+			t.Fatalf("plain %q decoded to %q", plain, got)
+		}
+	}
+}
+
+// A long decoded detailMessage wraps inside the response pane; it must not
+// widen the right column and squeeze the module and interface columns away.
+func TestLongDecodedDetailKeepsColumns(t *testing.T) {
+	trace := strings.Repeat("\tat com.crcc.project.material.api.server.matcode.service.MatCodeApiService.getOverseasMaterialPage(MatCodeApiService.java:311)\n", 30)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":          500,
+			"detailMessage": base64.StdEncoding.EncodeToString([]byte(trace)),
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	_, driver := openApp(t)
+	typeInto(t, driver, "URL", srv.URL+"/api")
+	before, ok := findHit(driver, func(l string) bool { return l == "搜索接口" })
+	if !ok {
+		t.Fatal("sidebar search box missing before sending")
+	}
+	clickLabel(t, driver, "发送")
+	waitFor(t, driver, "500", 3*time.Second)
+	if !shows(driver, "detailMessage 解码（Base64）") {
+		t.Fatal("decoded block missing")
+	}
+	after, ok := findHit(driver, func(l string) bool { return l == "搜索接口" })
+	if !ok {
+		t.Fatal("sidebar search box missing after sending")
+	}
+	if after.Width < before.Width*0.9 || after.X < before.X-4 {
+		t.Fatalf("sidebar squeezed after sending: before=%+v after=%+v", before, after)
+	}
+}
+
+// The decoded detailMessage pane can be resized with its splitter, closed,
+// and opened again.
+func TestDetailDecodeCloseAndResize(t *testing.T) {
+	trace := "com.demo.BizException: 物料分类不存在\n\tat com.demo.Foo.bar(Foo.java:164)"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":          500,
+			"detailMessage": base64.StdEncoding.EncodeToString([]byte(trace)),
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	m, driver := openApp(t)
+	typeInto(t, driver, "URL", srv.URL+"/api")
+	clickLabel(t, driver, "发送")
+	waitFor(t, driver, "500", 3*time.Second)
+	titleY := func() float32 {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range driver.Snapshot().Labels {
+			if l.Value == "detailMessage 解码（Base64）" {
+				return l.Bounds.Y
+			}
+		}
+		t.Fatalf("decoded pane title missing: %v", driver.Snapshot().Labels)
+		return 0
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "调整解码内容高度" }); !ok {
+		t.Fatal("resize splitter of the decoded pane missing")
+	}
+	before := titleY()
+	if before < 0 {
+		t.Fatal("decoded pane title has no position")
+	}
+	// Moving the splitter up (as a drag does) makes the decoded pane taller.
+	m.detailSplit.Pos -= 60
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	after := titleY()
+	if after > before-20 {
+		t.Fatalf("decoded pane did not grow: title y %v -> %v", before, after)
+	}
+	// Closing hides the pane and its splitter.
+	clickLabel(t, driver, "关闭")
+	if shows(driver, "detailMessage 解码（Base64）") {
+		t.Fatal("decoded pane still shown after close")
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "调整解码内容高度" }); ok {
+		t.Fatal("splitter still shown after close")
+	}
+	// It opens again from the row at the bottom.
+	clickLabel(t, driver, "显示 detailMessage 解码")
+	if !shows(driver, "detailMessage 解码（Base64）") {
+		t.Fatal("decoded pane did not reopen")
 	}
 }

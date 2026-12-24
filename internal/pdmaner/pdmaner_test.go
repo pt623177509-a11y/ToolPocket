@@ -656,24 +656,21 @@ func TestDeleteNeedsConfirmAndUndo(t *testing.T) {
 		return false
 	}
 
-	// Deleting a table only asks first; cancelling keeps it.
+	// The first press arms the delete button and keeps the table; the second
+	// removes it, without a dialog.
 	clickLabel("删除表")
-	if len(m.proj.Entities) != 1 || !m.confirmOpen {
-		t.Fatalf("delete should wait for confirmation: entities=%d open=%v", len(m.proj.Entities), m.confirmOpen)
+	if len(m.proj.Entities) != 1 || m.deleteArmed == "" {
+		t.Fatalf("first press should only arm: entities=%d armed=%q", len(m.proj.Entities), m.deleteArmed)
 	}
-	if !hasLabel("确认删除") {
-		t.Fatal("confirmation dialog not shown")
+	if hasLabel("确认删除") {
+		t.Fatal("delete must not open a dialog")
 	}
-	clickLabel("取消")
-	if m.confirmOpen || len(m.proj.Entities) != 1 {
-		t.Fatalf("cancel failed: open=%v entities=%d", m.confirmOpen, len(m.proj.Entities))
+	if !hasLabel("确认") {
+		t.Fatal("armed delete button not shown")
 	}
-
-	// Confirming deletes, and Cmd+Z restores it.
-	clickLabel("删除表")
-	clickLabel("确认删除")
+	clickLabel("确认")
 	if len(m.proj.Entities) != 0 {
-		t.Fatalf("confirm delete failed: %d", len(m.proj.Entities))
+		t.Fatalf("second press did not delete the table: %d", len(m.proj.Entities))
 	}
 	if err := driver.Chord(ui.Primary, "z"); err != nil {
 		t.Fatal(err)
@@ -689,13 +686,13 @@ func TestDeleteNeedsConfirmAndUndo(t *testing.T) {
 	}
 
 	// The 撤回 button restores a deleted field as well.
-	clickLabel("删")
-	if !m.confirmOpen || len(m.proj.Entities[0].Fields) != 1 {
-		t.Fatal("field delete should wait for confirmation")
+	clickLabel("删除字段")
+	if len(m.proj.Entities[0].Fields) != 1 || !hasLabel("确认") {
+		t.Fatal("field delete should arm first")
 	}
-	clickLabel("确认删除")
+	clickLabel("确认")
 	if len(m.proj.Entities[0].Fields) != 0 {
-		t.Fatalf("confirm field delete failed: %d", len(m.proj.Entities[0].Fields))
+		t.Fatalf("second press did not delete the field: %d", len(m.proj.Entities[0].Fields))
 	}
 	clickLabel("撤回")
 	if len(m.proj.Entities[0].Fields) != 1 || m.proj.Entities[0].Fields[0].DefKey != "USER_ID" {
@@ -771,5 +768,116 @@ func TestTypeColumnAutoFitsLongTypeLabels(t *testing.T) {
 	}
 	if got := typeWidth(); got != width {
 		t.Fatalf("auto type width changed after shrinking configured width: got %v want %v", got, width)
+	}
+}
+
+// Typing into a row that was just added undoes the typed text alone; the row
+// stays until the undo that removes it.
+func TestUndoTypingKeepsTheAddedField(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selEntity, "E1")
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	findLast := func(label string) (gfx.Rect, bool) {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		var out gfx.Rect
+		found := false
+		for _, h := range driver.Snapshot().Hits {
+			if !h.IsLabel && h.Label == label {
+				out, found = h.Bounds, true
+			}
+		}
+		return out, found
+	}
+	clickLabel := func(label string) {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range driver.Snapshot().Hits {
+			if !h.IsLabel && h.Label == label {
+				if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("no control labeled %q", label)
+	}
+	typeIntoLast := func(label, text string) {
+		t.Helper()
+		b, ok := findLast(label)
+		if !ok {
+			t.Fatalf("no field labeled %q", label)
+		}
+		if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.SelectText(0, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range text {
+			if err := driver.Type(string(ch)); err != nil {
+				t.Fatal(err)
+			}
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	undo := func() {
+		t.Helper()
+		if err := driver.Chord(ui.Primary, "z"); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	before := len(m.entityByID("E1").Fields)
+	clickLabel("新增字段")
+	if len(m.entityByID("E1").Fields) != before+1 {
+		t.Fatalf("add field failed: %d", len(m.entityByID("E1").Fields))
+	}
+	defaultKey := m.entityByID("E1").Fields[before].DefKey
+	typeIntoLast("字段代码", "CUSTOM_CODE")
+	typeIntoLast("字段名称", "自定义")
+	if f := m.entityByID("E1").Fields[before]; f.DefKey != "CUSTOM_CODE" || f.DefName != "自定义" {
+		t.Fatalf("typed values not in the field: %+v", f)
+	}
+
+	undo()
+	fields := m.entityByID("E1").Fields
+	if len(fields) != before+1 {
+		t.Fatalf("undo removed the added field: %d fields", len(fields))
+	}
+	if fields[before].DefKey != "CUSTOM_CODE" || fields[before].DefName != "新字段" {
+		t.Fatalf("first undo should revert only the name: %+v", fields[before])
+	}
+	undo()
+	fields = m.entityByID("E1").Fields
+	if len(fields) != before+1 || fields[before].DefKey != defaultKey {
+		t.Fatalf("second undo should revert only the key: count=%d %+v", len(fields), fields[before])
+	}
+	undo()
+	if got := len(m.entityByID("E1").Fields); got != before {
+		t.Fatalf("third undo should remove the added field: %d fields", got)
 	}
 }

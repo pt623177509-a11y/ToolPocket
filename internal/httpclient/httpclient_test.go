@@ -377,3 +377,34 @@ func TestSendCapturesActualMultipartCurl(t *testing.T) {
 		t.Fatalf("multipart curl should let -F set Content-Type: %s", resp.Actual.Curl)
 	}
 }
+
+func TestBuildRequestOmitsDisabledJSONFields(t *testing.T) {
+	req := store.Request{
+		Method: "POST",
+		URL:    "https://example.com/api",
+		Body: store.Body{
+			Type:         store.BodyJSON,
+			Raw:          `{"keep":1,"drop":{"inner":2},"list":[1,2]}`,
+			DisabledJSON: []string{"/drop", "/list/1"},
+		},
+	}
+	httpReq, _, err := BuildRequest(context.Background(), req, store.DefaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(httpReq.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if strings.Contains(got, "drop") || strings.Contains(got, "2") {
+		t.Fatalf("disabled fields were sent: %s", got)
+	}
+	if !strings.Contains(got, `"keep": 1`) || !strings.Contains(got, "1") {
+		t.Fatalf("kept fields missing: %s", got)
+	}
+	curl := ExportCurl(req, nil)
+	if strings.Contains(curl, "drop") || !strings.Contains(curl, "keep") {
+		t.Fatalf("cURL export kept the disabled field: %s", curl)
+	}
+}

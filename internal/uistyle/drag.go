@@ -25,3 +25,13 @@ func DrawInsertionLine(d *ui.DrawContext, bottom bool) {
 		Height: lineHeight,
 	}, 1.5, d.Theme.Info)
 }
+
+// TitlebarPadding returns the horizontal room a top row keeps for the window
+// buttons. A hosted page gets no extra room because its host owns the titlebar.
+func TitlebarPadding(hosted bool) (left, right float32) {
+	if hosted {
+		return 12, 12
+	}
+	leading, trailing := ui.TitlebarInsets()
+	return max(14, leading+8), max(14, trailing+8)
+}
