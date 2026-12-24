@@ -892,10 +892,10 @@ func (m *model) folderServices(project, folder string) []Service {
 }
 
 const folderRestartLabel = "参与文件夹批量重启"
-const folderRestartTip = "重启该文件夹中已勾选且正在运行的服务"
+const folderRestartTip = "重启该文件夹中已勾选且正在运行或启动中的服务；启动中会先停止再启动"
 
 func canRestartInFolder(s Service, st Status) bool {
-	return s.FolderRestart && st == StatusRunning
+	return s.FolderRestart && (st == StatusRunning || st == StatusStarting)
 }
 
 func (m *model) folderRestartTargets(project, folder string) []Service {

@@ -263,16 +263,20 @@ func TestFolderRestartTargets(t *testing.T) {
 		{ID: "npm", Name: "前端", Kind: "npm", Group: "demo", Folder: "应用", FolderRestart: true},
 		{ID: "stopped", Name: "未启动服务", Group: "demo", Folder: "应用", FolderRestart: true},
 		{ID: "starting", Name: "启动中服务", Group: "demo", Folder: "应用", FolderRestart: true},
+		{ID: "compiling", Name: "编译中服务", Group: "demo", Folder: "应用", FolderRestart: true},
+		{ID: "stopping", Name: "停止中服务", Group: "demo", Folder: "应用", FolderRestart: true},
 		{ID: "other", Name: "其他服务", Group: "demo", Folder: "其他", FolderRestart: true},
 	})
 	m.eng.Runtime("gateway").setStatus(StatusRunning, "")
 	m.eng.Runtime("npm").setStatus(StatusRunning, "")
 	m.eng.Runtime("starting").setStatus(StatusStarting, "")
+	m.eng.Runtime("compiling").setStatus(StatusCompiling, "")
+	m.eng.Runtime("stopping").setStatus(StatusStopping, "")
 	m.eng.Runtime("other").setStatus(StatusRunning, "")
 
 	got := m.folderRestartTargets("demo", "应用")
-	if len(got) != 2 || got[0].ID != "gateway" || got[1].ID != "npm" {
-		t.Fatalf("只应重启当前文件夹已勾选的运行中服务，实际为 %+v", got)
+	if len(got) != 3 || got[0].ID != "gateway" || got[1].ID != "npm" || got[2].ID != "starting" {
+		t.Fatalf("应重启当前文件夹已勾选的运行中和启动中服务，实际为 %+v", got)
 	}
 	m.selectFolder("demo", "应用")
 	driver := open(t, m)
