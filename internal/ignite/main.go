@@ -344,7 +344,7 @@ func (m *model) ensureSelection() {
 func (m *model) firstServiceInFolder(project, folder string) (Service, bool) {
 	var javaSvc *Service
 	for _, s := range m.eng.Services() {
-		if !serviceInGroup(s, project) || normalizeFolder(s.Folder) != folder {
+		if !serviceInGroup(s, project) || s.folderInGroup(project) != folder {
 			continue
 		}
 		if s.isNPM() {
@@ -505,7 +505,7 @@ func (m *model) selectFolder(project, folder string) {
 	}
 	m.selectedProject = project
 	m.selectedFolder = folder
-	if svc, ok := m.eng.Service(m.selected); !ok || !serviceInGroup(svc, project) || normalizeFolder(svc.Folder) != folder {
+	if svc, ok := m.eng.Service(m.selected); !ok || !serviceInGroup(svc, project) || svc.folderInGroup(project) != folder {
 		if s, ok2 := m.firstServiceInFolder(project, folder); ok2 {
 			m.selected = s.ID
 			m.resetDetailViews()
@@ -529,9 +529,11 @@ func (m *model) selectSvc(id string) {
 		return
 	}
 	if svc, ok := m.eng.Service(id); ok {
-		m.selectedProject = groupNameOf(svc)
-		if m.selectedFolder != "" && normalizeFolder(svc.Folder) != m.selectedFolder {
-			m.selectedFolder = normalizeFolder(svc.Folder)
+		if !serviceInGroup(svc, m.selectedProject) {
+			m.selectedProject = groupNameOf(svc)
+		}
+		if m.selectedFolder != "" && svc.folderInGroup(m.selectedProject) != m.selectedFolder {
+			m.selectedFolder = svc.folderInGroup(m.selectedProject)
 			if m.selectedFolder != "" && !containsFolder(m.eng.Folders(m.selectedProject), m.selectedFolder) {
 				m.selectedFolder = ""
 			}
@@ -884,7 +886,7 @@ func (m *model) stopGroup(name string) {
 func (m *model) folderServices(project, folder string) []Service {
 	var out []Service
 	for _, s := range m.eng.Services() {
-		if serviceInGroup(s, project) && normalizeFolder(s.Folder) == folder {
+		if serviceInGroup(s, project) && s.folderInGroup(project) == folder {
 			out = append(out, s)
 		}
 	}
@@ -1350,8 +1352,8 @@ func (m *model) dropItem(source, target gfx.ID) {
 		after := indexOfName(list, s.Name) < indexOfName(list, t.Name)
 		m.reorderFolder(s.Project, s.Name, t.Name, after)
 	case "service":
-		if normalizeFolder(s.Svc.Folder) == normalizeFolder(t.Svc.Folder) {
-			ids := m.projectFolderIDs(s.Project, s.Svc.Folder)
+		if s.Svc.folderInGroup(s.Project) == t.Svc.folderInGroup(t.Project) {
+			ids := m.projectFolderIDs(s.Project, s.Svc.folderInGroup(s.Project))
 			m.reorderServices(s.Svc, t.Svc, s.Project, slices.Index(ids, s.Svc.ID) < slices.Index(ids, t.Svc.ID))
 		} else {
 			m.moveServiceBeside(s.Svc, t.Svc, s.Project)
@@ -1383,7 +1385,7 @@ func (m *model) projectFolderIDs(project, folder string) []string {
 	folder = normalizeFolder(folder)
 	var ids []string
 	for _, s := range m.eng.Services() {
-		if serviceInGroup(s, project) && normalizeFolder(s.Folder) == folder {
+		if serviceInGroup(s, project) && s.folderInGroup(project) == folder {
 			ids = append(ids, s.ID)
 		}
 	}
@@ -1394,11 +1396,11 @@ func (m *model) moveServiceToFolder(svc Service, project, folder string) {
 	if !serviceInGroup(svc, project) {
 		return
 	}
-	m.eng.MoveServiceToFolder(svc.ID, folder)
+	m.eng.MoveServiceToFolderInGroup(svc.ID, project, folder)
 }
 
 func (m *model) moveServiceBeside(dragSvc, targetSvc Service, project string) {
-	m.eng.MoveServiceToFolder(dragSvc.ID, normalizeFolder(targetSvc.Folder))
+	m.eng.MoveServiceToFolderInGroup(dragSvc.ID, project, targetSvc.folderInGroup(project))
 	updated, ok := m.eng.Service(dragSvc.ID)
 	if !ok {
 		return
@@ -1407,7 +1409,7 @@ func (m *model) moveServiceBeside(dragSvc, targetSvc Service, project string) {
 }
 
 func (m *model) reorderServices(dragSvc, targetSvc Service, project string, after bool) {
-	ids, ok := insertMoved(m.projectFolderIDs(project, dragSvc.Folder), dragSvc.ID, targetSvc.ID, after)
+	ids, ok := insertMoved(m.projectFolderIDs(project, dragSvc.folderInGroup(project)), dragSvc.ID, targetSvc.ID, after)
 	if !ok {
 		return
 	}
@@ -1606,7 +1608,7 @@ func (m *model) page() {
 	if selectedFolder != "" {
 		inFolder := make([]Service, 0, len(svcList))
 		for _, s := range svcList {
-			if normalizeFolder(s.Folder) == selectedFolder {
+			if s.folderInGroup(gSel.name) == selectedFolder {
 				inFolder = append(inFolder, s)
 			}
 		}
@@ -1923,7 +1925,7 @@ func (m *model) page() {
 					projectFolders := m.eng.Folders(gSel.name)
 					var rootSvcs []Service
 					for _, s := range gSel.svcs {
-						if normalizeFolder(s.Folder) == "" {
+						if s.folderInGroup(gSel.name) == "" {
 							rootSvcs = append(rootSvcs, s)
 						}
 					}
@@ -2020,7 +2022,7 @@ func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
 	}
 	lineBottom := true
 	if src, ok := m.dragItems[m.drag.Source()]; targeted && ok && src.Kind == "service" && src.Project == project {
-		lineBottom = normalizeFolder(src.Svc.Folder) != normalizeFolder(s.Folder) || src.Order < order
+		lineBottom = src.Svc.folderInGroup(project) != s.folderInGroup(project) || src.Order < order
 	}
 	row = applyDragLook(row, t, dragging && m.drag.Source() == sid, targeted, lineBottom)
 	row = row.Children(func() {
@@ -2087,7 +2089,7 @@ func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
 			ui.After(func() { m.openEdit(s) })
 		}
 		menu.Sub("移动到文件夹", func(to *ui.MenuItems) {
-			cur := normalizeFolder(s.Folder)
+			cur := s.folderInGroup(project)
 			folders := m.eng.Folders(project)
 			for _, f := range folders {
 				f := f

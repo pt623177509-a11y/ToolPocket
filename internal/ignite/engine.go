@@ -462,8 +462,10 @@ func (e *Engine) existingIDs() map[string]bool {
 	return m
 }
 
-// reconcileFolders keeps the folder lists valid: trimmed, unique, never the
-// reserved root title, and holding every folder a service points at.
+// reconcileFolders keeps the folder lists valid and stores each service's
+// folder per group. A multi-group record written before GroupFolders existed
+// keeps its Folder in the primary group only; folders copied into the other
+// groups by that older layout are removed again when nothing uses them.
 func (e *Engine) reconcileFolders() {
 	changed := false
 	if e.folders == nil {
@@ -494,24 +496,63 @@ func (e *Engine) reconcileFolders() {
 			e.folders[project] = clean
 		}
 	}
+	type inheritedFolder struct{ project, folder string }
+	var inherited []inheritedFolder
 	for i := range e.services {
 		s := &e.services[i]
-		f := normalizeFolder(s.Folder)
-		if !validFolderName(f) {
-			f = ""
-		}
-		if s.Folder != f {
-			s.Folder = f
-			changed = true
-		}
-		if f != "" {
-			for _, project := range serviceGroupNames(*s) {
-				if !containsFolder(e.folders[project], f) {
-					e.folders[project] = append(e.folders[project], f)
-					changed = true
-				}
+		before := *s
+		names := serviceGroupNames(*s)
+		legacyShared := len(s.GroupFolders) == 0 && len(names) > 1 && normalizeFolder(s.Folder) != ""
+		setServiceGroups(s, names)
+		names = serviceGroupNames(*s)
+		folders := serviceGroupFolders(*s)
+		for _, project := range names {
+			if !validFolderName(folders[project]) {
+				folders[project] = ""
 			}
 		}
+		applyServiceGroupFolders(s, names, folders)
+		if !sameServicePlacement(before, *s) {
+			changed = true
+		}
+		if legacyShared {
+			for _, project := range names[1:] {
+				inherited = append(inherited, inheritedFolder{project: project, folder: normalizeFolder(before.Folder)})
+			}
+		}
+		for _, project := range names {
+			if folder := s.folderInGroup(project); folder != "" && !containsFolder(e.folders[project], folder) {
+				e.folders[project] = append(e.folders[project], folder)
+				changed = true
+			}
+		}
+	}
+	used := map[string]bool{}
+	for _, s := range e.services {
+		for _, project := range serviceGroupNames(s) {
+			if folder := s.folderInGroup(project); folder != "" {
+				used[project+"\x00"+folder] = true
+			}
+		}
+	}
+	for _, item := range inherited {
+		if used[item.project+"\x00"+item.folder] || !containsFolder(e.folders[item.project], item.folder) {
+			continue
+		}
+		list := e.folders[item.project]
+		for i, folder := range list {
+			if folder != item.folder {
+				continue
+			}
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+		if len(list) == 0 {
+			delete(e.folders, item.project)
+		} else {
+			e.folders[item.project] = list
+		}
+		changed = true
 	}
 	if changed {
 		_ = e.save()
@@ -542,17 +583,21 @@ func (e *Engine) AddServices(list []Service) int {
 			continue
 		}
 		have[s.ID] = true
-		s.Folder = normalizeFolder(s.Folder)
-		if !validFolderName(s.Folder) {
-			s.Folder = ""
-		}
 		setServiceGroups(&s, serviceGroupNames(s))
 		if e.folders == nil {
 			e.folders = map[string][]string{}
 		}
-		for _, project := range serviceGroupNames(s) {
-			if s.Folder != "" && !containsFolder(e.folders[project], s.Folder) {
-				e.folders[project] = append(e.folders[project], s.Folder)
+		names := serviceGroupNames(s)
+		folders := serviceGroupFolders(s)
+		for _, project := range names {
+			if !validFolderName(folders[project]) {
+				folders[project] = ""
+			}
+		}
+		applyServiceGroupFolders(&s, names, folders)
+		for _, project := range names {
+			if folder := s.folderInGroup(project); folder != "" && !containsFolder(e.folders[project], folder) {
+				e.folders[project] = append(e.folders[project], folder)
 			}
 		}
 		e.services = append(e.services, s)
@@ -611,13 +656,9 @@ func (e *Engine) RenameFolder(project, oldName, newName string) bool {
 		return false
 	}
 	list[idx] = newName
-	if e.folders == nil {
-		e.folders = map[string][]string{}
-	}
 	for i := range e.services {
-		if serviceInGroup(e.services[i], project) && normalizeFolder(e.services[i].Folder) == oldName {
-			e.services[i].Folder = newName
-			e.ensureServiceFolderLocked(&e.services[i])
+		if serviceInGroup(e.services[i], project) && e.services[i].folderInGroup(project) == oldName {
+			setServiceFolderInGroup(&e.services[i], project, newName)
 		}
 	}
 	e.mu.Unlock()
@@ -644,8 +685,8 @@ func (e *Engine) RemoveFolder(project, name string) bool {
 		e.folders[project] = list
 	}
 	for i := range e.services {
-		if serviceInGroup(e.services[i], project) && normalizeFolder(e.services[i].Folder) == name {
-			e.services[i].Folder = ""
+		if serviceInGroup(e.services[i], project) && e.services[i].folderInGroup(project) == name {
+			setServiceFolderInGroup(&e.services[i], project, "")
 		}
 	}
 	e.mu.Unlock()
@@ -654,8 +695,8 @@ func (e *Engine) RemoveFolder(project, name string) bool {
 	return true
 }
 
-// MoveServiceToFolder sets a service's folder ("" for the project root). The
-// target folder must exist in the service's own project.
+// MoveServiceToFolder sets a service's folder in its primary group ("" for
+// that group's root).
 func (e *Engine) MoveServiceToFolder(id, folder string) bool {
 	folder = normalizeFolder(folder)
 	if folder == rootFolderTitle {
@@ -673,29 +714,59 @@ func (e *Engine) MoveServiceToFolder(id, folder string) bool {
 		e.mu.Unlock()
 		return false
 	}
-	allowed := folder == ""
-	for _, project := range serviceGroupNames(e.services[idx]) {
-		if containsFolder(e.folders[project], folder) {
-			allowed = true
+	moved := e.moveServiceToFolderLocked(idx, serviceGroupNames(e.services[idx])[0], folder)
+	e.mu.Unlock()
+	if !moved {
+		return false
+	}
+	_ = e.save()
+	e.invalidate()
+	return true
+}
+
+// MoveServiceToFolderInGroup sets a service's folder in one of its groups.
+// The target folder must exist in that group; its folders in other groups stay
+// unchanged.
+func (e *Engine) MoveServiceToFolderInGroup(id, project, folder string) bool {
+	folder = normalizeFolder(folder)
+	if folder == rootFolderTitle {
+		folder = ""
+	}
+	project = projectKey(project)
+	e.mu.Lock()
+	idx := -1
+	for i := range e.services {
+		if e.services[i].ID == id {
+			idx = i
 			break
 		}
 	}
-	if !allowed {
+	if idx < 0 {
 		e.mu.Unlock()
 		return false
 	}
-	if normalizeFolder(e.services[idx].Folder) == folder {
-		e.mu.Unlock()
-		return false
-	}
-	e.services[idx].Folder = folder
-	if e.folders == nil {
-		e.folders = map[string][]string{}
-	}
-	e.ensureServiceFolderLocked(&e.services[idx])
+	moved := e.moveServiceToFolderLocked(idx, project, folder)
 	e.mu.Unlock()
+	if !moved {
+		return false
+	}
 	_ = e.save()
 	e.invalidate()
+	return true
+}
+
+func (e *Engine) moveServiceToFolderLocked(idx int, project, folder string) bool {
+	s := &e.services[idx]
+	if !serviceInGroup(*s, project) {
+		return false
+	}
+	if folder != "" && !containsFolder(e.folders[project], folder) {
+		return false
+	}
+	if s.folderInGroup(project) == folder {
+		return false
+	}
+	setServiceFolderInGroup(s, project, folder)
 	return true
 }
 
@@ -736,7 +807,10 @@ func (e *Engine) RenameGroup(oldName, newName string) int {
 	e.mu.Lock()
 	n := 0
 	for i := range e.services {
-		names := serviceGroupNames(e.services[i])
+		original := e.services[i]
+		hadNewGroup := serviceInGroup(original, newName)
+		oldFolder := original.folderInGroup(oldName)
+		names := serviceGroupNames(original)
 		changed := false
 		for j, name := range names {
 			if name == oldName {
@@ -754,6 +828,9 @@ func (e *Engine) RenameGroup(oldName, newName string) int {
 			}
 		}
 		setServiceGroups(&e.services[i], clean)
+		if !hadNewGroup && oldFolder != "" {
+			setServiceFolderInGroup(&e.services[i], newName, oldFolder)
+		}
 		n++
 	}
 	moved := false
@@ -774,20 +851,6 @@ func (e *Engine) RenameGroup(oldName, newName string) int {
 		e.invalidate()
 	}
 	return n
-}
-
-func (e *Engine) ensureServiceFolderLocked(s *Service) {
-	if s == nil || s.Folder == "" {
-		return
-	}
-	if e.folders == nil {
-		e.folders = map[string][]string{}
-	}
-	for _, project := range serviceGroupNames(*s) {
-		if !containsFolder(e.folders[project], s.Folder) {
-			e.folders[project] = append(e.folders[project], s.Folder)
-		}
-	}
 }
 
 // ReorderServices puts ids (all belonging to the same group and kind, in
@@ -839,25 +902,20 @@ func (e *Engine) RemoveService(id string) {
 }
 
 func (e *Engine) UpdateService(svc Service) {
-	svc.Folder = normalizeFolder(svc.Folder)
 	setServiceGroups(&svc, serviceGroupNames(svc))
 	e.mu.Lock()
-	if svc.Folder != "" {
-		found := false
-		for _, project := range serviceGroupNames(svc) {
-			if containsFolder(e.folders[project], svc.Folder) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			svc.Folder = ""
+	names := serviceGroupNames(svc)
+	folders := serviceGroupFolders(svc)
+	for _, project := range names {
+		folder := folders[project]
+		if !validFolderName(folder) || folder != "" && !containsFolder(e.folders[project], folder) {
+			folders[project] = ""
 		}
 	}
+	applyServiceGroupFolders(&svc, names, folders)
 	for i := range e.services {
 		if e.services[i].ID == svc.ID {
 			e.services[i] = svc
-			e.ensureServiceFolderLocked(&e.services[i])
 			break
 		}
 	}

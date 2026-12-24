@@ -1,6 +1,7 @@
 package ignite
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -27,8 +28,11 @@ func TestServiceSupportsMultipleGroupsAndPersists(t *testing.T) {
 	if got.Group != "分包管理" {
 		t.Fatalf("legacy primary group = %q", got.Group)
 	}
-	if !containsFolder(reloaded.eng.Folders("分包大屏"), "后端") {
-		t.Fatal("the shared folder should exist in every group the service belongs to")
+	if got.folderInGroup("分包管理") != "后端" || got.folderInGroup("分包大屏") != "" {
+		t.Fatalf("folder per group = %q / %q", got.folderInGroup("分包管理"), got.folderInGroup("分包大屏"))
+	}
+	if containsFolder(reloaded.eng.Folders("分包大屏"), "后端") {
+		t.Fatal("adding a group must not copy the primary group's folder into it")
 	}
 	groups := groupServices(reloaded.eng.Services())
 	count := 0
@@ -61,9 +65,18 @@ func TestServiceSupportsMultipleGroupsAndPersists(t *testing.T) {
 	if !hasHit(driver, "选择 订单服务") || hasHit(driver, "选择 库存服务") {
 		t.Fatal("selecting the second group should list only services assigned to it")
 	}
-	click(t, driver, "选择文件夹 后端")
-	if !hasHit(driver, "选择 订单服务") {
-		t.Fatal("the service should stay visible in the shared folder under the second group")
+	click(t, driver, "选择 订单服务")
+	if reloaded.selectedProject != "分包大屏" {
+		t.Fatalf("selecting a service must keep the group it was shown under, got %q", reloaded.selectedProject)
+	}
+
+	// Each group can place the same service in its own folder.
+	if !reloaded.eng.AddFolder("分包大屏", "大屏后端") || !reloaded.eng.MoveServiceToFolderInGroup("svc-aaa", "分包大屏", "大屏后端") {
+		t.Fatal("moving the service inside its second group failed")
+	}
+	got, _ = reloaded.eng.Service("svc-aaa")
+	if got.folderInGroup("分包管理") != "后端" || got.folderInGroup("分包大屏") != "大屏后端" || got.Folder != "后端" {
+		t.Fatalf("per-group folders after move = %+v", got)
 	}
 
 	if reloaded.eng.RenameGroup("分包大屏", "大屏") != 1 {
@@ -72,6 +85,9 @@ func TestServiceSupportsMultipleGroupsAndPersists(t *testing.T) {
 	got, _ = reloaded.eng.Service("svc-aaa")
 	if names := serviceGroupNames(got); len(names) != 2 || names[0] != "分包管理" || names[1] != "大屏" {
 		t.Fatalf("groups after rename = %v", names)
+	}
+	if got.folderInGroup("分包管理") != "后端" || got.folderInGroup("大屏") != "大屏后端" {
+		t.Fatalf("folders after group rename = %+v", got)
 	}
 }
 
@@ -159,4 +175,29 @@ func TestServiceContextMenuTogglesFolderRestart(t *testing.T) {
 		svc, _ := m.eng.Service("svc-aaa")
 		return !svc.FolderRestart
 	})
+}
+
+func TestLegacyMultiGroupFolderIsNotCarriedToSecondaryGroups(t *testing.T) {
+	m, _ := setupModel(t)
+	legacy := Service{ID: "legacy", Name: "旧服务", Group: "分包管理", Groups: []string{"分包管理", "分包大屏"}, Folder: "分包管理", CompileMode: "auto"}
+	if err := saveServiceStore(filepath.Join(m.eng.dataDir, "services.json"), []Service{legacy}, map[string][]string{
+		"分包管理": {"分包管理"},
+		"分包大屏": {"分包管理", "用户原文件夹"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng := newEngine(m.eng.dataDir, m.eng.projectsRoot)
+	got, ok := eng.Service("legacy")
+	if !ok {
+		t.Fatal("legacy service lost")
+	}
+	if got.folderInGroup("分包管理") != "分包管理" || got.folderInGroup("分包大屏") != "" {
+		t.Fatalf("migrated folders = %+v", got)
+	}
+	if containsFolder(eng.Folders("分包大屏"), "分包管理") {
+		t.Fatal("the folder copied into a secondary group by the old layout should be removed")
+	}
+	if !containsFolder(eng.Folders("分包大屏"), "用户原文件夹") {
+		t.Fatal("unrelated folders must stay")
+	}
 }

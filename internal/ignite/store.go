@@ -13,29 +13,30 @@ import (
 // Service is one Spring Boot service the user can start. Everything the
 // launcher needs to compile and run it, independent of IDEA.
 type Service struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	ProjectDir    string    `json:"project_dir"`
-	ModuleName    string    `json:"module_name"`
-	ModuleDir     string    `json:"module_dir"`
-	MainClass     string    `json:"main_class"`
-	MavenRoot     string    `json:"maven_root"`
-	MavenModule   string    `json:"maven_module"`
-	Profile       string    `json:"profile"`
-	JDK           string    `json:"jdk"`
-	VMOptions     string    `json:"vm_options"`
-	Env           string    `json:"env"`
-	Port          int       `json:"port"`
-	CompileMode   string    `json:"compile_mode"`
-	Group         string    `json:"group"`
-	Groups        []string  `json:"groups,omitempty"` // all groups; Group stays the primary group for older readers
-	Folder        string    `json:"folder,omitempty"` // folder inside the project, "" for the project root
-	FolderRestart bool      `json:"folder_restart,omitempty"`
-	LastCompile   time.Time `json:"last_compile"`
-	Kind          string    `json:"kind"` // "" or "maven" for Spring Boot; "npm" for a package.json script
-	NpmScript     string    `json:"npm_script"`
-	NpmBin        string    `json:"npm_bin"` // npm binary for this service; "" = default
-	LastPorts     []int     `json:"last_ports"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	ProjectDir    string            `json:"project_dir"`
+	ModuleName    string            `json:"module_name"`
+	ModuleDir     string            `json:"module_dir"`
+	MainClass     string            `json:"main_class"`
+	MavenRoot     string            `json:"maven_root"`
+	MavenModule   string            `json:"maven_module"`
+	Profile       string            `json:"profile"`
+	JDK           string            `json:"jdk"`
+	VMOptions     string            `json:"vm_options"`
+	Env           string            `json:"env"`
+	Port          int               `json:"port"`
+	CompileMode   string            `json:"compile_mode"`
+	Group         string            `json:"group"`
+	Groups        []string          `json:"groups,omitempty"`        // all groups; Group stays the primary group for older readers
+	Folder        string            `json:"folder,omitempty"`        // primary group's folder, "" for that group's root
+	GroupFolders  map[string]string `json:"group_folders,omitempty"` // folder per group; groups left out stay at the root
+	FolderRestart bool              `json:"folder_restart,omitempty"`
+	LastCompile   time.Time         `json:"last_compile"`
+	Kind          string            `json:"kind"` // "" or "maven" for Spring Boot; "npm" for a package.json script
+	NpmScript     string            `json:"npm_script"`
+	NpmBin        string            `json:"npm_bin"` // npm binary for this service; "" = default
+	LastPorts     []int             `json:"last_ports"`
 }
 
 func (s Service) isNPM() bool { return s.Kind == "npm" }
@@ -102,9 +103,68 @@ func serviceGroupsText(s Service) string {
 	return strings.Join(serviceGroupNames(s), " ")
 }
 
+// folderInGroup returns the folder the service belongs to in one group. Older
+// records keep only the primary group's folder in Folder; a multi-group record
+// written before GroupFolders existed keeps it in the primary group and leaves
+// every other group at the root.
+func (s Service) folderInGroup(group string) string {
+	if len(s.GroupFolders) > 0 {
+		return normalizeFolder(s.GroupFolders[projectKey(group)])
+	}
+	return normalizeFolder(s.Folder)
+}
+
+func serviceGroupFolders(s Service) map[string]string {
+	names := serviceGroupNames(s)
+	out := make(map[string]string, len(names))
+	if len(s.GroupFolders) > 0 {
+		for _, name := range names {
+			out[name] = normalizeFolder(s.GroupFolders[name])
+		}
+		return out
+	}
+	for i, name := range names {
+		if len(names) == 1 || i == 0 {
+			out[name] = normalizeFolder(s.Folder)
+		} else {
+			out[name] = ""
+		}
+	}
+	return out
+}
+
+func applyServiceGroupFolders(s *Service, names []string, folders map[string]string) {
+	if len(names) > 1 {
+		s.GroupFolders = make(map[string]string, len(names))
+		for _, name := range names {
+			s.GroupFolders[name] = normalizeFolder(folders[name])
+		}
+	} else {
+		s.GroupFolders = nil
+	}
+	if len(names) > 0 {
+		s.Folder = normalizeFolder(folders[names[0]])
+	}
+}
+
+// setServiceFolderInGroup changes the folder of one group only; the service's
+// folder in its other groups stays as it is.
+func setServiceFolderInGroup(s *Service, group, folder string) {
+	group = projectKey(group)
+	if !serviceInGroup(*s, group) {
+		return
+	}
+	names := serviceGroupNames(*s)
+	folders := serviceGroupFolders(*s)
+	folders[group] = normalizeFolder(folder)
+	applyServiceGroupFolders(s, names, folders)
+}
+
 // setServiceGroups stores all selected groups in Groups, keeping the legacy
-// Group field equal to the first group.
+// Group field equal to the first group. A group that is added keeps the
+// service at its root; a removed group forgets only its own folder.
 func setServiceGroups(s *Service, names []string) {
+	oldFolders := serviceGroupFolders(*s)
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		name = strings.TrimSpace(name)
@@ -116,7 +176,7 @@ func setServiceGroups(s *Service, names []string) {
 		}
 	}
 	if len(out) == 0 {
-		s.Group, s.Groups = "", nil
+		s.Group, s.Groups, s.Folder, s.GroupFolders = "", nil, "", nil
 		return
 	}
 	s.Group = out[0]
@@ -125,6 +185,28 @@ func setServiceGroups(s *Service, names []string) {
 	} else {
 		s.Groups = nil
 	}
+	folders := make(map[string]string, len(out))
+	for _, name := range out {
+		folders[name] = oldFolders[name]
+	}
+	applyServiceGroupFolders(s, out, folders)
+}
+
+func sameServicePlacement(a, b Service) bool {
+	if a.Group != b.Group || a.Folder != b.Folder || len(a.Groups) != len(b.Groups) || len(a.GroupFolders) != len(b.GroupFolders) {
+		return false
+	}
+	for i := range a.Groups {
+		if a.Groups[i] != b.Groups[i] {
+			return false
+		}
+	}
+	for group, folder := range a.GroupFolders {
+		if other, ok := b.GroupFolders[group]; !ok || other != folder {
+			return false
+		}
+	}
+	return true
 }
 
 func containsFolder(list []string, name string) bool {
