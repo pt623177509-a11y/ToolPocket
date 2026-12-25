@@ -881,3 +881,124 @@ func TestUndoTypingKeepsTheAddedField(t *testing.T) {
 		t.Fatalf("third undo should remove the added field: %d fields", got)
 	}
 }
+
+func TestEntityTableNameRowEditsDefKey(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selEntity, "E1")
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var hit gfx.Hit
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "表名" {
+			hit = h
+			break
+		}
+	}
+	if hit.ID.IsZero() {
+		t.Fatal("右侧栏没有表名输入框")
+	}
+	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.SelectText(0, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("T_ACCOUNT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if e := m.entityByID("E1"); e.DefKey != "T_ACCOUNT" || !m.dirty {
+		t.Fatalf("表名编辑未写回: defKey=%q dirty=%v", e.DefKey, m.dirty)
+	}
+}
+
+func TestDetailFieldSelectionClearsWhenAnotherFieldIsClicked(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selEntity, "E1")
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	findField := func(label string) gfx.Hit {
+		t.Helper()
+		for _, h := range driver.Snapshot().Hits {
+			if !h.IsLabel && h.Label == label {
+				return h
+			}
+		}
+		t.Fatalf("找不到文本框 %q", label)
+		return gfx.Hit{}
+	}
+	clickField := func(label string) gfx.Hit {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		hit := findField(label)
+		if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		return hit
+	}
+	diff := func(a, b float32) float32 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	selectionBands := func(field gfx.Rect) int {
+		t.Helper()
+		sel := gfx.LightTheme().Selection
+		count := 0
+		for _, p := range driver.Snapshot().Primitives {
+			if p.Kind != app.RectanglePrimitive {
+				continue
+			}
+			c := p.Color
+			if diff(c.Red, sel.Red) > 0.01 || diff(c.Green, sel.Green) > 0.01 || diff(c.Blue, sel.Blue) > 0.01 || diff(c.Alpha, sel.Alpha) > 0.01 {
+				continue
+			}
+			if p.Bounds.Right() <= field.X || p.Bounds.X >= field.Right() || p.Bounds.Bottom() <= field.Y || p.Bounds.Y >= field.Bottom() {
+				continue
+			}
+			count++
+		}
+		return count
+	}
+	display := clickField("表显示名")
+	if err := driver.SelectText(0, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if selectionBands(display.Bounds) == 0 {
+		t.Fatal("选中文本后没有绘制选区高亮")
+	}
+
+	clickField("表注释")
+	if bands := selectionBands(display.Bounds); bands != 0 {
+		t.Fatalf("点击另一个文本框后，之前的选区仍高亮（%d 处）", bands)
+	}
+}

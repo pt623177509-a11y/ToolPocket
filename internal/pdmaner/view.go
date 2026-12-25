@@ -9,87 +9,11 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/style"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/uistyle"
 )
-
-const pdRevealSlot uint8 = 76
-
-var pdRevealMotion = gfx.Motion{Duration: 220 * time.Millisecond, Easing: gfx.EaseInOut}
-
-func blendOver(base, top gfx.Color) gfx.Color {
-	a := top.Alpha
-	return gfx.Color{
-		Red:   base.Red*(1-a) + top.Red*a,
-		Green: base.Green*(1-a) + top.Green*a,
-		Blue:  base.Blue*(1-a) + top.Blue*a,
-		Alpha: 1,
-	}
-}
-
-func mixColor(a, b gfx.Color, t float32) gfx.Color {
-	return gfx.Color{
-		Red:   a.Red + (b.Red-a.Red)*t,
-		Green: a.Green + (b.Green-a.Green)*t,
-		Blue:  a.Blue + (b.Blue-a.Blue)*t,
-		Alpha: 1,
-	}
-}
-
-// revealRowLabel continues a truncated single-line name over the pane on
-// hover, easing out and drawing back on pointer leave (the same inline reveal
-// used by the VivaAPI sidebar).
-func (m *Model) revealRowLabel(theme gfx.Theme, owner gfx.ID, rowRect *gfx.Rect, normalBg, hoverBg gfx.Color, text string, size, weight float32, color gfx.Color) func(*ui.DrawContext) {
-	return func(d *ui.DrawContext) {
-		r := d.Rect
-		if r.Width <= 0 {
-			return
-		}
-		style := gfx.TextStyle{Size: size, Weight: weight, Color: color}
-		fullW := d.Canvas.TextWidthStyle(text, style)
-		if fullW <= r.Width+0.5 {
-			d.Canvas.Animate(owner, pdRevealSlot, 0, pdRevealMotion)
-			return
-		}
-		show := !owner.IsZero() && d.Canvas.Hovered() == owner && d.Canvas.Pressed().IsZero() &&
-			d.Canvas.WindowActive() && !d.Canvas.HoverFromLayout()
-		target := float32(0)
-		if show {
-			target = 1
-		}
-		progress := d.Canvas.Animate(owner, pdRevealSlot, target, pdRevealMotion)
-		if progress <= 0.001 {
-			return
-		}
-		rr := *rowRect
-		if rr.Width <= 0 || rr.Height <= 0 {
-			rr = r
-		}
-		bandColor := mixColor(blendOver(theme.Card, normalBg), blendOver(theme.Card, hoverBg), progress)
-		extra := fullW - r.Width + 8
-		if extra < 0 {
-			extra = 0
-		}
-		right := r.X + r.Width + extra*progress
-		if maxRight := d.Frame.Bounds().Right() - 8; right > maxRight {
-			right = maxRight
-		}
-		if right <= r.X+1 {
-			return
-		}
-		band := gfx.Rect{X: r.X, Y: rr.Y + 1, Width: right - r.X, Height: rr.Height - 2}
-		if band.Height < 18 {
-			band = gfx.Rect{X: r.X, Y: rr.Y, Width: right - r.X, Height: rr.Height}
-		}
-		d.Canvas.PushLayer(uint16(ui.LayerPaneChrome))
-		defer d.Canvas.PopLayer()
-		d.Canvas.PushOverlayClip(band)
-		defer d.Canvas.PopOverlayClip()
-		d.Canvas.Rounded(band, 8, bandColor)
-		d.Canvas.Label(text, gfx.Rect{X: r.X, Y: r.Y, Width: fullW, Height: r.Height}, style)
-	}
-}
 
 // View paints the PDManer document viewer/editor (three panes: files on the
 // left, model categories in the middle, open tabs on the right).
@@ -251,9 +175,9 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) 
 	}
 	var rowRect gfx.Rect
 	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
-		Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).Hit(hit, label).Children(func() {
+		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hit, label).Children(func() {
 		n := ui.Text(name).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
-		n.DrawOver(m.revealRowLabel(t, hit, &rowRect, bg, hoverBg, name, 13, weight, fg))
+		n.DrawOver(uistyle.RevealLabel(t, hit, &rowRect, bg, hoverBg, name, 13, weight, fg))
 	})
 	row.Draw(func(d *ui.DrawContext) { rowRect = d.Rect })
 	if path != "" {
@@ -476,9 +400,9 @@ func (m *Model) itemRow(t gfx.Theme, kind, id, title, sub string, onClick func()
 	hit := ui.ID()
 	var rowRect gfx.Rect
 	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
-		Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).Hit(hit, "选择 "+title).Children(func() {
+		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hit, "选择 "+title).Children(func() {
 		name := ui.Text(title).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
-		name.DrawOver(m.revealRowLabel(t, hit, &rowRect, bg, hoverBg, title, 13, weight, fg))
+		name.DrawOver(uistyle.RevealLabel(t, hit, &rowRect, bg, hoverBg, title, 13, weight, fg))
 		if sub != "" {
 			ui.Text(sub).FontSize(10).Muted().Shrink(0).Width(46).TextEnd()
 		}
@@ -794,11 +718,17 @@ func (m *Model) detailTextField(value *string, label, placeholder string) ui.Box
 		bound  *string
 		synced string
 		field  ui.Field
+		editor *text.Editor
 	}
 	slot := ui.State[*editorState](label)
 	state := *slot
 	if state == nil || state.bound != value {
 		state = &editorState{bound: value}
+		state.editor = text.NewEditor("")
+		state.field.Bind(state.editor)
+		state.field.SetText(*value)
+		state.field.Select(0, 0)
+		state.synced = *value
 		*slot = state
 	}
 	if state.synced != *value {
@@ -806,7 +736,16 @@ func (m *Model) detailTextField(value *string, label, placeholder string) ui.Box
 		state.field.Select(0, 0)
 		state.synced = *value
 	}
-	box := ui.TextField(&state.field, label, placeholder)
+	id := ui.ID()
+	// viva keeps painting a field's selection after it loses focus. Collapse the
+	// selection when another control takes the focus, so the previous field is
+	// no longer left highlighted.
+	if ui.Canvas().Focused() != id {
+		if sel := state.editor.Selection(); sel.Start != sel.End {
+			state.editor.SetSelection(text.Range{Start: sel.End, End: sel.End})
+		}
+	}
+	box := ui.TextField(&state.field, label, placeholder, ui.WithID(id))
 	if box.Changed() {
 		*value = state.field.Text()
 		state.synced = *value
@@ -815,10 +754,24 @@ func (m *Model) detailTextField(value *string, label, placeholder string) ui.Box
 	return box
 }
 
+// entityFormRow places a short label right beside its field so the gap between
+// the label and the box stays small while every field starts at the same edge.
+func entityFormRow(label string, body func()) {
+	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.Text(label).Width(56).TextEnd().Muted().FontSize(12)
+		body()
+	})
+}
+
 func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
-	ui.Flow().FillWidth().Gap(8).LineGap(8).Items(ui.Center).Children(func() {
-		m.detailTextField(&e.DefName, "表显示名", "表显示名").Width(220)
-		m.detailTextField(&e.Comment, "表注释", "表注释").Width(320)
+	entityFormRow("表名", func() {
+		m.detailTextField(&e.DefKey, "表名", "表名").Grow(1)
+	})
+	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+		ui.Text("表显示名").Width(56).TextEnd().Muted().FontSize(12)
+		m.detailTextField(&e.DefName, "表显示名", "表显示名").Grow(1).Basis(0)
+		ui.Text("表注释").Width(56).TextEnd().Muted().FontSize(12)
+		m.detailTextField(&e.Comment, "表注释", "表注释").Grow(1).Basis(0)
 		if ui.Button("复制表").XSmall().Outline().Clicked() {
 			id := e.ID
 			ui.After(func() { m.cloneEntity(id) })

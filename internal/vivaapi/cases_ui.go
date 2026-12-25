@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/ui"
 
 	"toolpocket/internal/store"
+	"toolpocket/internal/uistyle"
 )
 
 // activeCaseFor returns the case shown by the active tab when that tab belongs
@@ -63,13 +64,13 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 				nameColor, nameWeight = m.accentText(), 600
 			}
 			row := ui.Row().FillWidth().PadSides(4, 8, 4, 8).PadLeft(float32(depth)*14+8).Radius(7).Gap(6).
-				Items(ui.Center).Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).
+				Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 				Hit(hit, "用例 "+cs.Name).Children(func() {
 				ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(4).Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text("用例").FontSize(9).Bold().Color(m.accentText())
 				})
 				name := ui.Text(cs.Name).FontSize(12).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
-				name.DrawOver(m.revealSidebarLabel(theme, hit, &rowRect, bg, hoverBg, cs.Name, 12, nameWeight, nameColor))
+				name.DrawOver(uistyle.RevealLabel(theme, hit, &rowRect, bg, hoverBg, cs.Name, 12, nameWeight, nameColor))
 			})
 			row.Draw(func(d *ui.DrawContext) {
 				rowRect = d.Rect

@@ -3,7 +3,6 @@ package vivaapi
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -137,7 +136,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 						hoverBg = bg
 					}
 					row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(7).Items(ui.Center).
-						Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg))
+						Background(bg).Hover(ui.Look{}.Background(hoverBg))
 					if selected {
 						row = row.Border(1, m.accentSoft(0.3))
 					}
@@ -296,7 +295,7 @@ func (m *model) moduleSearchResults(theme gfx.Theme, query string) {
 				sub += " / " + r.path
 			}
 			row := ui.Row().FillWidth().PadSides(4, 6, 4, 6).Radius(7).Gap(6).Items(ui.Center).
-				Transition().Hover(ui.Look{}.Background(theme.Hover)).
+				Hover(ui.Look{}.Background(theme.Hover)).
 				Hit(ui.ID(), "搜索结果 "+it.Name).Tooltip(mod.Name + " · " + it.Name + "\n" + it.Request.URL).Children(func() {
 				methodBadgeSized(method, theme, 30, 14, 8)
 				ui.Column().Grow(1).Gap(0).Children(func() {
@@ -566,12 +565,12 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 		nameColor, nameWeight = m.accentText(), 600
 	}
 	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(8).Gap(6).
-		Items(ui.Center).Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).
+		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Hit(folderHit, "文件夹 "+folder.Name).
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
 		ui.Text(arrow).FontSize(11).Color(theme.MutedForeground).Width(14).Shrink(0).TextCenter()
 		folderName := ui.Text(folder.Name).FontSize(13).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
-		folderName.DrawOver(m.revealSidebarLabel(theme, folderHit, &folderRowRect, bg, hoverBg, folder.Name, 13, nameWeight, nameColor))
+		folderName.DrawOver(uistyle.RevealLabel(theme, folderHit, &folderRowRect, bg, hoverBg, folder.Name, 13, nameWeight, nameColor))
 		if folder.Auth != nil && authIsConfigured(*folder.Auth) {
 			m.authTag()
 		}
@@ -662,7 +661,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		nameColor, nameWeight = m.accentText(), 600
 	}
 	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(8).Gap(8).
-		Items(ui.Center).Background(bg).Transition().Hover(ui.Look{}.Background(hoverBg)).
+		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Opacity(rowOpacity).Hit(rowHit, "接口 "+item.Name).
 		DragSource(&m.drag).DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
 		if hasCases {
@@ -694,7 +693,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		}
 		methodBadge(method, theme, 40)
 		name := ui.Text(item.Name).FontSize(13).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
-		name.DrawOver(m.revealSidebarLabel(theme, rowHit, &rowRect, bg, hoverBg, item.Name, 13, nameWeight, nameColor))
+		name.DrawOver(uistyle.RevealLabel(theme, rowHit, &rowRect, bg, hoverBg, item.Name, 13, nameWeight, nameColor))
 	})
 	row.Draw(func(d *ui.DrawContext) {
 		rowRect = d.Rect
@@ -744,82 +743,6 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 			m.deleteItem(mod.ID, item.ID, item.Name)
 		}
 	})
-}
-
-const sidebarRevealSlot uint8 = 74
-
-var sidebarRevealMotion = gfx.Motion{Duration: 220 * time.Millisecond, Easing: gfx.EaseInOut}
-
-func blendOver(base, top gfx.Color) gfx.Color {
-	a := top.Alpha
-	return gfx.Color{
-		Red:   base.Red*(1-a) + top.Red*a,
-		Green: base.Green*(1-a) + top.Green*a,
-		Blue:  base.Blue*(1-a) + top.Blue*a,
-		Alpha: 1,
-	}
-}
-
-func mixColor(a, b gfx.Color, t float32) gfx.Color {
-	return gfx.Color{
-		Red:   a.Red + (b.Red-a.Red)*t,
-		Green: a.Green + (b.Green-a.Green)*t,
-		Blue:  a.Blue + (b.Blue-a.Blue)*t,
-		Alpha: 1,
-	}
-}
-
-// revealSidebarLabel paints the truncated single-line name continuing over the
-// pane to the right on hover, easing out and drawing back on pointer leave.
-func (m *model) revealSidebarLabel(theme gfx.Theme, owner gfx.ID, rowRect *gfx.Rect, normalBg, hoverBg gfx.Color, text string, size, weight float32, color gfx.Color) func(*ui.DrawContext) {
-	return func(d *ui.DrawContext) {
-		r := d.Rect
-		if r.Width <= 0 {
-			return
-		}
-		style := gfx.TextStyle{Size: size, Weight: weight, Color: color}
-		fullW := d.Canvas.TextWidthStyle(text, style)
-		if fullW <= r.Width+0.5 {
-			d.Canvas.Animate(owner, sidebarRevealSlot, 0, sidebarRevealMotion)
-			return
-		}
-		show := !owner.IsZero() && d.Canvas.Hovered() == owner && d.Canvas.Pressed().IsZero() &&
-			d.Canvas.WindowActive() && !d.Canvas.HoverFromLayout()
-		target := float32(0)
-		if show {
-			target = 1
-		}
-		progress := d.Canvas.Animate(owner, sidebarRevealSlot, target, sidebarRevealMotion)
-		if progress <= 0.001 {
-			return
-		}
-		rr := *rowRect
-		if rr.Width <= 0 || rr.Height <= 0 {
-			rr = r
-		}
-		bandColor := mixColor(blendOver(theme.Card, normalBg), blendOver(theme.Card, hoverBg), progress)
-		extra := fullW - r.Width + 8
-		if extra < 0 {
-			extra = 0
-		}
-		right := r.X + r.Width + extra*progress
-		if maxRight := d.Frame.Bounds().Right() - 8; right > maxRight {
-			right = maxRight
-		}
-		if right <= r.X+1 {
-			return
-		}
-		band := gfx.Rect{X: r.X, Y: rr.Y + 1, Width: right - r.X, Height: rr.Height - 2}
-		if band.Height < 18 {
-			band = gfx.Rect{X: r.X, Y: rr.Y, Width: right - r.X, Height: rr.Height}
-		}
-		d.Canvas.PushLayer(uint16(ui.LayerPaneChrome))
-		defer d.Canvas.PopLayer()
-		d.Canvas.PushOverlayClip(band)
-		defer d.Canvas.PopOverlayClip()
-		d.Canvas.Rounded(band, 8, bandColor)
-		d.Canvas.Label(text, gfx.Rect{X: r.X, Y: r.Y, Width: fullW, Height: r.Height}, style)
-	}
 }
 
 // computeVisible returns the item IDs that match query, or nil when query is
@@ -1050,7 +973,7 @@ func (m *model) historyPanel(theme gfx.Theme) {
 				h := rows[i]
 				ui.Key(h.ID)
 				row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(8).Items(ui.Center).
-					Transition().Hover(ui.Look{}.Background(theme.Hover)).
+					Hover(ui.Look{}.Background(theme.Hover)).
 					Hit(ui.ID(), fmt.Sprintf("历史 %s %s %s", h.Method, h.URL, h.At.Format("15:04:05"))).Children(func() {
 					methodBadge(h.Method, theme, 40)
 					ui.Column().Grow(1).Gap(1).Children(func() {
