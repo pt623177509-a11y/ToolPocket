@@ -283,7 +283,7 @@ func (m *Model) navPane(t gfx.Theme) {
 
 func (m *Model) entityNavList(t gfx.Theme, matches []*Entity, filtering bool) {
 	item := func(e *Entity) {
-		m.itemRow(t, selEntity, e.ID, entityTitle(e), fmt.Sprintf("%d 字段", len(e.Fields)), func() { m.openTab(selEntity, e.ID) })
+		m.itemRow(t, selEntity, e.ID, entityTitle(e), "", func() { m.openTab(selEntity, e.ID) })
 	}
 	if filtering {
 		if len(matches) == 0 {
