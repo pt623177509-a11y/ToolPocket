@@ -42,7 +42,18 @@ func Run() error {
 	err := app.RunApplication(func(a *app.Application) error {
 		cfg := config(m)
 		cfg.OnCloseRequest = sh.CloseRequested
-		w, err := desktop.OpenWindow(a, cfg, pageConfig(m))
+		cfg.OnActivate = sh.MainActivated
+		cfg.OnDeactivate = func() gfx.EventResult {
+			sh.MainDeactivated()
+			return gfx.EventResult{}
+		}
+		page := pageConfig(m)
+		baseView := page.View
+		page.View = func() {
+			sh.MainWindowShortcutWith(m.closeOwnShortcut)
+			baseView()
+		}
+		w, err := desktop.OpenWindow(a, cfg, page)
 		if err != nil {
 			return err
 		}

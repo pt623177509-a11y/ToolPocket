@@ -82,9 +82,7 @@ func (m *model) page() {
 		m.newRequestDialog("")
 	}
 	if ui.Shortcut(ui.Primary, "w") {
-		if id := m.ws.ActiveTabKey(); id != "" {
-			m.closeTab(id)
-		}
+		m.closeOwnShortcut()
 	}
 	if ui.Shortcut(ui.Primary, "f") {
 		m.focusSeq++

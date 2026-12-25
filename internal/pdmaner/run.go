@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -40,10 +41,16 @@ func Run() error {
 			MinHeight:      660,
 			Invalidator:    inv,
 			OnCloseRequest: sh.CloseRequested,
-			OnClosed:       m.OnClosed,
+			OnActivate:     sh.MainActivated,
+			OnDeactivate: func() gfx.EventResult {
+				sh.MainDeactivated()
+				return gfx.EventResult{}
+			},
+			OnClosed: m.OnClosed,
 		}
 		first := true
 		view := func() {
+			sh.MainWindowShortcut()
 			if first {
 				first = false
 				sh.SyncSystemAppearance()

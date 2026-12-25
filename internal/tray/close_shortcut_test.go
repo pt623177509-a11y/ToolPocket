@@ -8,6 +8,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
+
+	"toolpocket/internal/appconfig"
 )
 
 func TestCloseShortcutSettings(t *testing.T) {
@@ -146,14 +148,14 @@ func TestQuickShortcutDefaultsAndSettings(t *testing.T) {
 	}
 	edit := func(value string) {
 		t.Helper()
-		click("快速窗口快捷键")
+		click("窗口快捷键")
 		if err := driver.SelectText(0, 100); err != nil {
 			t.Fatal(err)
 		}
 		if err := driver.Type(value); err != nil {
 			t.Fatal(err)
 		}
-		click("保存快速窗口快捷键")
+		click("保存窗口快捷键")
 	}
 	s.settingsOpen = true
 	if err := driver.Paint(); err != nil {
@@ -171,7 +173,7 @@ func TestQuickShortcutDefaultsAndSettings(t *testing.T) {
 	if s.quickShortcutInvalid || s.config.QuickShortcut != "Primary+Alt+X" {
 		t.Fatalf("快速窗口快捷键未保存：invalid=%v value=%q", s.quickShortcutInvalid, s.config.QuickShortcut)
 	}
-	click("启用快速窗口快捷键")
+	click("启用窗口快捷键")
 	if s.config.QuickShortcutOn() {
 		t.Fatal("关闭开关后不应仍启用快速窗口快捷键")
 	}
@@ -252,5 +254,98 @@ func TestSettingsTabsSameWidthAndFullNames(t *testing.T) {
 		if second[tab] != first[tab] {
 			t.Fatalf("切换后 %q 宽度由 %v 变为 %v", tab, first[tab], second[tab])
 		}
+	}
+}
+
+// The global shortcut opens the app's own main window (本体) by default, and
+// the settings can switch it to the quick window instead.
+func TestWindowShortcutTargetSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := New(Options{SettingsPath: path, FixedTool: ToolIgnite})
+	if got := s.config.QuickShortcutTargetValue(); got != appconfig.QuickShortcutMain {
+		t.Fatalf("default shortcut target = %q, want main", got)
+	}
+	// With no window attached the shortcut does nothing, in either mode, and
+	// tracks the main window's active state as reported by the app.
+	s.runQuickShortcut()
+	s.MainActivated()
+	if !s.mainActive {
+		t.Fatal("MainActivated did not mark the main window active")
+	}
+	s.runQuickShortcut()
+	s.MainDeactivated()
+	if s.mainActive {
+		t.Fatal("MainDeactivated did not clear the active state")
+	}
+	page := ui.NewPage(ui.PageConfig{View: func() {
+		s.SettingsDialog(*ui.PageTheme())
+	}})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 1120, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.Label == label && !hit.IsLabel {
+				if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("没找到控件 %q", label)
+	}
+	s.settingsOpen = true
+	click("快捷键")
+	click("快捷键打开的窗口")
+	click("快速窗口")
+	if got := s.config.QuickShortcutTargetValue(); got != appconfig.QuickShortcutQuick {
+		t.Fatalf("target after picking 快速窗口 = %q", got)
+	}
+	reloaded := New(Options{SettingsPath: path, FixedTool: ToolIgnite})
+	if got := reloaded.config.QuickShortcutTargetValue(); got != appconfig.QuickShortcutQuick {
+		t.Fatalf("saved target = %q, want quick", got)
+	}
+	click("快捷键打开的窗口")
+	click("本体")
+	if got := s.config.QuickShortcutTargetValue(); got != appconfig.QuickShortcutMain {
+		t.Fatalf("target after picking 本体 = %q", got)
+	}
+	s.config.QuickShortcutTarget = appconfig.QuickShortcutQuick
+	s.runQuickShortcut() // the quick target path is harmless without a window
+}
+
+// The close shortcut lets a page take the press first: when its own close
+// (VivaAPI's active tab) ran, the window stays open.
+func TestMainWindowShortcutWithTakesPageCloseFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s := New(Options{SettingsPath: path, FixedTool: ToolAPI})
+	s.config.CloseShortcutEnabled = true
+	own := 0
+	page := ui.NewPage(ui.PageConfig{View: func() {
+		s.MainWindowShortcutWith(func() bool {
+			own++
+			return true
+		})
+		ui.Column().Children(func() { ui.Text("内容") })
+	}})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 900, Height: 600}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.ShortcutChord(ui.Primary, 'w'); err != nil {
+		t.Fatal(err)
+	}
+	if own != 1 {
+		t.Fatalf("page close hook ran %d times, want 1", own)
 	}
 }

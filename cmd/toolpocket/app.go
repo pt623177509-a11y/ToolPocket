@@ -240,6 +240,11 @@ func (m *model) config() app.Config {
 		Invalidator:    m.api.Invalidator(),
 		Delivery:       m.api.Delivery(),
 		OnCloseRequest: m.tray.CloseRequested,
+		OnActivate:     m.tray.MainActivated,
+		OnDeactivate: func() gfx.EventResult {
+			m.tray.MainDeactivated()
+			return gfx.EventResult{}
+		},
 		OnClosed: func() {
 			m.hist.SavePrefs()
 			m.ignite.OnClosed()
@@ -316,7 +321,9 @@ func (m *model) page() {
 	t := *ui.PageTheme()
 	ui.Column().Fill().Background(t.Background).Children(func() {
 		m.topTabs(t)
-		if m.tab == tabIgnite {
+		if m.tab == tabAPI {
+			m.tray.MainWindowShortcutWith(m.api.CloseOwnShortcut)
+		} else {
 			m.tray.MainWindowShortcut()
 		}
 		ui.Column().Grow(1).FillWidth().Children(func() {

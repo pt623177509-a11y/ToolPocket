@@ -17,19 +17,22 @@ type QuickSize struct {
 
 // Settings is the shared settings.json document.
 type Settings struct {
-	LastTab              string               `json:"lastTab"`
-	TabOrder             []string             `json:"tabOrder,omitempty"`
-	ThemeMode            string               `json:"themeMode,omitempty"`
-	TrayAction           string               `json:"trayAction,omitempty"`
-	TrayTool             string               `json:"trayTool,omitempty"`
-	TrayIcon             *bool                `json:"trayIcon,omitempty"`
-	CloseToTray          *bool                `json:"closeToTray,omitempty"`
-	CloseShortcutEnabled bool                 `json:"closeShortcutEnabled,omitempty"`
-	CloseShortcut        string               `json:"closeShortcut,omitempty"`
-	QuickShortcutEnabled *bool                `json:"quickShortcutEnabled,omitempty"`
-	QuickShortcut        string               `json:"quickShortcut,omitempty"`
-	QuickSizes           map[string]QuickSize `json:"quickSizes,omitempty"`
-	QuickSize            *QuickSize           `json:"quickSize,omitempty"`
+	LastTab              string   `json:"lastTab"`
+	TabOrder             []string `json:"tabOrder,omitempty"`
+	ThemeMode            string   `json:"themeMode,omitempty"`
+	TrayAction           string   `json:"trayAction,omitempty"`
+	TrayTool             string   `json:"trayTool,omitempty"`
+	TrayIcon             *bool    `json:"trayIcon,omitempty"`
+	CloseToTray          *bool    `json:"closeToTray,omitempty"`
+	CloseShortcutEnabled bool     `json:"closeShortcutEnabled,omitempty"`
+	CloseShortcut        string   `json:"closeShortcut,omitempty"`
+	QuickShortcutEnabled *bool    `json:"quickShortcutEnabled,omitempty"`
+	QuickShortcut        string   `json:"quickShortcut,omitempty"`
+	// QuickShortcutTarget is the window the global shortcut opens: "main"
+	// (the default) for the app's own main window, "quick" for the quick window.
+	QuickShortcutTarget string               `json:"quickShortcutTarget,omitempty"`
+	QuickSizes          map[string]QuickSize `json:"quickSizes,omitempty"`
+	QuickSize           *QuickSize           `json:"quickSize,omitempty"`
 }
 
 // Load reads the settings file. A missing or broken file yields defaults.
@@ -117,9 +120,24 @@ func (s Settings) QuickShortcutOn() bool {
 	return s.QuickShortcutEnabled == nil || *s.QuickShortcutEnabled
 }
 
-// SetQuickShortcutEnabled stores the quick-window shortcut choice.
+// SetQuickShortcutEnabled stores the global shortcut's on/off choice.
 func (s *Settings) SetQuickShortcutEnabled(on bool) {
 	s.QuickShortcutEnabled = &on
+}
+
+// Windows the global shortcut can open.
+const (
+	QuickShortcutMain  = "main"
+	QuickShortcutQuick = "quick"
+)
+
+// QuickShortcutTargetValue returns the window the global shortcut opens;
+// settings files that predate the choice open the main window.
+func (s Settings) QuickShortcutTargetValue() string {
+	if s.QuickShortcutTarget == QuickShortcutQuick {
+		return QuickShortcutQuick
+	}
+	return QuickShortcutMain
 }
 
 // Size returns the remembered quick window size for tool, or def.

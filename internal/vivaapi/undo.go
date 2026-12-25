@@ -116,6 +116,16 @@ func (m *model) undo() {
 	m.toaster.Show("已撤销", "", ui.ToastInfo)
 }
 
+// closeOwnShortcut closes VivaAPI's active right-side tab; it reports false
+// when no tab is open, so a close-window shortcut can close the window then.
+func (m *model) closeOwnShortcut() bool {
+	id := m.ws.ActiveTabKey()
+	if id == "" {
+		return false
+	}
+	return m.closeTab(id)
+}
+
 // restoreWorkspace swaps in a workspace snapshot and drops the caches tied to
 // the objects it replaces.
 func (m *model) restoreWorkspace(ws *store.Workspace) {

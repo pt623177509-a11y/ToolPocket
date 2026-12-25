@@ -9,6 +9,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/appconfig"
 )
 
 func defaultQuickShortcut() string {
@@ -95,7 +97,18 @@ func (s *Shell) windowShortcut(closeWindow func()) {
 
 // MainWindowShortcut registers the close action before the tool's shortcuts.
 func (s *Shell) MainWindowShortcut() {
+	s.MainWindowShortcutWith(nil)
+}
+
+// MainWindowShortcutWith registers the close action where the page may take
+// the press first: closeOwn runs when the chord is pressed; when it returns
+// true the page closed something of its own (a tab) and the window stays open,
+// otherwise the main window closes as usual.
+func (s *Shell) MainWindowShortcutWith(closeOwn func() bool) {
 	s.windowShortcut(func() {
+		if closeOwn != nil && closeOwn() {
+			return
+		}
 		if !s.main.Closed() {
 			s.CloseRequested(s.main.Close)
 		}
@@ -161,7 +174,7 @@ func (s *Shell) refreshQuickShortcut() {
 	stop, err := app.RegisterGlobalShortcutWithResult(
 		app.GlobalShortcut{Modifiers: chord.Modifiers, Key: key},
 		func() {
-			s.postToApp(func() { s.toggleQuickShortcut() })
+			s.postToApp(func() { s.runQuickShortcut() })
 		},
 		func(res app.GlobalShortcutResult) {
 			s.postToApp(func() {
@@ -199,6 +212,17 @@ func (s *Shell) postToApp(fn func()) {
 	}
 }
 
+// runQuickShortcut acts when the global shortcut fires: it opens and hides the
+// app's own main window (本体), or toggles the quick window, whichever the
+// setting chose; the main window is the default.
+func (s *Shell) runQuickShortcut() {
+	if s.config.QuickShortcutTargetValue() == appconfig.QuickShortcutQuick {
+		s.toggleQuickShortcut()
+		return
+	}
+	s.toggleMain()
+}
+
 // toggleQuickShortcut shows or hides the quick window from the global shortcut.
 func (s *Shell) toggleQuickShortcut() {
 	if s.quick != nil {
@@ -208,11 +232,18 @@ func (s *Shell) toggleQuickShortcut() {
 	s.openQuick(s.quickAnchor)
 }
 
-// quickShortcutSettings edits the global shortcut that opens the quick window.
+func quickTargetLabel(value string) string {
+	if value == appconfig.QuickShortcutQuick {
+		return "快速窗口"
+	}
+	return "本体"
+}
+
+// quickShortcutSettings edits the global shortcut and which window it opens.
 func (s *Shell) quickShortcutSettings() {
 	ui.Column().Gap(6).Children(func() {
 		on := s.config.QuickShortcutOn()
-		if ui.Switch(&on, "启用快速窗口快捷键").Changed() {
+		if ui.Switch(&on, "启用窗口快捷键").Changed() {
 			s.config.SetQuickShortcutEnabled(on)
 			s.Save()
 			s.refreshQuickShortcut()
@@ -222,8 +253,17 @@ func (s *Shell) quickShortcutSettings() {
 			return
 		}
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			field := ui.TextField(&s.quickShortcutDraft, "快速窗口快捷键", defaultQuickShortcut(), ui.MaxLength(48)).Grow(1)
-			save := ui.Button("保存快速窗口快捷键").Small().Outline()
+			ui.Text("按下后打开").FontSize(12).Muted()
+			target := s.config.QuickShortcutTargetValue()
+			if ui.Select(&target, []string{appconfig.QuickShortcutMain, appconfig.QuickShortcutQuick}, quickTargetLabel).Width(160).Label("快捷键打开的窗口").Changed() {
+				s.config.QuickShortcutTarget = target
+				s.Save()
+				s.Invalidate()
+			}
+		})
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			field := ui.TextField(&s.quickShortcutDraft, "窗口快捷键", defaultQuickShortcut(), ui.MaxLength(48)).Grow(1)
+			save := ui.Button("保存窗口快捷键").Small().Outline()
 			if field.Submitted() || save.Clicked() {
 				value := strings.TrimSpace(s.quickShortcutDraft)
 				if value == "" {
@@ -256,6 +296,6 @@ func (s *Shell) quickShortcutSettings() {
 		if note != "" {
 			ui.Text(note).FontSize(11).Muted()
 		}
-		ui.Wrap("用于全局显示或隐藏快速窗口；默认 Cmd+Shift+X（macOS），其他平台默认 Ctrl+Shift+X。Primary 在 macOS 是 Cmd，在 Windows 是 Ctrl。留空保存可恢复默认。").FontSize(11).Muted()
+		ui.Wrap("用于全局打开所选窗口（本体为应用主窗口，默认本体）；默认 Cmd+Shift+X（macOS），其他平台默认 Ctrl+Shift+X。Primary 在 macOS 是 Cmd，在 Windows 是 Ctrl。留空保存可恢复默认。").FontSize(11).Muted()
 	})
 }

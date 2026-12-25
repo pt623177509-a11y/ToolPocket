@@ -2,6 +2,7 @@ package history
 
 import (
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
@@ -61,12 +62,18 @@ func Run() error {
 			Invalidator:    inv,
 			Delivery:       del,
 			OnCloseRequest: sh.CloseRequested,
+			OnActivate:     sh.MainActivated,
+			OnDeactivate: func() gfx.EventResult {
+				sh.MainDeactivated()
+				return gfx.EventResult{}
+			},
 			OnClosed: func() {
 				m.SavePrefs()
 			},
 		}
 		activated := false
 		view := func() {
+			sh.MainWindowShortcut()
 			if !activated {
 				activated = true
 				m.Activate()

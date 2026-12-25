@@ -64,6 +64,11 @@ func Run() error {
 			m.lastFrame = &frameState{X: frame.X, Y: frame.Y, Width: frame.Width, Height: frame.Height}
 		}
 		cfg.OnCloseRequest = sh.CloseRequested
+		cfg.OnActivate = sh.MainActivated
+		cfg.OnDeactivate = func() gfx.EventResult {
+			sh.MainDeactivated()
+			return gfx.EventResult{}
+		}
 		cfg.OnClosed = func() {
 			m.saveUIState()
 			eng.StopAllSync()

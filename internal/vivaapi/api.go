@@ -48,6 +48,10 @@ func (a *App) Theme() *gfx.Theme       { return &a.m.theme }
 // OnClosed flushes pending workspace saves.
 func (a *App) OnClosed() { a.m.flushSave() }
 
+// CloseOwnShortcut closes VivaAPI's active right-side tab; it reports false
+// when no tab is open, so the window's close shortcut can close the window.
+func (a *App) CloseOwnShortcut() bool { return a.m.closeOwnShortcut() }
+
 // HandleKey forwards window keys (Esc cancels an in-flight request).
 func (a *App) HandleKey(event gfx.KeyEvent) gfx.EventResult {
 	if event.Key == gfx.KeyEscape && event.Modifiers == 0 {

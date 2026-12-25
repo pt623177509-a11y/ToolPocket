@@ -111,6 +111,9 @@ type Shell struct {
 	application *app.Application
 	main        *app.Window
 	mainInv     *app.Invalidator
+	// mainActive says whether the main window is the active window; the app
+	// reports it through MainActivated / MainDeactivated.
+	mainActive bool
 
 	status    *app.StatusItem
 	hasStatus bool
@@ -247,6 +250,27 @@ func (s *Shell) ShowMain() {
 	if s.main != nil {
 		s.main.Show()
 	}
+}
+
+// MainActivated and MainDeactivated report whether the main window is the
+// active window; wire them to the main window's app.Config.OnActivate and
+// OnDeactivate so the global shortcut can tell a window in front from one that
+// is only visible behind another app.
+func (s *Shell) MainActivated()   { s.mainActive = true }
+func (s *Shell) MainDeactivated() { s.mainActive = false }
+
+// toggleMain shows the main window, and hides it when it is already the window
+// in front: the shortcut opens and hides in turn.
+func (s *Shell) toggleMain() {
+	if s.main == nil || s.main.Closed() {
+		return
+	}
+	if !s.main.Hidden() && !s.main.Minimized() && s.mainActive {
+		s.mainActive = false
+		s.main.Hide()
+		return
+	}
+	s.ShowMain()
 }
 
 // OpenSettings opens the settings dialog (showing the main window first when
@@ -437,9 +461,7 @@ func (s *Shell) openQuick(anchor app.StatusAnchor) {
 	}
 	page := ui.PageConfig{View: func() {
 		current := s.currentQuickTool()
-		if current == ToolIgnite {
-			s.windowShortcut(s.closeQuick)
-		}
+		s.windowShortcut(s.closeQuick)
 		s.quickView(current)
 	}, Theme: s.QuickTheme()}
 	w, err := desktop.OpenWindow(s.application, cfg, page)
@@ -758,7 +780,7 @@ func (s *Shell) appSettingsName() string {
 func (s *Shell) ShortcutSettings(t gfx.Theme) {
 	ui.Column().Gap(14).Children(func() {
 		ui.Column().Gap(6).Children(func() {
-			ui.Text("快速窗口").FontSize(12).Bold()
+			ui.Text("窗口快捷键").FontSize(12).Bold()
 			s.quickShortcutSettings()
 		})
 		ui.Divider()
