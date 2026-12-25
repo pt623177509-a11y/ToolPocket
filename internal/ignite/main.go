@@ -1924,7 +1924,9 @@ func (m *model) page() {
 				ui.Row().FillWidth().PadX(8).PadY(8).Gap(6).Items(ui.Center).Children(func() {
 					if gSel != nil {
 						tf := ui.TextField(&m.svcFilter, "筛选服务", "筛选服务…").Grow(1)
-						if tf.Changed() {
+						var cleared bool
+						tf, cleared = uistyle.ClearAction(tf, &m.svcFilter)
+						if tf.Changed() || cleared {
 							m.saveUIState()
 						}
 					} else {
@@ -2412,7 +2414,9 @@ func (m *model) rightPane(t *ui.Theme) {
 			placeholder = "搜索 SQL…"
 		}
 		sf := ui.TextField(&m.query, "搜索日志", placeholder).Grow(1)
-		if sf.Changed() {
+		var cleared bool
+		sf, cleared = uistyle.ClearAction(sf, &m.query)
+		if sf.Changed() || cleared {
 			m.saveUIState()
 		}
 		// the field just wrote m.query: rebuild the source/matches before the
@@ -2682,7 +2686,7 @@ func (m *model) renderImportModal() {
 			} else if !m.importScanned && len(m.importItems) == 0 {
 				ui.Text("请选择工程目录：点「选择目录」，或填写目录后点「扫描」").Muted().PadY(24)
 			} else {
-				ui.TextField(&m.importFilter, "筛选", "按工程 / 模块 / 名称筛选…").FillWidth()
+				_, _ = uistyle.ClearAction(ui.TextField(&m.importFilter, "筛选", "按工程 / 模块 / 名称筛选…").FillWidth(), &m.importFilter)
 				visible := 0
 				selCount := 0
 				for _, it := range m.importItems {

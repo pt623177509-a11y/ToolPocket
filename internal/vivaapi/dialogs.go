@@ -9,6 +9,7 @@ import (
 
 	"toolpocket/internal/store"
 	"toolpocket/internal/tray"
+	"toolpocket/internal/uistyle"
 )
 
 func (m *model) dialogs(theme gfx.Theme) {
@@ -331,7 +332,7 @@ func (m *model) envVarsTab(theme gfx.Theme) {
 			}
 		}
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-			ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small()
+			_, _ = uistyle.ClearAction(ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small(), &m.envSearch)
 			ui.Text(fmt.Sprintf("共 %d 个 · 启用 %d 个", len(env.Vars), enabled)).Muted().FontSize(11)
 		})
 		ui.Scroll().Grow(1).Children(func() {
@@ -390,7 +391,7 @@ func (m *model) envVarsToolbar(theme gfx.Theme, vars *[]store.Var, addLabel stri
 		}
 	}
 	ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-		ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small()
+		_, _ = uistyle.ClearAction(ui.TextField(&m.envSearch, "搜索变量", "按变量名或变量值搜索").Grow(1).Small(), &m.envSearch)
 		ui.Text(fmt.Sprintf("共 %d 个 · 启用 %d 个", len(*vars), enabled)).Muted().FontSize(11)
 		if ui.Button(addLabel).Small().Outline().Clicked() {
 			*vars = append(*vars, store.Var{ID: store.NewID("var"), Enabled: true})

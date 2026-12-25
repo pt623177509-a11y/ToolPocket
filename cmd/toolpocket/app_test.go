@@ -425,7 +425,7 @@ func TestHistorySearchAndFind(t *testing.T) {
 	rootWaitFor(t, driver, "没有匹配的内容", 5*time.Second)
 
 	// Clear the search and open the session through the model-safe path.
-	rootClick(t, driver, "清除")
+	rootClick(t, driver, "清除搜索")
 	rootWaitFor(t, driver, "修复登录 bug", 2*time.Second)
 
 	// Select synchronously so the find test does not depend on async load.

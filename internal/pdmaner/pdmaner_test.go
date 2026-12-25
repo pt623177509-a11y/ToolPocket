@@ -1002,3 +1002,110 @@ func TestDetailFieldSelectionClearsWhenAnotherFieldIsClicked(t *testing.T) {
 		t.Fatalf("点击另一个文本框后，之前的选区仍高亮（%d 处）", bands)
 	}
 }
+
+func TestDetailFieldNameSearchFiltersRows(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.addField("E1")
+	m.openTab(selEntity, "E1")
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	var search gfx.Hit
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "搜索字段名称" {
+			search = h
+			break
+		}
+	}
+	if search.ID.IsZero() {
+		t.Fatal("右侧栏没有字段名称搜索框")
+	}
+	if err := driver.Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("NEW"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.detailFieldQuery != "NEW" {
+		t.Fatalf("搜索框未写入查询: %q", m.detailFieldQuery)
+	}
+	codes := 0
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "字段代码" {
+			codes++
+		}
+	}
+	if codes != 1 {
+		t.Fatalf("过滤后应只有 1 行字段，实际 %d", codes)
+	}
+	if err := driver.SelectText(0, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("不存在"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	noMatch := false
+	for _, tx := range driver.Snapshot().Texts {
+		if tx.Value == "没有匹配的字段" {
+			noMatch = true
+			break
+		}
+	}
+	if !noMatch {
+		var texts []string
+		for _, tx := range driver.Snapshot().Texts {
+			texts = append(texts, tx.Value)
+		}
+		t.Fatalf("无匹配时应提示「没有匹配的字段」，query=%q texts=%v", m.detailFieldQuery, texts)
+	}
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "字段代码" {
+			t.Fatal("无匹配时不应显示字段行")
+		}
+	}
+	var clear gfx.Hit
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "清除搜索" {
+			clear = h
+			break
+		}
+	}
+	if clear.ID.IsZero() {
+		t.Fatal("搜索框右侧缺少清除按钮")
+	}
+	if err := driver.Click(clear.Bounds.X+clear.Bounds.Width/2, clear.Bounds.Y+clear.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.detailFieldQuery != "" {
+		t.Fatalf("点清除后查询未清空: %q", m.detailFieldQuery)
+	}
+	codes = 0
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "字段代码" {
+			codes++
+		}
+	}
+	if codes != 2 {
+		t.Fatalf("清空后应恢复 2 行字段，实际 %d", codes)
+	}
+}

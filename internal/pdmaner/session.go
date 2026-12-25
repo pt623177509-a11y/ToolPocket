@@ -291,6 +291,7 @@ func (m *Model) activateTab(i int) {
 		return
 	}
 	m.activeTab = i
+	m.detailFieldQuery = ""
 	m.touchUndoTabs()
 	m.persistState()
 }

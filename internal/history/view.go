@@ -8,6 +8,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/uistyle"
 )
 
 const (
@@ -293,14 +295,10 @@ func (m *Model) sessionPane(t gfx.Theme) {
 		}
 		ui.Row().FillWidth().PadSides(8, 8, 8, 8).Gap(6).Items(ui.Center).Children(func() {
 			search := ui.TextField(&m.searchQuery, "搜索全部会话", "搜索全部会话…").Small().Grow(1)
-			if search.Changed() {
+			var cleared bool
+			search, cleared = uistyle.ClearAction(search, &m.searchQuery)
+			if search.Changed() || cleared {
 				m.onSearchChanged()
-			}
-			if strings.TrimSpace(m.searchQuery) != "" {
-				if ui.Button("清除").XSmall().Ghost().Clicked() {
-					m.searchQuery = ""
-					m.onSearchChanged()
-				}
 			}
 		})
 		if m.searching {
@@ -538,8 +536,10 @@ func (m *Model) centerPane(t gfx.Theme) {
 				ui.Paragraph(sub, 1).FontSize(11).Muted()
 			})
 			find := ui.TextField(&m.findQuery, "会话内查找", shortcutLabel("F")+" 查找…").Small().Width(170)
+			var cleared bool
+			find, cleared = uistyle.ClearAction(find, &m.findQuery)
 			ui.FocusBind(find, &m.findFocus, m.findFocusReq)
-			if find.Changed() {
+			if find.Changed() || cleared {
 				m.recomputeFind()
 			}
 			if strings.TrimSpace(m.findQuery) != "" {

@@ -142,6 +142,9 @@ type Model struct {
 
 	tableQuery string
 	fieldQuery string
+	// detailFieldQuery filters the field list in the right-hand detail pane
+	// by field code or name.
+	detailFieldQuery string
 
 	fileTargets map[gfx.ID]string
 
@@ -196,6 +199,7 @@ func OpenPath(path string) (*Model, error) {
 }
 
 func (m *Model) resetTabs() {
+	m.detailFieldQuery = ""
 	m.tabs = []tabRef{{Kind: selOverview}}
 	m.activeTab = 0
 }
@@ -215,6 +219,7 @@ func (m *Model) openTab(kind, id string) {
 		if t.Kind == kind && t.ID == id {
 			if m.activeTab != i {
 				m.activeTab = i
+				m.detailFieldQuery = ""
 				m.touchUndoTabs()
 				m.persistState()
 			}
@@ -223,6 +228,7 @@ func (m *Model) openTab(kind, id string) {
 	}
 	m.tabs = append(m.tabs, tabRef{Kind: kind, ID: id})
 	m.activeTab = len(m.tabs) - 1
+	m.detailFieldQuery = ""
 	m.touchUndoTabs()
 	m.persistState()
 }
@@ -929,6 +935,16 @@ func (m *Model) entityMatches(e *Entity) bool {
 		}
 	}
 	return true
+}
+
+// fieldNameMatches reports whether a field code or name matches the field
+// search box in the right-hand detail pane.
+func (m *Model) fieldNameMatches(key, name string) bool {
+	q := strings.ToLower(strings.TrimSpace(m.detailFieldQuery))
+	if q == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(key), q) || strings.Contains(strings.ToLower(name), q)
 }
 
 func (m *Model) filteredEntities() []*Entity {

@@ -212,8 +212,8 @@ func (m *Model) navPane(t gfx.Theme) {
 	islandCard(t).Width(m.midSplit.Pos).Shrink(0).FillHeight().Children(func() {
 		if m.proj != nil {
 			ui.Column().FillWidth().PadSides(10, 8, 4, 12).Gap(4).Children(func() {
-				ui.TextField(&m.tableQuery, "搜索表名", "模糊查询表名…").Small().FillWidth()
-				ui.TextField(&m.fieldQuery, "搜索字段", "模糊查询字段…").Small().FillWidth()
+				_, _ = uistyle.ClearAction(ui.TextField(&m.tableQuery, "搜索表名", "模糊查询表名…").Small().FillWidth(), &m.tableQuery)
+				_, _ = uistyle.ClearAction(ui.TextField(&m.fieldQuery, "搜索字段", "模糊查询字段…").Small().FillWidth(), &m.fieldQuery)
 			})
 			ui.Divider()
 		}
@@ -778,8 +778,22 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 		}
 		m.deleteButton("entity:"+e.ID, "删除表", "删除这张表", func() { m.removeEntity(e.ID) })
 	})
+	matched := 0
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-		ui.Text(fmt.Sprintf("%d 个字段", len(e.Fields))).FontSize(11).Muted()
+		// Declare the bound search field first: it commits what the user typed
+		// into m.detailFieldQuery, which the count and rows below read.
+		uistyle.ClearAction(ui.TextField(&m.detailFieldQuery, "搜索字段名称", "搜索字段名称…").Small().Width(180), &m.detailFieldQuery)
+		filtering := strings.TrimSpace(m.detailFieldQuery) != ""
+		for _, f := range e.Fields {
+			if m.fieldNameMatches(f.DefKey, f.DefName) {
+				matched++
+			}
+		}
+		if filtering {
+			ui.Text(fmt.Sprintf("匹配 %d / %d 个字段", matched, len(e.Fields))).FontSize(11).Muted()
+		} else {
+			ui.Text(fmt.Sprintf("%d 个字段", len(e.Fields))).FontSize(11).Muted()
+		}
 		ui.Spacer()
 		if ui.Button("新增字段").XSmall().Primary().Clicked() {
 			id := e.ID
@@ -790,6 +804,12 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 		ui.Column().FillWidth().Pad(16).Items(ui.Center).Gap(4).Children(func() {
 			ui.Text("这张表还没有字段").FontSize(12).Muted()
 			ui.Text("点「新增字段」添加").FontSize(11).Muted()
+		})
+		return
+	}
+	if matched == 0 {
+		ui.Column().FillWidth().Pad(16).Items(ui.Center).Children(func() {
+			ui.Text("没有匹配的字段").FontSize(12).Muted()
 		})
 		return
 	}
@@ -820,6 +840,9 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 	})
 	ui.Column().FillWidth().Gap(2).Children(func() {
 		for _, f := range e.Fields {
+			if !m.fieldNameMatches(f.DefKey, f.DefName) {
+				continue
+			}
 			f := f
 			ui.Key("pdfield:" + f.ID)
 			m.fieldRow(t, e, f, typeW)
@@ -1012,9 +1035,31 @@ func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, emp
 		ui.Text(empty).FontSize(12).Muted()
 		return
 	}
-	ui.Text(fmt.Sprintf("%d 个字段", n)).FontSize(12).Bold()
+	matched := 0
+	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
+		// Declare the bound search field first so the count and rows below see
+		// the query the user just typed.
+		uistyle.ClearAction(ui.TextField(&m.detailFieldQuery, "搜索字段名称", "搜索字段名称…").Small().Width(180), &m.detailFieldQuery)
+		for _, f := range fields {
+			if m.fieldNameMatches(f.DefKey, f.DefName) {
+				matched++
+			}
+		}
+		if strings.TrimSpace(m.detailFieldQuery) != "" {
+			ui.Text(fmt.Sprintf("匹配 %d / %d 个字段", matched, n)).FontSize(12).Bold()
+		} else {
+			ui.Text(fmt.Sprintf("%d 个字段", n)).FontSize(12).Bold()
+		}
+	})
+	if matched == 0 {
+		ui.Text("没有匹配的字段").FontSize(12).Muted()
+		return
+	}
 	ui.Column().FillWidth().Gap(4).Children(func() {
 		for i, f := range fields {
+			if !m.fieldNameMatches(f.DefKey, f.DefName) {
+				continue
+			}
 			f := f
 			ui.Key(fmt.Sprintf("pdfields:%d:%s", i, f.DefKey))
 			ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(6).Border(1, t.Border).Gap(8).Items(ui.Center).Children(func() {

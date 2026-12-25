@@ -366,7 +366,7 @@ func (m *model) sidebar(theme gfx.Theme) {
 func (m *model) interfacePanel(theme gfx.Theme) {
 	ui.Column().Grow(1).Children(func() {
 		ui.Row().PadSides(8, 8, 8, 8).Gap(6).Children(func() {
-			search := ui.TextField(&m.ifaceSearch, "搜索接口", "搜索接口").Small().Grow(1)
+			search, _ := uistyle.ClearAction(ui.TextField(&m.ifaceSearch, "搜索接口", "搜索接口").Small().Grow(1), &m.ifaceSearch)
 			ui.FocusBind(search, &m.ifaceFocus, m.ifaceFocusReq)
 		})
 		ui.Flow().PadSides(0, 6, 8, 6).Gap(4).Children(func() {
@@ -937,7 +937,7 @@ func (m *model) sidebarDesiredWidth(mod *store.Module, query string) float32 {
 func (m *model) historyPanel(theme gfx.Theme) {
 	ui.Column().Grow(1).Children(func() {
 		ui.Row().PadSides(8, 8, 8, 8).Gap(6).Children(func() {
-			search := ui.TextField(&m.historySearch, "搜索历史", "搜索历史").Small().Grow(1)
+			search, _ := uistyle.ClearAction(ui.TextField(&m.historySearch, "搜索历史", "搜索历史").Small().Grow(1), &m.historySearch)
 			ui.FocusBind(search, &m.historyFocus, m.historyFocusReq)
 		})
 		ui.Row().PadSides(2, 10, 6, 10).Gap(6).Items(ui.Center).Children(func() {
