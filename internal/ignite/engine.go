@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,8 @@ type Runtime struct {
 
 	nacosName string
 	nacosAddr string
+
+	health HealthState
 
 	errSummary string
 }
@@ -327,6 +330,7 @@ type Engine struct {
 	jdks         []JDK
 	npms         []NpmOption
 	notify       func(title, text string)
+	mvnBin       string // override for the Maven executable; empty resolves the installed mvn
 }
 
 func homeDir() string {
@@ -903,6 +907,7 @@ func (e *Engine) RemoveService(id string) {
 
 func (e *Engine) UpdateService(svc Service) {
 	setServiceGroups(&svc, serviceGroupNames(svc))
+	svc.Deps = normalizeDeps(svc.Deps)
 	e.mu.Lock()
 	names := serviceGroupNames(svc)
 	folders := serviceGroupFolders(svc)
@@ -915,6 +920,11 @@ func (e *Engine) UpdateService(svc Service) {
 	applyServiceGroupFolders(&svc, names, folders)
 	for i := range e.services {
 		if e.services[i].ID == svc.ID {
+			// A new dependency list must be installed on the next start even
+			// when nothing in the service's own sources changed meanwhile.
+			if !slices.Equal(e.services[i].Deps, svc.Deps) {
+				svc.LastCompile = time.Time{}
+			}
 			e.services[i] = svc
 			break
 		}
@@ -999,6 +1009,9 @@ func defaultNotify(title, text string) {
 }
 
 func (e *Engine) mvnPath() string {
+	if strings.TrimSpace(e.mvnBin) != "" {
+		return e.mvnBin
+	}
 	return mvnPathResolve(runtime.GOOS, os.Getenv, homeDir(), fileExists, func(pattern string) []string {
 		matches, _ := filepath.Glob(pattern)
 		return matches
@@ -1120,7 +1133,9 @@ func (e *Engine) Start(id string) {
 	rt.lastSQL = -1
 	rt.nacosName = ""
 	rt.nacosAddr = ""
+	rt.health = HealthState{}
 	rt.errSummary = ""
+	rt.classpath = ""
 	rt.sqlRev++
 	rt.rev++
 	if rt.logFile != nil {
@@ -1159,11 +1174,22 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	case "compile":
 		compile = true
 	default: // auto
-		compile = svc.LastCompile.IsZero() || sourcesChanged(svc)
+		compile = svc.LastCompile.IsZero() || e.sourcesChanged(svc)
 	}
 	if compile {
 		rt.setStatus(StatusCompiling, "")
 		e.invalidate()
+		if err := e.installDependencyModules(ctx, svc, env, rt); err != nil {
+			if ctx.Err() != nil {
+				e.finishStopped(rt, "已取消编译")
+				return
+			}
+			rt.append(">>> 依赖模块安装失败: " + err.Error())
+			rt.setFailed("依赖模块安装失败")
+			e.invalidate()
+			e.sendNotify("依赖模块安装失败", svc.Name)
+			return
+		}
 		err, lines := e.runCompile(ctx, svc, rt, env)
 		if err != nil && ctx.Err() == nil {
 			// The missing class may live in a sibling Maven module of the same
@@ -1267,6 +1293,7 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	rt.mu.Unlock()
 	e.invalidate()
 	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
+	go e.watchHealth(ctx, rt, svc, cmd.Process.Pid)
 
 	readDone := make(chan struct{})
 	go func() {
@@ -1296,6 +1323,7 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	rt.ports = nil
 	rt.nacosName = ""
 	rt.nacosAddr = ""
+	rt.health = HealthState{}
 	rt.mu.Unlock()
 	if st == StatusStopping {
 		e.finishStopped(rt, "")
@@ -1322,6 +1350,7 @@ func (e *Engine) finishStopped(rt *Runtime, detail string) {
 	rt.ports = nil
 	rt.nacosName = ""
 	rt.nacosAddr = ""
+	rt.health = HealthState{}
 	rt.mu.Unlock()
 	rt.setStatus(StatusStopped, detail)
 	e.invalidate()
@@ -1606,18 +1635,33 @@ func runStream(ctx context.Context, bin string, args []string, dir string, env [
 }
 
 // sourcesChanged reports whether any source, resource or pom under the
-// service's Maven root is newer than its last successful compile.
-func sourcesChanged(svc Service) bool {
+// service's Maven root or one of its local dependency modules (configured or
+// auto-detected) is newer than its last successful compile.
+func (e *Engine) sourcesChanged(svc Service) bool {
 	if svc.LastCompile.IsZero() {
 		return true
 	}
+	roots := append([]string{svc.MavenRoot}, e.serviceDeps(svc)...)
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		if dirSourcesChanged(root, svc.LastCompile) {
+			return true
+		}
+	}
+	return false
+}
+
+func dirSourcesChanged(root string, since time.Time) bool {
+	cleanRoot := filepath.Clean(root)
 	changed := false
-	_ = filepath.WalkDir(svc.MavenRoot, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if path != svc.MavenRoot && skipDirs[d.Name()] {
+			if path != cleanRoot && skipDirs[d.Name()] {
 				return fs.SkipDir
 			}
 			return nil
@@ -1627,7 +1671,7 @@ func sourcesChanged(svc Service) bool {
 		default:
 			return nil
 		}
-		if info, err := d.Info(); err == nil && info.ModTime().After(svc.LastCompile) {
+		if info, err := d.Info(); err == nil && info.ModTime().After(since) {
 			changed = true
 			return fs.SkipAll
 		}
@@ -1689,6 +1733,32 @@ func splitArgs(s string) []string {
 		out = append(out, cur.String())
 	}
 	return out
+}
+
+// installDependencyModules installs the service's configured local Maven
+// dependency projects into ~/.m2 before the service is compiled. A dependency
+// in a separate Maven project is resolved from ~/.m2 rather than its source
+// tree, so editing its classes or mapper XML would otherwise keep using the
+// stale jar installed earlier.
+func (e *Engine) installDependencyModules(ctx context.Context, svc Service, env []string, rt *Runtime) error {
+	for _, dir := range e.serviceDeps(svc) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !fileExists(filepath.Join(dir, "pom.xml")) {
+			rt.append(">>> 依赖模块缺少 pom.xml: " + dir)
+			return fmt.Errorf("%s 不是 Maven 工程目录（缺少 pom.xml）", dir)
+		}
+		rt.append(">>> 安装本地依赖模块 " + dir)
+		e.invalidate()
+		if !e.installModule(ctx, dir, dir, env, rt) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%s 安装失败", dir)
+		}
+	}
+	return nil
 }
 
 // runCompile runs the Maven install of svc's module, returning the error and
@@ -1909,6 +1979,7 @@ func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []str
 	rt.mu.Unlock()
 	e.invalidate()
 	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
+	go e.watchHealth(ctx, rt, svc, cmd.Process.Pid)
 	// npm dev servers have no single "Started" line: alive after a short grace
 	// period counts as running (a port tag follows once it listens).
 	go func() {
@@ -1942,6 +2013,7 @@ func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []str
 	rt.ports = nil
 	rt.nacosName = ""
 	rt.nacosAddr = ""
+	rt.health = HealthState{}
 	rt.mu.Unlock()
 	if st == StatusStopping {
 		e.finishStopped(rt, "")

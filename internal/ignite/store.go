@@ -25,6 +25,8 @@ type Service struct {
 	JDK           string            `json:"jdk"`
 	VMOptions     string            `json:"vm_options"`
 	Env           string            `json:"env"`
+	HealthURL     string            `json:"health_url,omitempty"` // availability probe URL; empty = the service's own /actuator/health
+	Deps          []string          `json:"deps,omitempty"`       // local Maven modules installed into ~/.m2 before compiling this service
 	Port          int               `json:"port"`
 	CompileMode   string            `json:"compile_mode"`
 	Group         string            `json:"group"`
@@ -40,6 +42,26 @@ type Service struct {
 }
 
 func (s Service) isNPM() bool { return s.Kind == "npm" }
+
+// normalizeDeps trims, cleans and deduplicates dependency module directories,
+// keeping the user's order (they are installed in this order).
+func normalizeDeps(dirs []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range dirs {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		d = filepath.Clean(d)
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
+}
 
 func serviceID(mainClass, moduleDir string) string {
 	h := sha1.Sum([]byte(mainClass + "|" + moduleDir))

@@ -68,16 +68,42 @@ func TestSourcesChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := Service{MavenRoot: root}
-	if !sourcesChanged(svc) {
+	if !(&Engine{}).sourcesChanged(svc) {
 		t.Fatal("zero LastCompile must need a compile")
 	}
 	svc.LastCompile = time.Now().Add(time.Minute)
-	if sourcesChanged(svc) {
+	if (&Engine{}).sourcesChanged(svc) {
 		t.Fatal("newer LastCompile should skip compile")
 	}
 	svc.LastCompile = time.Now().Add(-time.Minute)
-	if !sourcesChanged(svc) {
+	if !(&Engine{}).sourcesChanged(svc) {
 		t.Fatal("older LastCompile should trigger compile")
+	}
+}
+
+func TestSourcesChangedIncludesDeps(t *testing.T) {
+	root := t.TempDir()
+	svcRoot := filepath.Join(root, "purchase-manage")
+	depRoot := filepath.Join(root, "crcc-supplier-purchase-common")
+	for _, dir := range []string{svcRoot, depRoot} {
+		if err := os.MkdirAll(filepath.Join(dir, "src", "main", "resources"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := Service{MavenRoot: svcRoot, Deps: []string{depRoot}, LastCompile: time.Now().Add(-time.Minute)}
+	if (&Engine{}).sourcesChanged(svc) {
+		t.Fatal("unchanged dependency module must not trigger a compile")
+	}
+	mapper := filepath.Join(depRoot, "src", "main", "resources", "OrderMapper.xml")
+	if err := os.WriteFile(mapper, []byte("<mapper/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !(&Engine{}).sourcesChanged(svc) {
+		t.Fatal("a change under a dependency module must trigger a compile")
+	}
+	svc.LastCompile = time.Now().Add(time.Minute)
+	if (&Engine{}).sourcesChanged(svc) {
+		t.Fatal("a fresh compile should cover the dependency module again")
 	}
 }
 

@@ -206,13 +206,15 @@ type model struct {
 	failNoted     map[string]bool
 	scrollToError bool
 
-	editOpen    bool
-	editSvc     Service
-	editPort    string
-	editIsNew   bool
-	editGroups  multiselect.State
-	groupPicker *multiselect.Picker
-	jdkOptions  []string
+	editOpen     bool
+	editSvc      Service
+	editPort     string
+	editDeps     []string
+	editAutoDeps []string
+	editIsNew    bool
+	editGroups   multiselect.State
+	groupPicker  *multiselect.Picker
+	jdkOptions   []string
 
 	npmScripts  []string
 	npmCommands map[string]string
@@ -628,6 +630,8 @@ func (m *model) openEdit(svc Service) {
 	} else {
 		m.editPort = ""
 	}
+	m.editDeps = normalizeDeps(svc.Deps)
+	m.editAutoDeps = m.autoDepsForEdit()
 	if svc.isNPM() {
 		m.loadNpmScripts()
 	} else {
@@ -640,6 +644,8 @@ func (m *model) openEdit(svc Service) {
 func (m *model) openAddNpm() {
 	m.editSvc = Service{Kind: "npm", CompileMode: "auto"}
 	m.editPort = ""
+	m.editDeps = nil
+	m.editAutoDeps = nil
 	m.editIsNew = true
 	m.prepareEditGroups(m.editSvc)
 	m.npmScripts, m.npmCommands = nil, nil
@@ -738,12 +744,70 @@ func (m *model) saveEdit() {
 		m.toaster.Show("已保存", svc.Name, ui.ToastSuccess)
 		return
 	}
+	deps := normalizeDeps(m.editDeps)
+	for _, d := range deps {
+		if !isDir(d) || !fileExists(filepath.Join(d, "pom.xml")) {
+			m.toaster.Show("依赖模块无效", d+" 不是包含 pom.xml 的 Maven 目录", ui.ToastError)
+			return
+		}
+	}
+	svc.Deps = deps
+	svc.HealthURL = strings.TrimSpace(svc.HealthURL)
+	if svc.HealthURL != "" {
+		cleaned := cleanHealthURL(svc.HealthURL)
+		if cleaned == "" {
+			m.toaster.Show("可用性检查 URL 无效", "请填写 http(s):// 地址或以 / 开头的路径", ui.ToastError)
+			return
+		}
+		svc.HealthURL = cleaned
+	}
 	if svc.Name == "" {
 		svc.Name = svc.ModuleName
 	}
 	m.eng.UpdateService(svc)
 	m.editOpen = false
 	m.toaster.Show("已保存", svc.Name, ui.ToastSuccess)
+}
+
+// autoDepsForEdit lists the auto-detected dependency modules that the user has
+// not already added manually, so a path is shown once with its primary source.
+func (m *model) autoDepsForEdit() []string {
+	manual := map[string]bool{}
+	for _, d := range normalizeDeps(m.editDeps) {
+		manual[filepath.Clean(d)] = true
+	}
+	var out []string
+	for _, d := range m.eng.autoDependencyModules(m.editSvc) {
+		if !manual[filepath.Clean(d)] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// appendDep adds a chosen directory to the edit dialog's manual dependency list.
+func (m *model) appendDep(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	for _, existing := range normalizeDeps(m.editDeps) {
+		if filepath.Clean(existing) == filepath.Clean(path) {
+			return
+		}
+	}
+	m.editDeps = append(normalizeDeps(m.editDeps), filepath.Clean(path))
+}
+
+// removeEditDep drops one manual dependency row from the edit dialog.
+func (m *model) removeEditDep(i int) {
+	deps := normalizeDeps(m.editDeps)
+	if i < 0 || i >= len(deps) {
+		return
+	}
+	deps = append(deps[:i], deps[i+1:]...)
+	m.editDeps = deps
+	m.editAutoDeps = m.autoDepsForEdit()
 }
 
 func autoNpmName(dir, script string) string {
@@ -2001,6 +2065,52 @@ func serviceKindTag(t *ui.Theme, s Service) {
 	ui.Text(label).FontSize(9).Bold().Color(color).PadX(4).PadY(1).Background(t.Muted).Radius(4)
 }
 
+// healthLabel describes the availability probe result in the detail pane.
+func healthLabel(t *ui.Theme, h HealthState) (string, gfx.Color) {
+	switch h.State {
+	case HealthOK:
+		if h.Custom {
+			return "接口可用", t.Success
+		}
+		return "健康检查通过", t.Success
+	case HealthFail:
+		label := "健康检查失败"
+		if h.Custom {
+			label = "接口异常"
+		}
+		if h.Message != "" {
+			label += " · " + h.Message
+		}
+		return label, t.Danger
+	case HealthNoEndpoint:
+		return "未找到健康检查接口", t.MutedForeground
+	case HealthChecking:
+		return "健康检查中…", t.MutedForeground
+	}
+	return "", t.MutedForeground
+}
+
+// healthRowTag shows availability beside the service name: only a passing
+// probe gets the green tag, so Nacos registration alone no longer looks ready.
+func healthRowTag(t *ui.Theme, h HealthState) {
+	switch h.State {
+	case HealthOK:
+		ui.Text("可用").FontSize(9).Bold().Color(t.Success).
+			PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+	case HealthFail:
+		ui.Text("接口异常").FontSize(9).Bold().Color(t.Danger).
+			PadX(4).PadY(1).Background(t.Danger.WithAlpha(0.14)).Radius(4)
+	}
+}
+
+func depSourceTag(t *ui.Theme, label string, auto bool) {
+	color := t.Primary
+	if auto {
+		color = t.Info
+	}
+	ui.Text(label).FontSize(10).Bold().Color(color).PadX(5).PadY(2).Background(t.Card).Radius(4).Shrink(0)
+}
+
 // serviceRow renders one service in the middle pane (folder view or a
 // project-view section).
 func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
@@ -2034,9 +2144,10 @@ func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
 		serviceKindTag(t, s)
 		ui.Text(s.Name).FontSize(13).Grow(1).Ellipsis()
 		if _, _, ok := m.eng.Runtime(s.ID).NacosRegistration(); ok {
-			ui.Text("Nacos").FontSize(9).Bold().Color(t.Success).
-				PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+			ui.Text("Nacos").FontSize(9).Bold().Color(t.Info).
+				PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
 		}
+		healthRowTag(t, m.eng.Runtime(s.ID).Health())
 		for _, p := range m.eng.Runtime(s.ID).Ports() {
 			pstr := strconv.Itoa(p)
 			if ui.Row().PadX(5).PadY(1).Radius(4).Background(t.Muted).
@@ -2234,8 +2345,20 @@ func (m *model) rightPane(t *ui.Theme) {
 			if c := len(m.eng.Runtime(svc.ID).SQLs()); c > 0 {
 				ui.Text(fmt.Sprintf("%d 条 SQL", c)).FontSize(12).Muted()
 			}
-			if n, addr, ok := m.eng.Runtime(svc.ID).NacosRegistration(); ok {
-				ui.Text("Nacos 已注册 · " + n + " " + addr).FontSize(12).Color(t.Success).Ellipsis().MaxWidth(300)
+			ui.Spacer()
+			h := m.eng.Runtime(svc.ID).Health()
+			if h.State != "" {
+				label, col := healthLabel(t, h)
+				ui.Text(label).FontSize(12).Color(col).Ellipsis().MaxWidth(230)
+			}
+			if n, _, ok := m.eng.Runtime(svc.ID).NacosRegistration(); ok {
+				nacosText := "Nacos 已注册 · " + n
+				maxWidth := float32(280)
+				if h.State != "" {
+					nacosText = "Nacos 已注册"
+					maxWidth = 110
+				}
+				ui.Text(nacosText).FontSize(12).Color(t.Info).Ellipsis().MaxWidth(maxWidth)
 			}
 		})
 	}
@@ -2590,7 +2713,7 @@ func (m *model) renderImportModal() {
 
 func formRow(label string, body func()) {
 	ui.Row().FillWidth().Gap(10).Items(ui.Center).Children(func() {
-		ui.Text(label).Width(92).Muted().FontSize(12)
+		ui.Text(label).Width(92).Shrink(0).Muted().FontSize(12)
 		body()
 	})
 }
@@ -2632,6 +2755,7 @@ func (m *model) renderEditModal() {
 		m.renderNpmEditModal()
 		return
 	}
+	t := ui.PageTheme()
 	ui.Modal(&m.editOpen, "编辑服务", ui.ModalSpec{
 		Width:       640,
 		Description: "启动时写入 PROFILES_ACTIVE；端口可选，填了会在启动前检测占用。",
@@ -2652,6 +2776,58 @@ func (m *model) renderEditModal() {
 			})
 			formRow("编译模式", func() {
 				ui.Choice(&m.editSvc.CompileMode, compileModes, compileModeLabel)
+			})
+			formRow("依赖模块", func() {
+				ui.Column().Grow(1).Gap(6).Children(func() {
+					ui.Row().Gap(8).Items(ui.Center).Children(func() {
+						if ui.Button("添加目录").Outline().Small().Clicked() {
+							ui.After(func() {
+								var firstDep string
+								if deps := normalizeDeps(m.editDeps); len(deps) > 0 {
+									firstDep = deps[len(deps)-1]
+								}
+								startDir := safeInitialDir(firstDep, m.editSvc.ProjectDir, m.eng.projectsRoot)
+								path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: "选择依赖模块目录", InitialDirectory: startDir})
+								if err != nil {
+									if !errors.Is(err, app.ErrCanceled) {
+										m.toaster.Show("选择目录失败", err.Error(), ui.ToastError)
+									}
+									return
+								}
+								m.appendDep(path)
+							})
+						}
+						ui.Text("编译前按列表顺序 mvn install").FontSize(11).Muted()
+					})
+					manual := normalizeDeps(m.editDeps)
+					if len(manual) == 0 && len(m.editAutoDeps) == 0 {
+						ui.Text("未识别到本地依赖模块，可点「添加目录」手动指定").FontSize(11).Muted()
+						return
+					}
+					ui.Column().FillWidth().Gap(4).Children(func() {
+						for i, dir := range manual {
+							idx := i
+							ui.Key("dep-manual-" + strconv.Itoa(i))
+							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(6).Background(t.Muted).Children(func() {
+								depSourceTag(t, "手动添加", false)
+								ui.Wrap(dir).FontSize(11).Mono().Grow(1).OverflowWrap(ui.OverflowWrapAnywhere)
+								if ui.Button("移除").Ghost().XSmall().Shrink(0).Tooltip("移除该依赖模块").Clicked() {
+									ui.After(func() { m.removeEditDep(idx) })
+								}
+							})
+						}
+						for i, dir := range m.editAutoDeps {
+							ui.Key("dep-auto-" + strconv.Itoa(i))
+							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(6).Background(t.Muted).Children(func() {
+								depSourceTag(t, "自动识别", true)
+								ui.Wrap(dir).FontSize(11).Mono().Grow(1).OverflowWrap(ui.OverflowWrapAnywhere)
+							})
+						}
+					})
+				})
+			})
+			formRow("可用性检查", func() {
+				ui.TextField(&m.editSvc.HealthURL, "可用性检查 URL", "留空自动检查 /actuator/health；可填网关或业务接口 URL").Grow(1)
 			})
 			formRow("端口", func() {
 				ui.TextField(&m.editPort, "端口", "可选，如 8080").Grow(1)
