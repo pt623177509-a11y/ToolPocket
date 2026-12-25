@@ -166,6 +166,24 @@ func TestHealthStatusShownInUI(t *testing.T) {
 	}
 }
 
+func TestDefaultActuatorNotReportedAsInterfaceAvailable(t *testing.T) {
+	m, _ := setupModel(t)
+	rt := m.eng.Runtime("svc-aaa")
+	rt.setHealth(HealthState{State: HealthOK, URL: "http://127.0.0.1:8080/actuator/health", Code: 200})
+	driver := open(t, m)
+	if !shows(driver, "服务健康 · 未检测接口") {
+		t.Fatal("default actuator probe should say the interface was not checked")
+	}
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == "可用" || label.Value == "接口可用" {
+			t.Fatalf("default actuator probe must not claim interface availability, got %q", label.Value)
+		}
+	}
+	if !shows(driver, "健康") {
+		t.Fatal("service row should show the neutral 健康 tag")
+	}
+}
+
 func TestEditHealthURLSaved(t *testing.T) {
 	m, _ := setupModel(t)
 	driver := open(t, m)

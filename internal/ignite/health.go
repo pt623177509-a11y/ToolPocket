@@ -18,6 +18,7 @@ const (
 	HealthChecking   = "checking"
 	HealthOK         = "ok"
 	HealthFail       = "fail"
+	HealthAuth       = "auth"
 	HealthNoEndpoint = "no_endpoint"
 )
 
@@ -27,7 +28,8 @@ type HealthState struct {
 	URL     string
 	Code    int
 	Message string
-	Custom  bool
+	Custom  bool // probes an interface/gateway URL instead of the service's own actuator
+	Auto    bool // URL was auto-detected rather than typed by the user
 	At      time.Time
 }
 
@@ -47,7 +49,7 @@ func (r *Runtime) setHealth(h HealthState) bool {
 	old := r.health
 	r.health = h
 	return old.State != h.State || old.URL != h.URL || old.Code != h.Code ||
-		old.Message != h.Message || old.Custom != h.Custom
+		old.Message != h.Message || old.Custom != h.Custom || old.Auto != h.Auto
 }
 
 // cleanHealthURL normalizes the per-service health URL setting. A bare path
@@ -71,43 +73,74 @@ func cleanHealthURL(raw string) string {
 	return u
 }
 
-// healthCheckTarget resolves what URL to probe: the configured HealthURL, or
-// the service's own Spring Boot actuator health endpoint.
-func healthCheckTarget(svc Service, rt *Runtime) (target string, custom, ok bool) {
-	port := svc.Port
-	if port <= 0 {
-		if ports := rt.Ports(); len(ports) > 0 {
-			port = ports[0]
-		}
-	}
-	raw := strings.TrimSpace(svc.HealthURL)
-	if raw != "" {
-		if strings.HasPrefix(raw, "/") {
-			if port <= 0 {
-				return "", true, false
+func (e *Engine) healthProcessActive(rt *Runtime, pid int) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
+}
+
+func probeTarget(ctx context.Context, t healthTarget) HealthState {
+	h := probeHealth(ctx, t.URL, !t.Interface, t.Interface)
+	h.Auto = t.Auto
+	return h
+}
+
+func automaticInterfaceResult(h HealthState) bool {
+	// Guessed endpoint paths produce 4xx when the guess is wrong; skip them so
+	// the next candidate can be tried, but keep 401/403 (route exists, needs auth).
+	return h.State == HealthFail && h.Code >= 400 && h.Code < 500 &&
+		h.Code != http.StatusUnauthorized && h.Code != http.StatusForbidden && h.Code != http.StatusTooManyRequests
+}
+
+// chooseHealthTarget probes candidates in order until one gives a definitive
+// answer. Auto-detected interface URLs that return 4xx are skipped in favour
+// of the next candidate (likely the service's own actuator fallback).
+func (e *Engine) chooseHealthTarget(ctx context.Context, rt *Runtime, targets []healthTarget, pid int, reportedChecking *bool) (int, HealthState, bool) {
+	authIdx, authH := -1, HealthState{}
+	for i, t := range targets {
+		if !*reportedChecking {
+			*reportedChecking = true
+			if rt.setHealth(HealthState{State: HealthChecking, URL: t.URL, Custom: t.Interface, Auto: t.Auto}) {
+				e.invalidate()
 			}
-			return "http://127.0.0.1:" + strconv.Itoa(port) + raw, true, true
 		}
-		if cleaned := cleanHealthURL(raw); cleaned != "" {
-			return cleaned, true, true
+		h := probeTarget(ctx, t)
+		if ctx.Err() != nil || !e.healthProcessActive(rt, pid) {
+			return -1, HealthState{}, false
 		}
-		return "", true, false
+		if h.State == HealthFail && h.Code == 0 {
+			if st, _ := rt.Status(); st == StatusStarting {
+				continue // wait until the web server and gateway are up
+			}
+		}
+		if t.Interface && t.Auto && !t.Manual && automaticInterfaceResult(h) {
+			continue
+		}
+		if h.State == HealthAuth {
+			if authIdx < 0 {
+				authIdx, authH = i, h
+			}
+			continue // prefer an endpoint that returns 2xx without auth
+		}
+		return i, h, true
 	}
-	if svc.isNPM() || port <= 0 {
-		return "", false, false
+	if authIdx >= 0 {
+		return authIdx, authH, true
 	}
-	return "http://127.0.0.1:" + strconv.Itoa(port) + "/actuator/health", false, true
+	return -1, HealthState{}, false
 }
 
 // watchHealth probes a running service until its process stops. While the
-// service is still starting, connection failures keep the state "checking";
-// once it reports running, a failure is shown as unavailable.
+// service is still starting, failures stay "checking"; once running, a failure
+// is shown as unavailable. Auto-detected gateway URLs are tried before the
+// neutral actuator check, so a broken gateway path is not hidden by a healthy
+// local service.
 func (e *Engine) watchHealth(ctx context.Context, rt *Runtime, svc Service, pid int) {
 	if svc.isNPM() && strings.TrimSpace(svc.HealthURL) == "" {
 		return
 	}
-	var target string
-	var custom bool
+	var targets []healthTarget
+	chosen := -1
 	reportedChecking := false
 	wait := 700 * time.Millisecond
 	for {
@@ -116,52 +149,59 @@ func (e *Engine) watchHealth(ctx context.Context, rt *Runtime, svc Service, pid 
 			return
 		case <-time.After(wait):
 		}
-		rt.mu.Lock()
-		active := rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
-		rt.mu.Unlock()
-		if !active {
+		if !e.healthProcessActive(rt, pid) {
 			return
 		}
-		if target == "" {
-			t, isCustom, ok := healthCheckTarget(svc, rt)
-			if !ok {
+		if len(targets) == 0 {
+			targets = e.healthTargets(svc, rt)
+			if len(targets) == 0 {
 				wait = 500 * time.Millisecond
 				continue
 			}
-			target, custom = t, isCustom
 		}
-		if !reportedChecking {
-			reportedChecking = true
-			if rt.setHealth(HealthState{State: HealthChecking, URL: target, Custom: custom}) {
+		if chosen < 0 {
+			idx, h, ok := e.chooseHealthTarget(ctx, rt, targets, pid, &reportedChecking)
+			if ctx.Err() != nil {
+				return
+			}
+			if !ok {
+				wait = 800 * time.Millisecond
+				continue
+			}
+			chosen = idx
+			if rt.setHealth(h) {
 				e.invalidate()
 			}
+			wait = healthPollInterval(h.State)
+			continue
 		}
-		h := probeHealth(ctx, target, !custom, custom)
-		if ctx.Err() != nil {
+		t := targets[chosen]
+		h := probeTarget(ctx, t)
+		if ctx.Err() != nil || !e.healthProcessActive(rt, pid) {
 			return
 		}
-		rt.mu.Lock()
-		stillActive := rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
-		rt.mu.Unlock()
-		if !stillActive {
-			return
-		}
-		if h.State == HealthFail && h.Code == 0 {
+		if h.State == HealthFail {
 			if st, _ := rt.Status(); st == StatusStarting {
-				h = HealthState{State: HealthChecking, URL: target, Custom: custom}
+				h = HealthState{State: HealthChecking, URL: t.URL, Custom: t.Interface, Auto: t.Auto}
 			}
 		}
 		if rt.setHealth(h) {
 			e.invalidate()
 		}
-		switch h.State {
-		case HealthOK:
-			wait = 3 * time.Second
-		case HealthNoEndpoint:
-			wait = 10 * time.Second
-		default:
-			wait = 2 * time.Second
-		}
+		wait = healthPollInterval(h.State)
+	}
+}
+
+func healthPollInterval(state string) time.Duration {
+	switch state {
+	case HealthOK:
+		return 3 * time.Second
+	case HealthNoEndpoint:
+		return 10 * time.Second
+	case HealthAuth:
+		return 5 * time.Second
+	default:
+		return 2 * time.Second
 	}
 }
 
@@ -190,6 +230,11 @@ func probeHealth(ctx context.Context, target string, defaultEndpoint, custom boo
 	if defaultEndpoint && resp.StatusCode == http.StatusNotFound {
 		st.State = HealthNoEndpoint
 		st.Message = "未找到 /actuator/health，可在编辑服务中填写可用性检查 URL"
+		return st
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		st.State = HealthAuth
+		st.Message = "HTTP " + strconv.Itoa(resp.StatusCode)
 		return st
 	}
 	status, exception, detail := describeHealthBody(body)

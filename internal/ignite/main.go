@@ -206,15 +206,16 @@ type model struct {
 	failNoted     map[string]bool
 	scrollToError bool
 
-	editOpen     bool
-	editSvc      Service
-	editPort     string
-	editDeps     []string
-	editAutoDeps []string
-	editIsNew    bool
-	editGroups   multiselect.State
-	groupPicker  *multiselect.Picker
-	jdkOptions   []string
+	editOpen       bool
+	editSvc        Service
+	editPort       string
+	editDeps       []string
+	editAutoDeps   []string
+	editAutoHealth string
+	editIsNew      bool
+	editGroups     multiselect.State
+	groupPicker    *multiselect.Picker
+	jdkOptions     []string
 
 	npmScripts  []string
 	npmCommands map[string]string
@@ -632,6 +633,7 @@ func (m *model) openEdit(svc Service) {
 	}
 	m.editDeps = normalizeDeps(svc.Deps)
 	m.editAutoDeps = m.autoDepsForEdit()
+	m.editAutoHealth = m.eng.autoHealthHint(svc)
 	if svc.isNPM() {
 		m.loadNpmScripts()
 	} else {
@@ -646,6 +648,7 @@ func (m *model) openAddNpm() {
 	m.editPort = ""
 	m.editDeps = nil
 	m.editAutoDeps = nil
+	m.editAutoHealth = ""
 	m.editIsNew = true
 	m.prepareEditGroups(m.editSvc)
 	m.npmScripts, m.npmCommands = nil, nil
@@ -2072,7 +2075,9 @@ func healthLabel(t *ui.Theme, h HealthState) (string, gfx.Color) {
 		if h.Custom {
 			return "接口可用", t.Success
 		}
-		return "健康检查通过", t.Success
+		// The built-in actuator check only proves the service itself is up;
+		// it must not claim the business interface (or its gateway route) works.
+		return "服务健康 · 未检测接口", t.Info
 	case HealthFail:
 		label := "健康检查失败"
 		if h.Custom {
@@ -2082,8 +2087,13 @@ func healthLabel(t *ui.Theme, h HealthState) (string, gfx.Color) {
 			label += " · " + h.Message
 		}
 		return label, t.Danger
+	case HealthAuth:
+		if h.Custom {
+			return "接口需鉴权 · " + h.Message, t.Info
+		}
+		return "健康检查需鉴权 · " + h.Message, t.Info
 	case HealthNoEndpoint:
-		return "未找到健康检查接口", t.MutedForeground
+		return "未找到健康检查接口（可在编辑服务填写检查 URL）", t.MutedForeground
 	case HealthChecking:
 		return "健康检查中…", t.MutedForeground
 	}
@@ -2091,16 +2101,50 @@ func healthLabel(t *ui.Theme, h HealthState) (string, gfx.Color) {
 }
 
 // healthRowTag shows availability beside the service name: only a passing
-// probe gets the green tag, so Nacos registration alone no longer looks ready.
+// probe of a configured interface URL gets the green "可用" tag. The built-in
+// actuator probe is labelled "健康" so it cannot be mistaken for interface
+// availability, and Nacos registration alone no longer looks ready.
 func healthRowTag(t *ui.Theme, h HealthState) {
 	switch h.State {
 	case HealthOK:
-		ui.Text("可用").FontSize(9).Bold().Color(t.Success).
-			PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+		if h.Custom {
+			ui.Text("可用").FontSize(9).Bold().Color(t.Success).
+				PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+			return
+		}
+		ui.Text("健康").FontSize(9).Bold().Color(t.Info).
+			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
 	case HealthFail:
-		ui.Text("接口异常").FontSize(9).Bold().Color(t.Danger).
+		label := "健康异常"
+		if h.Custom {
+			label = "接口异常"
+		}
+		ui.Text(label).FontSize(9).Bold().Color(t.Danger).
 			PadX(4).PadY(1).Background(t.Danger.WithAlpha(0.14)).Radius(4)
+	case HealthAuth:
+		ui.Text("需鉴权").FontSize(9).Bold().Color(t.Info).
+			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
+	case HealthNoEndpoint:
+		ui.Text("未检测").FontSize(9).Bold().Color(t.MutedForeground).
+			PadX(4).PadY(1).Background(t.Muted).Radius(4)
 	}
+}
+
+// autoHealthHint describes the URL Ignite will probe when the per-service
+// HealthURL is left empty.
+func (e *Engine) autoHealthHint(svc Service) string {
+	targets := e.healthTargets(svc, e.Runtime(svc.ID))
+	if len(targets) == 0 {
+		return ""
+	}
+	t := targets[0]
+	if t.Interface && t.Auto {
+		return "自动识别接口检查: " + t.URL
+	}
+	if !t.Interface {
+		return "自动检查服务健康: " + t.URL + "（未检测业务接口）"
+	}
+	return ""
 }
 
 func depSourceTag(t *ui.Theme, label string, auto bool) {
@@ -2827,7 +2871,12 @@ func (m *model) renderEditModal() {
 				})
 			})
 			formRow("可用性检查", func() {
-				ui.TextField(&m.editSvc.HealthURL, "可用性检查 URL", "留空自动检查 /actuator/health；可填网关或业务接口 URL").Grow(1)
+				ui.Column().Grow(1).Gap(4).Children(func() {
+					ui.TextField(&m.editSvc.HealthURL, "可用性检查 URL", "留空自动检查，也可填页面实际调用的网关/接口 URL").FillWidth()
+					if strings.TrimSpace(m.editSvc.HealthURL) == "" && m.editAutoHealth != "" {
+						ui.Wrap(m.editAutoHealth).FontSize(11).Muted().OverflowWrap(ui.OverflowWrapAnywhere)
+					}
+				})
 			})
 			formRow("端口", func() {
 				ui.TextField(&m.editPort, "端口", "可选，如 8080").Grow(1)
