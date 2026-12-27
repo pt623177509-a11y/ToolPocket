@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,14 @@ func typeLabel(kind string) string {
 	return kind
 }
 
+type projectSort string
+
+const (
+	projectSortRecent   projectSort = ""
+	projectSortNameAsc  projectSort = "nameAsc"
+	projectSortNameDesc projectSort = "nameDesc"
+)
+
 // Model is the AI history page (Claude Code, Codex, Gemini CLI, ...).
 type Model struct {
 	root        string
@@ -72,12 +81,13 @@ type Model struct {
 	post        func(func())
 	invalidate  func()
 
-	projects []Project
-	scanned  bool
-	scanning bool
-	scanErr  string
-	scanGen  int
-	scanMu   sync.Mutex
+	projects        []Project
+	sidebarProjects []Project
+	scanned         bool
+	scanning        bool
+	scanErr         string
+	scanGen         int
+	scanMu          sync.Mutex
 
 	projectFilter string
 	rows          []listItem
@@ -171,6 +181,9 @@ func NewWithRoots(roots Roots, cachePath, prefsPath string, post func(func()), i
 		hiddenTypes:    map[string]bool{},
 	}
 	m.prefs = loadPrefs(prefsPath)
+	if m.prefs.ProjectSort != projectSortNameAsc && m.prefs.ProjectSort != projectSortNameDesc {
+		m.prefs.ProjectSort = projectSortRecent
+	}
 	if m.prefs.ProjectWidth >= 170 && m.prefs.ProjectWidth <= 420 {
 		m.projectSplit.Pos = m.prefs.ProjectWidth
 	}
@@ -282,11 +295,32 @@ func (m *Model) applyProjects(projects []Project, errMsg string) {
 	m.scanned = true
 	m.scanning = false
 	m.projects = m.allProjects
+	m.sortSidebarProjects()
 	// Drop a filter naming a project that no longer exists.
 	if m.projectFilter != "" && !m.hasProjectDir(m.projectFilter) {
 		m.projectFilter = ""
 	}
 	m.rebuildRows()
+}
+
+// sortSidebarProjects 只对侧栏排序，保留会话列表和搜索的原有顺序。
+func (m *Model) sortSidebarProjects() {
+	m.sidebarProjects = m.projects
+	order := m.prefs.ProjectSort
+	if order == projectSortRecent {
+		return
+	}
+	m.sidebarProjects = slices.Clone(m.projects)
+	slices.SortFunc(m.sidebarProjects, func(a, b Project) int {
+		byName := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		if byName == 0 {
+			return strings.Compare(a.Dir, b.Dir)
+		}
+		if order == projectSortNameDesc {
+			return -byName
+		}
+		return byName
+	})
 }
 
 // sessionsFor returns a project's sessions that pass the AI tool filter.

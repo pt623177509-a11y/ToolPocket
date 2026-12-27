@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/ui/textview"
 
 	"toolpocket/internal/httpclient"
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -34,7 +35,7 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 		// Status row.
 		ui.Row().FillWidth().PadSides(8, 12, 6, 12).Gap(10).Items(ui.Center).Children(func() {
 			if run != nil && run.caseName != "" {
-				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 					Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text("用例：" + run.caseName).FontSize(11).Bold().Color(m.accentText())
 				})
@@ -54,13 +55,13 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 			}
 			resp := run.resp
 			if resp.Error != "" {
-				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(6).Items(ui.Center).Justify(ui.Center).
+				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 					Background(theme.Danger.WithAlpha(0.14)).Children(func() {
 					ui.Text("请求失败").FontSize(11).Bold().Color(theme.Danger)
 				})
 			} else {
 				statusCol := statusColor(resp.StatusCode, theme)
-				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(6).Items(ui.Center).Justify(ui.Center).
+				ui.Row().PadSides(3, 9, 3, 9).Height(24).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 					Background(statusCol.WithAlpha(0.14)).Children(func() {
 					ui.Text(resp.Status).FontSize(11).Bold().Color(statusCol)
 				})
@@ -83,13 +84,13 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 				if passed < len(run.assertions) {
 					col = theme.Danger
 				}
-				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 					Background(col.WithAlpha(0.14)).Children(func() {
 					ui.Text(fmt.Sprintf("断言 %d/%d", passed, len(run.assertions))).FontSize(11).Bold().Color(col)
 				})
 			}
 			if len(run.extracts) > 0 {
-				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+				ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 					Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text(fmt.Sprintf("提取 %d", len(run.extracts))).FontSize(11).Bold().Color(m.accentText())
 				})
@@ -111,7 +112,7 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 				hint = "正在等待响应…"
 			}
 			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
-				ui.Column().Size(40, 40).Radius(12).Items(ui.Center).Justify(ui.Center).
+				ui.Column().Size(40, 40).Radius(skin.Radius(12)).Items(ui.Center).Justify(ui.Center).
 					Background(m.accentSoft(0.08)).Children(func() {
 					ui.Text("⇄").FontSize(18).Bold().Color(m.accentText())
 				})
@@ -202,7 +203,7 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 							m.detailClosed = detailKey
 						}
 					})
-					ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 10, 8, 10).Radius(8).
+					ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 10, 8, 10).Radius(skin.Radius(8)).
 						Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.3)).Children(func() {
 						ui.Wrap(decoded).Mono().FontSize(12).OverflowWrap(ui.OverflowWrapAnywhere)
 					})
@@ -214,7 +215,7 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 			ui.Column().FillWidth().PadSides(8, 12, 10, 12).Gap(4).Children(func() {
 				ui.Text("错误信息查询地址").Muted().FontSize(11)
 				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-					clicked := ui.Row().Grow(1).PadSides(6, 10, 6, 10).Height(32).Radius(8).
+					clicked := ui.Row().Grow(1).PadSides(6, 10, 6, 10).Height(32).Radius(skin.Radius(8)).
 						Border(1, theme.Border).Background(theme.Card).Items(ui.Center).
 						Hit(ui.ID(), "错误信息地址").Tooltip("点击打开网址").Children(func() {
 						ui.Text(link).Mono().FontSize(12).Ellipsis()

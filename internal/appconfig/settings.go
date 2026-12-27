@@ -20,6 +20,7 @@ type Settings struct {
 	LastTab              string   `json:"lastTab"`
 	TabOrder             []string `json:"tabOrder,omitempty"`
 	ThemeMode            string   `json:"themeMode,omitempty"`
+	Skin                 string   `json:"skin,omitempty"`
 	TrayAction           string   `json:"trayAction,omitempty"`
 	TrayTool             string   `json:"trayTool,omitempty"`
 	TrayIcon             *bool    `json:"trayIcon,omitempty"`

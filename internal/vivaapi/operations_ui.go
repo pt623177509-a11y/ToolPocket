@@ -6,11 +6,12 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
 func (m *model) opKindTag(theme gfx.Theme, text string) ui.Box {
-	return ui.Row().PadSides(1, 6, 1, 6).Radius(6).Background(m.accentSoft(0.14)).Children(func() {
+	return ui.Row().PadSides(1, 6, 1, 6).Radius(skin.Radius(6)).Background(m.accentSoft(0.14)).Children(func() {
 		ui.Text(text).FontSize(10).Bold().Color(m.accentText())
 	})
 }
@@ -43,7 +44,7 @@ func (m *model) preOpsTab(theme gfx.Theme, req *store.Request) {
 			for i := 0; i < len(req.PreOps); i++ {
 				op := &req.PreOps[i]
 				ui.Key(op.ID)
-				ui.Column().Gap(6).Pad(10).Radius(8).Background(theme.Muted.WithAlpha(0.35)).Children(func() {
+				ui.Column().Gap(6).Pad(10).Radius(skin.Radius(8)).Background(theme.Muted.WithAlpha(0.35)).Children(func() {
 					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 						if toggleCheck(theme, op.Enabled, "启用前置步骤").Tooltip("启用该步骤").Clicked() {
 							op.Enabled = !op.Enabled
@@ -198,7 +199,7 @@ func (m *model) postOpsTab(theme gfx.Theme, req *store.Request) {
 			for i := 0; i < len(req.PostOps); i++ {
 				op := &req.PostOps[i]
 				ui.Key(op.ID)
-				ui.Column().Gap(6).Pad(10).Radius(8).Background(theme.Muted.WithAlpha(0.35)).Children(func() {
+				ui.Column().Gap(6).Pad(10).Radius(skin.Radius(8)).Background(theme.Muted.WithAlpha(0.35)).Children(func() {
 					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 						if toggleCheck(theme, op.Enabled, "启用后置步骤").Tooltip("启用该步骤").Clicked() {
 							op.Enabled = !op.Enabled

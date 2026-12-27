@@ -25,6 +25,7 @@ import (
 
 	"toolpocket/internal/httpclient"
 	"toolpocket/internal/importer"
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -735,6 +736,22 @@ func TestSettingsThemeAndPersistence(t *testing.T) {
 	m.syncSystemAppearance()
 	if m.theme.Background != appTheme(false).Background {
 		t.Fatal("system light appearance not followed")
+	}
+	clickLabel(t, driver, "皮肤")
+	clickLabel(t, driver, "Linear")
+	if m.skinID != skin.Linear {
+		t.Fatalf("skin = %q, want linear", m.skinID)
+	}
+	if m.theme.Background != skin.Theme(skin.Linear, false).Background {
+		t.Fatalf("linear light theme not applied: %+v", m.theme.Background)
+	}
+	if m.theme.Primary != skin.Theme(skin.Linear, false).Primary {
+		t.Fatalf("linear primary not applied: %+v", m.theme.Primary)
+	}
+	clickLabel(t, driver, "皮肤")
+	clickLabel(t, driver, "经典")
+	if m.skinID != skin.Classic || m.theme.Background != appTheme(false).Background {
+		t.Fatalf("classic skin not restored: %q %+v", m.skinID, m.theme.Background)
 	}
 	clickLabel(t, driver, "关闭")
 

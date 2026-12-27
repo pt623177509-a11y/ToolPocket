@@ -1,10 +1,13 @@
 package history
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
@@ -582,4 +585,82 @@ func TestProjectRowShowsNameOnlyWithPathTip(t *testing.T) {
 			t.Fatalf("project path still painted in the project list: %q", l.Value)
 		}
 	}
+}
+
+func TestProjectSortDropdown(t *testing.T) {
+	root := t.TempDir()
+	older := time.Unix(100, 0)
+	newer := time.Unix(200, 0)
+	projects := []Project{
+		{Dir: "/zebra", Name: "zebra", Sessions: []SessionMeta{{ID: "z", Ended: newer}}},
+		{Dir: "/Alpha", Name: "Alpha", Sessions: []SessionMeta{{ID: "a", Ended: older}}},
+		{Dir: "/beta", Name: "beta", Sessions: []SessionMeta{{ID: "b", ModTime: older}}},
+	}
+	prefs := filepath.Join(t.TempDir(), "history.json")
+	m := New(root, "", prefs, nil, nil)
+	m.applyProjects(projects, "")
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	click := func(label string) {
+		t.Helper()
+		for _, h := range driver.Snapshot().Hits {
+			if h.Label == label {
+				b := h.Bounds
+				if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatalf("未找到控件 %q", label)
+	}
+	assertOrder := func(want ...string) {
+		t.Helper()
+		var rows []int
+		labels := make([]string, 0, len(want))
+		hits := driver.Snapshot().Hits
+		for i, h := range hits {
+			if strings.HasPrefix(h.Label, "项目 ") {
+				rows = append(rows, i)
+			}
+		}
+		slices.SortFunc(rows, func(i, j int) int {
+			return cmp.Compare(hits[i].Bounds.Y, hits[j].Bounds.Y)
+		})
+		for _, i := range rows {
+			labels = append(labels, strings.TrimPrefix(hits[i].Label, "项目 "))
+		}
+		if !slices.Equal(labels, want) {
+			t.Fatalf("项目顺序 = %v，期望 %v", labels, want)
+		}
+	}
+	assertOrder("全部项目", "zebra", "Alpha", "beta")
+	click("项目 beta")
+	click("项目排序")
+	click("名称正序")
+	assertOrder("全部项目", "Alpha", "beta", "zebra")
+	click("项目排序")
+	click("名称倒序")
+	assertOrder("全部项目", "zebra", "beta", "Alpha")
+	if got := m.ProjectFilter(); got != "/beta" {
+		t.Fatalf("排序后选中的项目 = %q，期望 /beta", got)
+	}
+	if m.projects[1].Name != "Alpha" {
+		t.Fatal("排序不应改变原有会话分组顺序")
+	}
+	m2 := New(root, "", prefs, nil, nil)
+	m2.applyProjects(projects, "")
+	if m2.sidebarProjects[1].Name != "beta" {
+		t.Fatalf("未恢复名称倒序，第二个项目是 %q", m2.sidebarProjects[1].Name)
+	}
+	click("项目排序")
+	click("最近更新优先")
+	assertOrder("全部项目", "zebra", "Alpha", "beta")
 }

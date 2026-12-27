@@ -7,15 +7,13 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
 // page declares the whole window. It runs again on every repaint and reads the
 // model; clicks and shortcuts change the model where they are declared.
 const (
-	islandPad            float32 = 8
-	islandGap            float32 = 8
-	islandRadius         float32 = 14
 	paneSplitter         float32 = 1
 	minRequestPaneHeight float32 = 170
 )
@@ -120,10 +118,10 @@ func (m *model) page() {
 	m.trackResponseHeight()
 
 	theme := *ui.PageTheme()
-	ui.Row().Fill().Background(theme.Background).Pad(islandPad).Children(func() {
+	ui.Row().Fill().Background(theme.Background).Pad(skin.IslandPad()).Children(func() {
 		m.moduleBar(theme)
 		m.sidebar(theme)
-		splitterMargin := (islandGap - paneSplitter) / 2
+		splitterMargin := (skin.IslandGap() - paneSplitter) / 2
 		hiddenIdleSplitter(theme, ui.Splitter(&m.sideSplit), "调整侧栏宽度", 190, 430).MarginX(splitterMargin)
 		ui.Column().Grow(1).FillHeight().Children(func() {
 			m.topBar(theme)
@@ -137,7 +135,7 @@ func (m *model) page() {
 // islandPanel styles one floating panel of the page. The panels sit on the
 // window background with a soft outline and shadow, separated by gaps.
 func islandPanel(theme gfx.Theme) ui.Box {
-	return ui.Column().Radius(islandRadius).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).Clip()
+	return ui.Column().Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip()
 }
 
 // mainArea is the request/response work area for the active tab.
@@ -157,7 +155,7 @@ func (m *model) mainArea(theme gfx.Theme) {
 		m.emptyMain(theme)
 		return
 	}
-	splitterMargin := (islandGap - paneSplitter) / 2
+	splitterMargin := (skin.IslandGap() - paneSplitter) / 2
 	ui.Column().Grow(1).Children(func() {
 		islandPanel(theme).Height(m.respSplit.Pos).Children(func() {
 			m.requestPane(theme, item)
@@ -171,7 +169,7 @@ func (m *model) mainArea(theme gfx.Theme) {
 
 func (m *model) emptyMain(theme gfx.Theme) {
 	islandPanel(theme).Grow(1).Fill().Items(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
-		ui.Column().Size(56, 56).Radius(16).Items(ui.Center).Justify(ui.Center).
+		ui.Column().Size(56, 56).Radius(skin.Radius(16)).Items(ui.Center).Justify(ui.Center).
 			Background(m.accentSoft(0.12)).Children(func() {
 			ui.Text("⇄").FontSize(24).Bold().Color(m.accentText())
 		})
@@ -199,7 +197,7 @@ func methodBadgeSized(method string, theme gfx.Theme, width, height, fontSize fl
 		method = "GET"
 	}
 	color := methodColor(method, theme)
-	return ui.Row().Width(width).Height(height).Shrink(0).Radius(4).Justify(ui.Center).Items(ui.Center).
+	return ui.Row().Width(width).Height(height).Shrink(0).Radius(skin.Radius(4)).Justify(ui.Center).Items(ui.Center).
 		Background(color.WithAlpha(0.14)).Children(func() {
 		ui.Text(method).FontSize(fontSize).Bold().Color(color)
 	})
@@ -244,7 +242,7 @@ func toggleCheck(theme gfx.Theme, on bool, label string) ui.Box {
 		bg = theme.Primary
 		fg = theme.PrimaryForeground
 	}
-	return ui.Column().Size(20, 20).Radius(4).Items(ui.Center).Justify(ui.Center).
+	return ui.Column().Size(20, 20).Radius(skin.Radius(4)).Items(ui.Center).Justify(ui.Center).
 		Border(1, theme.Border).Background(bg).Hit(ui.ID(), label).Children(func() {
 		if on {
 			ui.Text("✓").FontSize(12).Color(fg)
@@ -260,7 +258,7 @@ func toggleChip(theme gfx.Theme, on bool, label, text string) ui.Box {
 		bg = theme.Primary
 		fg = theme.PrimaryForeground
 	}
-	return ui.Row().PadSides(3, 6, 3, 6).Height(24).Radius(4).Border(1, theme.Border).
+	return ui.Row().PadSides(3, 6, 3, 6).Height(24).Radius(skin.Radius(4)).Border(1, theme.Border).
 		Items(ui.Center).Justify(ui.Center).Background(bg).Transition().
 		Hover(ui.Look{}.Background(theme.Hover)).Hit(ui.ID(), label).Children(func() {
 		ui.Text(text).FontSize(11).Color(fg)

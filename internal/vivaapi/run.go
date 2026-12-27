@@ -25,10 +25,13 @@ func Run() error {
 			m.syncNativeAppearance()
 			m.persist()
 		},
+		Skin:         func() string { return m.skin() },
+		SetSkin:      func(id string) { m.setSkinID(id) },
 		OnQuickOpen:  func(q *app.Invalidator) { m.addInvalidator(q) },
 		OnQuickClose: func(q *app.Invalidator) { m.removeInvalidator(q) },
 	})
 	m.tray = sh
+	m.setSkinID(sh.Settings().Skin)
 	if !sh.ClaimSingleInstance("dev.vivaapi.app") {
 		return nil
 	}

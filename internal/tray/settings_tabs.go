@@ -3,6 +3,8 @@ package tray
 import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/skin"
 )
 
 // SettingsWithTabs lays out a settings page with a left column of tabs and the
@@ -39,7 +41,7 @@ func SettingsWithTabs(theme gfx.Theme, active *string, tabs []string, body func(
 					weight = 600
 				}
 				ui.Key("settings-tab:" + tt)
-				row := ui.Row().FillWidth().Height(34).PadSides(0, 12, 0, 12).Radius(8).Items(ui.Center).
+				row := ui.Row().FillWidth().Height(34).PadSides(0, 12, 0, 12).Radius(skin.Radius(8)).Items(ui.Center).
 					Background(bg).Transition().Hover(ui.Look{}.Background(theme.Hover)).
 					HitWith(ui.ID(), tt, gfx.HitOptions{Role: gfx.RoleTab, Value: tt, Selected: selected}).
 					Children(func() {

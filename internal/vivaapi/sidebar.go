@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 	"toolpocket/internal/uistyle"
 )
@@ -37,10 +38,10 @@ var clearIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.Jo
 }}
 
 func (m *model) moduleBar(theme gfx.Theme) {
-	ui.Column().Width(moduleColumnWidth).FillHeight().MarginRight(islandGap).Radius(islandRadius).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).Clip().PadY(10).Children(func() {
+	ui.Column().Width(moduleColumnWidth).FillHeight().MarginRight(skin.IslandGap()).Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().PadY(10).Children(func() {
 		// Brand header.
 		ui.Row().FillWidth().PadSides(4, 12, 10, 12).Gap(9).Items(ui.Center).Children(func() {
-			ui.Column().Size(28, 28).Radius(9).Items(ui.Center).Justify(ui.Center).
+			ui.Column().Size(28, 28).Radius(skin.Radius(9)).Items(ui.Center).Justify(ui.Center).
 				Gradient(ui.ToBottomRight, theme.Primary, m.accentSoft(0.55)).Children(func() {
 				ui.Text("V").FontSize(15).Bold().Color(theme.PrimaryForeground)
 			})
@@ -60,11 +61,11 @@ func (m *model) moduleBar(theme gfx.Theme) {
 			if p := m.ws.ActiveProject(); p != nil {
 				projectName = p.Name
 			}
-			btn := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(8).Items(ui.Center).
+			btn := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(skin.Radius(8)).Gap(8).Items(ui.Center).
 				Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.35)).Transition().
 				Hover(ui.Look{}.Background(theme.Hover)).
 				Hit(ui.ID(), "当前项目").Tooltip("管理项目：切换、新建、重命名、排序、删除").Children(func() {
-				ui.Row().Size(22, 22).Radius(6).Shrink(0).Items(ui.Center).Justify(ui.Center).
+				ui.Row().Size(22, 22).Radius(skin.Radius(6)).Shrink(0).Items(ui.Center).Justify(ui.Center).
 					Background(m.accentSoft(0.16)).Children(func() {
 					ui.Text(firstRune(projectName)).FontSize(11).Bold().Color(m.accentText())
 				})
@@ -93,7 +94,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 		ui.Row().FillWidth().PadSides(8, 14, 4, 10).Gap(6).Items(ui.Center).Children(func() {
 			ui.Text("模块").FontSize(10).Bold().Color(theme.MutedForeground)
 			if proj := m.ws.ActiveProject(); proj != nil && len(proj.Modules) > 0 {
-				ui.Row().PadSides(1, 6, 1, 6).Radius(8).Background(m.accentSoft(0.14)).Children(func() {
+				ui.Row().PadSides(1, 6, 1, 6).Radius(skin.Radius(8)).Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text(fmt.Sprintf("%d", len(proj.Modules))).FontSize(9).Bold().Color(m.accentText())
 				})
 			}
@@ -135,7 +136,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 					if targeted {
 						hoverBg = bg
 					}
-					row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(7).Items(ui.Center).
+					row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(skin.Radius(8)).Gap(7).Items(ui.Center).
 						Background(bg).Hover(ui.Look{}.Background(hoverBg))
 					if selected {
 						row = row.Border(1, m.accentSoft(0.3))
@@ -143,7 +144,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 					row = row.Hit(rowHit, "模块 "+modName).
 						DragSource(&m.moduleDrag).
 						DropTarget(&m.moduleDrag, m.canDropModule, m.dropModule).Children(func() {
-						ui.Row().Size(20, 20).Radius(5).Shrink(0).Items(ui.Center).Justify(ui.Center).
+						ui.Row().Size(20, 20).Radius(skin.Radius(5)).Shrink(0).Items(ui.Center).Justify(ui.Center).
 							Background(theme.Muted.WithAlpha(0.6)).Children(func() {
 							ui.Text(firstRune(modName)).FontSize(10).Bold().Color(fg)
 						})
@@ -294,7 +295,7 @@ func (m *model) moduleSearchResults(theme gfx.Theme, query string) {
 			if r.path != "" {
 				sub += " / " + r.path
 			}
-			row := ui.Row().FillWidth().PadSides(4, 6, 4, 6).Radius(7).Gap(6).Items(ui.Center).
+			row := ui.Row().FillWidth().PadSides(4, 6, 4, 6).Radius(skin.Radius(7)).Gap(6).Items(ui.Center).
 				Hover(ui.Look{}.Background(theme.Hover)).
 				Hit(ui.ID(), "搜索结果 "+it.Name).Tooltip(mod.Name + " · " + it.Name + "\n" + it.Request.URL).Children(func() {
 				methodBadgeSized(method, theme, 30, 14, 8)
@@ -347,7 +348,7 @@ func (m *model) jumpToModuleRequest(itemID string) {
 }
 func (m *model) sidebar(theme gfx.Theme) {
 	m.autoFitSidebar()
-	ui.Column().Width(m.sideSplit.Pos).FillHeight().Radius(islandRadius).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).Clip().Children(func() {
+	ui.Column().Width(m.sideSplit.Pos).FillHeight().Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().Children(func() {
 		ui.Row().PadSides(8, 8, 0, 8).Children(func() {
 			sideTabBefore := m.sideTab
 			ui.Tabs(&m.sideTab, []string{"接口", "历史"}, nil).Line().FontSize(12).PadY(0).Gap(2)
@@ -493,7 +494,7 @@ func (m *model) emptySidebar(theme gfx.Theme, text, button string, action func()
 		glyph = "＋"
 	}
 	ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Pad(16).Gap(8).Children(func() {
-		ui.Column().Size(40, 40).Radius(12).Items(ui.Center).Justify(ui.Center).
+		ui.Column().Size(40, 40).Radius(skin.Radius(12)).Items(ui.Center).Justify(ui.Center).
 			Background(m.accentSoft(0.1)).Children(func() {
 			ui.Text(glyph).FontSize(18).Bold().Color(m.accentText())
 		})
@@ -564,7 +565,7 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 	if m.selectedFolder == folder.ID {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(8).Gap(6).
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(8)).Gap(6).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Hit(folderHit, "文件夹 "+folder.Name).
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
@@ -660,7 +661,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 	if selected {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(8).Gap(8).
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(8)).Gap(8).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Opacity(rowOpacity).Hit(rowHit, "接口 "+item.Name).
 		DragSource(&m.drag).DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
@@ -673,7 +674,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 			}
 			arrowHit := ui.ID()
 			arrowBox := ui.Row().Width(14).Height(18).Shrink(0).Items(ui.Center).Justify(ui.Center).
-				Hit(arrowHit, label).Hover(ui.Look{}.Background(theme.Hover)).Radius(4).Children(func() {
+				Hit(arrowHit, label).Hover(ui.Look{}.Background(theme.Hover)).Radius(skin.Radius(4)).Children(func() {
 				ui.Text(arrow).FontSize(11).Color(theme.MutedForeground).TextCenter()
 			})
 			if arrowBox.Clicked() {
@@ -876,7 +877,7 @@ func (m *model) autoFitSidebar() {
 }
 
 func maxSidebarWidth() float32 {
-	maxAllowed := ui.PageBounds().Width - moduleColumnWidth - 460 - 2*islandPad - 2*islandGap
+	maxAllowed := ui.PageBounds().Width - moduleColumnWidth - 460 - 2*skin.IslandPad() - 2*skin.IslandGap()
 	if maxAllowed < 280 {
 		maxAllowed = 280
 	}
@@ -972,7 +973,7 @@ func (m *model) historyPanel(theme gfx.Theme) {
 			for i := range rows {
 				h := rows[i]
 				ui.Key(h.ID)
-				row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(8).Gap(8).Items(ui.Center).
+				row := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(skin.Radius(8)).Gap(8).Items(ui.Center).
 					Hover(ui.Look{}.Background(theme.Hover)).
 					Hit(ui.ID(), fmt.Sprintf("历史 %s %s %s", h.Method, h.URL, h.At.Format("15:04:05"))).Children(func() {
 					methodBadge(h.Method, theme, 40)

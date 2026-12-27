@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 	"toolpocket/internal/uistyle"
 )
@@ -63,10 +64,10 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 			if active {
 				nameColor, nameWeight = m.accentText(), 600
 			}
-			row := ui.Row().FillWidth().PadSides(4, 8, 4, 8).PadLeft(float32(depth)*14+8).Radius(7).Gap(6).
+			row := ui.Row().FillWidth().PadSides(4, 8, 4, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(7)).Gap(6).
 				Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 				Hit(hit, "用例 "+cs.Name).Children(func() {
-				ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(4).Background(m.accentSoft(0.14)).Children(func() {
+				ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(skin.Radius(4)).Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text("用例").FontSize(9).Bold().Color(m.accentText())
 				})
 				name := ui.Text(cs.Name).FontSize(12).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)

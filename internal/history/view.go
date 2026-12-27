@@ -9,13 +9,11 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/uistyle"
 )
 
 const (
-	panePad      float32 = 8
-	paneGap      float32 = 8
-	paneRadius   float32 = 14
 	paneSplitter float32 = 1
 )
 
@@ -28,12 +26,7 @@ func shortcutLabel(key string) string {
 
 func isDarkTheme(t gfx.Theme) bool { return t.Background.Red < 0.5 }
 
-func accentColor(t gfx.Theme) gfx.Color {
-	if isDarkTheme(t) {
-		return gfx.RGB(129, 140, 248)
-	}
-	return gfx.RGB(79, 70, 229)
-}
+func accentColor(t gfx.Theme) gfx.Color { return skin.AccentText(isDarkTheme(t)) }
 
 func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
 	return accentColor(t).WithAlpha(alpha)
@@ -42,13 +35,13 @@ func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
 // agentBadge is the small colored icon tag that marks which AI tool a
 // project, session or search hit belongs to.
 func agentBadge(t gfx.Theme, agent string) ui.Box {
-	return ui.Row().Size(16, 16).Radius(4).Background(agentColor(agent)).Center().Shrink(0).Children(func() {
+	return ui.Row().Size(16, 16).Radius(skin.Radius(4)).Background(agentColor(agent)).Center().Shrink(0).Children(func() {
 		ui.Icon(agentIcon(agent)).Size(10, 10).Color(gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 1})
 	})
 }
 
 func islandCard(t gfx.Theme) ui.Box {
-	return ui.Column().Radius(paneRadius).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).Clip()
+	return ui.Column().Radius(skin.IslandRadius()).Border(1, t.Border).Background(t.Card).Shadow(skin.Shadow()).Clip()
 }
 
 func hiddenSplitter(theme gfx.Theme, b ui.Box, label string, first, second float32) ui.Box {
@@ -160,9 +153,9 @@ func (m *Model) View() {
 		m.findFocusReq++
 	}
 	t := *ui.PageTheme()
-	ui.Row().Fill().Background(t.Background).Pad(panePad).Children(func() {
+	ui.Row().Fill().Background(t.Background).Pad(skin.IslandPad()).Children(func() {
 		m.projectPane(t)
-		splitterMargin := (paneGap - paneSplitter) / 2
+		splitterMargin := (skin.IslandGap() - paneSplitter) / 2
 		hiddenSplitter(t, ui.Splitter(&m.projectSplit), "调整项目栏宽度", 150, 240).MarginX(splitterMargin)
 		m.sessionPane(t)
 		hiddenSplitter(t, ui.Splitter(&m.listSplit), "调整会话列表宽度", 220, 360).MarginX(splitterMargin)
@@ -185,10 +178,22 @@ func (m *Model) View() {
 	}
 }
 
+var projectSortChoices = []projectSort{projectSortRecent, projectSortNameAsc, projectSortNameDesc}
+
+func projectSortLabel(order projectSort) string {
+	switch order {
+	case projectSortNameAsc:
+		return "名称正序"
+	case projectSortNameDesc:
+		return "名称倒序"
+	default:
+		return "最近更新优先"
+	}
+}
+
 func (m *Model) projectPane(t gfx.Theme) {
-	visible := m.projects
 	sessionCount := 0
-	for _, p := range visible {
+	for _, p := range m.projects {
 		sessionCount += len(p.Sessions)
 	}
 	islandCard(t).Width(m.projectSplit.Pos).Shrink(0).FillHeight().Children(func() {
@@ -209,6 +214,14 @@ func (m *Model) projectPane(t gfx.Theme) {
 				ui.Text(fmt.Sprintf("%d 会话", sessionCount)).FontSize(10).Muted()
 			}
 		})
+		if len(m.sidebarProjects) > 0 {
+			ui.Row().FillWidth().PadSides(0, 8, 4, 12).Children(func() {
+				if ui.Select(&m.prefs.ProjectSort, projectSortChoices, projectSortLabel).XSmall().Label("项目排序").Grow(1).Changed() {
+					m.sortSidebarProjects()
+					m.SavePrefs()
+				}
+			})
+		}
 		if m.scanning && !m.scanned {
 			ui.Column().Grow(1).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 				ui.Spinner()
@@ -236,7 +249,7 @@ func (m *Model) projectPane(t gfx.Theme) {
 				allSub = "所有 " + agentLabel(m.agentFilter) + " 项目"
 			}
 			m.projectRow(t, "", "全部项目", allSub, sessionCount)
-			for _, p := range visible {
+			for _, p := range m.sidebarProjects {
 				path := p.Path
 				if path == "" {
 					path = p.Dir
@@ -261,7 +274,7 @@ func (m *Model) projectRow(t gfx.Theme, dir, name, tip string, count int) {
 	}
 	ui.Key("project:" + key)
 	hitID := ui.ID()
-	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Gap(8).Items(ui.Center).
+	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(8)).Gap(8).Items(ui.Center).
 		Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Hit(hitID, "项目 "+name).Tooltip(tip).Children(func() {
 		ui.Text(name).FontSize(12).Color(t.Foreground).Grow(1).Ellipsis()
 		ui.Text(fmt.Sprintf("%d", count)).FontSize(10).Muted().Shrink(0)
@@ -380,7 +393,7 @@ func (m *Model) sessionRows(t gfx.Theme) {
 			bg = accentSoft(t, 0.14)
 		}
 		meta := it.meta
-		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(8).MarginSides(4, 4, 1, 4).
+		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(skin.Radius(8)).MarginSides(4, 4, 1, 4).
 			Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Children(func() {
 			ui.Column().FillWidth().Gap(2).Children(func() {
 				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
@@ -456,7 +469,7 @@ func (m *Model) searchResultsList(t gfx.Theme) {
 		if selected {
 			bg = accentSoft(t, 0.14)
 		}
-		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(8).MarginSides(4, 4, 1, 4).
+		rowBox := row.Element.FillWidth().PadSides(6, 6, 5, 6).Radius(skin.Radius(8)).MarginSides(4, 4, 1, 4).
 			Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Children(func() {
 			ui.Column().FillWidth().Gap(2).Children(func() {
 				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
@@ -656,7 +669,7 @@ func (m *Model) entryCard(t gfx.Theme, prefix string, tr *Transcript, e Entry, d
 	if prefix == "" && e.Index == m.highlightEntry {
 		border = accentColor(t)
 	}
-	card := ui.Column().FillWidth().Pad(10).Gap(6).Radius(10).Border(1, border).Background(bg)
+	card := ui.Column().FillWidth().Pad(10).Gap(6).Radius(skin.Radius(10)).Border(1, border).Background(bg)
 	if depth > 0 {
 		card = card.MarginLeft(10)
 	}
@@ -739,7 +752,7 @@ func (m *Model) renderBlock(t gfx.Theme, prefix string, tr *Transcript, e Entry,
 			m.expanded[key] = !open
 		}
 		if open {
-			ui.Column().FillWidth().Pad(8).Radius(8).Background(t.Background).Border(1, t.Border).Children(func() {
+			ui.Column().FillWidth().Pad(8).Radius(skin.Radius(8)).Background(t.Background).Border(1, t.Border).Children(func() {
 				ui.Wrap(truncateText(blk.Text, 12000)).FontSize(12).Muted()
 			})
 		}
@@ -758,9 +771,9 @@ func (m *Model) renderBlock(t gfx.Theme, prefix string, tr *Transcript, e Entry,
 func (m *Model) renderTool(t gfx.Theme, prefix string, e Entry, bi int, blk Block, depth int) {
 	key := toolKey(prefix, e.Index, bi)
 	open := m.expanded[key]
-	ui.Column().FillWidth().Pad(8).Gap(6).Radius(8).Border(1, t.Border).Background(t.Card).Children(func() {
+	ui.Column().FillWidth().Pad(8).Gap(6).Radius(skin.Radius(8)).Border(1, t.Border).Background(t.Card).Children(func() {
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
-			ui.Text(blk.ToolName).FontSize(11).Bold().Color(accentColor(t)).PadX(6).PadY(2).Radius(6).Background(accentSoft(t, 0.14)).Shrink(0)
+			ui.Text(blk.ToolName).FontSize(11).Bold().Color(accentColor(t)).PadX(6).PadY(2).Radius(skin.Radius(6)).Background(accentSoft(t, 0.14)).Shrink(0)
 			ui.Paragraph(blk.Summary, 1).FontSize(12).Color(t.Foreground).Grow(1)
 			if blk.Result != "" {
 				status := "✓"
@@ -858,7 +871,7 @@ func (m *Model) renderTool(t gfx.Theme, prefix string, e Entry, bi int, blk Bloc
 
 func (m *Model) renderDiff(t gfx.Theme, lines []DiffLine) {
 	const maxLines = 400
-	ui.Column().FillWidth().Gap(1).Pad(6).Radius(6).Background(t.Background).Children(func() {
+	ui.Column().FillWidth().Gap(1).Pad(6).Radius(skin.Radius(6)).Background(t.Background).Children(func() {
 		for i, d := range lines {
 			if i >= maxLines {
 				ui.Text(fmt.Sprintf("… 还有 %d 行未显示", len(lines)-maxLines)).FontSize(10).Muted()
@@ -934,7 +947,7 @@ func (m *Model) drawerBody(t gfx.Theme) {
 			if selected {
 				bg = accentSoft(t, 0.14)
 			}
-			row.Element.FillWidth().PadSides(6, 4, 4, 6).Radius(8).MarginSides(2, 2, 1, 2).
+			row.Element.FillWidth().PadSides(6, 4, 4, 6).Radius(skin.Radius(8)).MarginSides(2, 2, 1, 2).
 				Background(bg).Hover(ui.Look{}.Background(accentSoft(t, 0.09))).Children(func() {
 				ui.Column().FillWidth().Gap(1).Children(func() {
 					who := "你"

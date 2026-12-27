@@ -20,6 +20,7 @@ import (
 	"github.com/vivaui/viva/ui/multiselect"
 	"github.com/vivaui/viva/ui/textview"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/tray"
 	"toolpocket/internal/uistyle"
 )
@@ -70,7 +71,7 @@ func applyDragLook(b ui.Box, _ *ui.Theme, source, target, lineBottom bool) ui.Bo
 }
 
 func treeChevronButton(t *ui.Theme, label string, icon gfx.Icon, onClick func()) {
-	b := ui.ButtonBase(label).Size(16, 16).Shrink(0).Radius(4).Center().Tooltip(label).
+	b := ui.ButtonBase(label).Size(16, 16).Shrink(0).Radius(skin.Radius(4)).Center().Tooltip(label).
 		Hover(ui.Look{}.Background(t.Hover))
 	b.Children(func() {
 		ui.Icon(icon).Size(12, 12).Color(t.Foreground)
@@ -81,7 +82,7 @@ func treeChevronButton(t *ui.Theme, label string, icon gfx.Icon, onClick func())
 }
 
 func folderIconButton(t *ui.Theme, label string, icon gfx.Icon, tip string, disabled bool, color gfx.Color, onClick func()) {
-	b := ui.ButtonBase(label).Size(24, 24).Shrink(0).Radius(6).Center().Tooltip(tip)
+	b := ui.ButtonBase(label).Size(24, 24).Shrink(0).Radius(skin.Radius(6)).Center().Tooltip(tip)
 	if disabled {
 		b = b.Disabled(true)
 		color = t.MutedForeground
@@ -1718,10 +1719,10 @@ func (m *model) page() {
 		})
 	}
 	ui.Column().Fill().Background(t.Background).Children(func() {
-		ui.Row().Grow(1).FillWidth().Pad(8).Children(func() {
+		ui.Row().Grow(1).FillWidth().Pad(skin.IslandPad()).Children(func() {
 			m.dragItems = map[gfx.ID]dragItem{}
 			// col 1: projects (groups)
-			ui.Column().Width(max(projectMinWidth, m.splitProj.Pos)).FillHeight().Background(t.Card).Radius(14).Border(1, t.Border).Shadow(gfx.ShadowSM).Clip().Children(func() {
+			ui.Column().Width(max(projectMinWidth, m.splitProj.Pos)).FillHeight().Background(t.Card).Radius(skin.IslandRadius()).Border(1, t.Border).Shadow(skin.Shadow()).Clip().Children(func() {
 				ui.Row().FillWidth().Height(38).PadLeft(titleLeft).PadRight(10).Gap(6).Items(ui.Center).MovesWindow().Children(func() {
 					ui.Text("Ignite").FontSize(13).Bold()
 					ui.Spacer()
@@ -1774,7 +1775,7 @@ func (m *model) page() {
 						pid := ui.ID()
 						m.dragItems[pid] = dragItem{Kind: "group", Name: g.name, Order: gi}
 						row := ui.Row().FillWidth().PadY(6).PadLeft(6).PadRight(8).Gap(4).Items(ui.Center).
-							Radius(6).MarginX(6).Background(bg).
+							Radius(skin.Radius(6)).MarginX(6).Background(bg).
 							Hit(pid, "选择项目 "+g.name).
 							DragSource(&m.drag).
 							DropTarget(&m.drag, m.canDrop, m.dropItem)
@@ -1859,7 +1860,7 @@ func (m *model) page() {
 							fid := ui.ID()
 							m.dragItems[fid] = dragItem{Kind: "folder", Name: folder, Project: g.name, Order: fi}
 							frow := ui.Row().FillWidth().PadY(4).PadLeft(34).PadRight(8).Gap(2).Items(ui.Center).
-								Radius(6).MarginX(6).Background(fbg).
+								Radius(skin.Radius(6)).MarginX(6).Background(fbg).
 								Hit(fid, "选择文件夹 "+folder).
 								DragSource(&m.drag).
 								DropTarget(&m.drag, m.canDrop, m.dropItem).
@@ -1920,7 +1921,7 @@ func (m *model) page() {
 			drawSplit(splitProjBar, &m.splitProj)
 
 			// col 2: services of the selected project
-			ui.Column().Width(m.split.Pos).FillHeight().Background(t.Card).Radius(14).Border(1, t.Border).Shadow(gfx.ShadowSM).Clip().Children(func() {
+			ui.Column().Width(m.split.Pos).FillHeight().Background(t.Card).Radius(skin.IslandRadius()).Border(1, t.Border).Shadow(skin.Shadow()).Clip().Children(func() {
 				ui.Row().FillWidth().PadX(8).PadY(8).Gap(6).Items(ui.Center).Children(func() {
 					if gSel != nil {
 						tf := ui.TextField(&m.svcFilter, "筛选服务", "筛选服务…").Grow(1)
@@ -2045,7 +2046,7 @@ func (m *model) page() {
 			splitSvcBar := ui.Splitter(&m.split).SplitterThickness(0.5).Mins(200, 380).MarginX(3.75)
 			drawSplit(splitSvcBar, &m.split)
 			// right: detail and logs, as a rounded island
-			ui.Column().Grow(1).FillHeight().Background(t.Card).Radius(14).Border(1, t.Border).Shadow(gfx.ShadowSM).Clip().Children(func() {
+			ui.Column().Grow(1).FillHeight().Background(t.Card).Radius(skin.IslandRadius()).Border(1, t.Border).Shadow(skin.Shadow()).Clip().Children(func() {
 				m.rightPane(t)
 			})
 		})
@@ -2067,7 +2068,7 @@ func serviceKindTag(t *ui.Theme, s Service) {
 	if s.isNPM() {
 		label, color = "npm", t.Info
 	}
-	ui.Text(label).FontSize(9).Bold().Color(color).PadX(4).PadY(1).Background(t.Muted).Radius(4)
+	ui.Text(label).FontSize(9).Bold().Color(color).PadX(4).PadY(1).Background(t.Muted).Radius(skin.Radius(4))
 }
 
 // healthLabel describes the availability probe result in the detail pane.
@@ -2111,24 +2112,24 @@ func healthRowTag(t *ui.Theme, h HealthState) {
 	case HealthOK:
 		if h.Custom {
 			ui.Text("可用").FontSize(9).Bold().Color(t.Success).
-				PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(4)
+				PadX(4).PadY(1).Background(t.Success.WithAlpha(0.14)).Radius(skin.Radius(4))
 			return
 		}
 		ui.Text("健康").FontSize(9).Bold().Color(t.Info).
-			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
+			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(skin.Radius(4))
 	case HealthFail:
 		label := "健康异常"
 		if h.Custom {
 			label = "接口异常"
 		}
 		ui.Text(label).FontSize(9).Bold().Color(t.Danger).
-			PadX(4).PadY(1).Background(t.Danger.WithAlpha(0.14)).Radius(4)
+			PadX(4).PadY(1).Background(t.Danger.WithAlpha(0.14)).Radius(skin.Radius(4))
 	case HealthAuth:
 		ui.Text("需鉴权").FontSize(9).Bold().Color(t.Info).
-			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
+			PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(skin.Radius(4))
 	case HealthNoEndpoint:
 		ui.Text("未检测").FontSize(9).Bold().Color(t.MutedForeground).
-			PadX(4).PadY(1).Background(t.Muted).Radius(4)
+			PadX(4).PadY(1).Background(t.Muted).Radius(skin.Radius(4))
 	}
 }
 
@@ -2154,7 +2155,7 @@ func depSourceTag(t *ui.Theme, label string, auto bool) {
 	if auto {
 		color = t.Info
 	}
-	ui.Text(label).FontSize(10).Bold().Color(color).PadX(5).PadY(2).Background(t.Card).Radius(4).Shrink(0)
+	ui.Text(label).FontSize(10).Bold().Color(color).PadX(5).PadY(2).Background(t.Card).Radius(skin.Radius(4)).Shrink(0)
 }
 
 // serviceRow renders one service in the middle pane (folder view or a
@@ -2170,7 +2171,7 @@ func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
 	sid := ui.ID()
 	m.dragItems[sid] = dragItem{Kind: "service", Svc: s, Project: project, Order: order}
 	row := ui.Row().FillWidth().PadY(6).PadLeft(10).PadRight(8).Gap(8).Items(ui.Center).
-		Radius(6).MarginX(6).
+		Radius(skin.Radius(6)).MarginX(6).
 		Background(bg).
 		Hit(sid, "选择 "+s.Name).
 		DragSource(&m.drag).
@@ -2186,17 +2187,17 @@ func (m *model) serviceRow(t *ui.Theme, s Service, project string, order int) {
 	}
 	row = applyDragLook(row, t, dragging && m.drag.Source() == sid, targeted, lineBottom)
 	row = row.Children(func() {
-		ui.Column().Size(8, 8).Radius(4).Background(statusColor(t, st))
+		ui.Column().Size(8, 8).Radius(skin.Radius(4)).Background(statusColor(t, st))
 		serviceKindTag(t, s)
 		ui.Text(s.Name).FontSize(13).Grow(1).Ellipsis()
 		if _, _, ok := m.eng.Runtime(s.ID).NacosRegistration(); ok {
 			ui.Text("Nacos").FontSize(9).Bold().Color(t.Info).
-				PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(4)
+				PadX(4).PadY(1).Background(t.Info.WithAlpha(0.14)).Radius(skin.Radius(4))
 		}
 		healthRowTag(t, m.eng.Runtime(s.ID).Health())
 		for _, p := range m.eng.Runtime(s.ID).Ports() {
 			pstr := strconv.Itoa(p)
-			if ui.Row().PadX(5).PadY(1).Radius(4).Background(t.Muted).
+			if ui.Row().PadX(5).PadY(1).Radius(skin.Radius(4)).Background(t.Muted).
 				Hit(ui.ID(), "打开端口 "+pstr).
 				Hover(ui.Look{}.Background(t.Hover)).
 				Tooltip("在浏览器打开 http://localhost:" + pstr).
@@ -2504,7 +2505,7 @@ func (m *model) rightPane(t *ui.Theme) {
 		} else {
 			innerBg = t.Muted.Mix(t.Border, 0.25)
 		}
-		ui.Column().Grow(1).FillWidth().Pad(1).Radius(8).Border(1, t.Border).Background(innerBg).Children(func() {
+		ui.Column().Grow(1).FillWidth().Pad(1).Radius(skin.Radius(8)).Border(1, t.Border).Background(innerBg).Children(func() {
 			if sqlTab {
 				prefixColor := t.MutedForeground
 				trailStyle := gfx.TextStyle{Size: 11, Color: t.MutedForeground}
@@ -2856,7 +2857,7 @@ func (m *model) renderEditModal() {
 						for i, dir := range manual {
 							idx := i
 							ui.Key("dep-manual-" + strconv.Itoa(i))
-							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(6).Background(t.Muted).Children(func() {
+							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(skin.Radius(6)).Background(t.Muted).Children(func() {
 								depSourceTag(t, "手动添加", false)
 								ui.Wrap(dir).FontSize(11).Mono().Grow(1).OverflowWrap(ui.OverflowWrapAnywhere)
 								if ui.Button("移除").Ghost().XSmall().Shrink(0).Tooltip("移除该依赖模块").Clicked() {
@@ -2866,7 +2867,7 @@ func (m *model) renderEditModal() {
 						}
 						for i, dir := range m.editAutoDeps {
 							ui.Key("dep-auto-" + strconv.Itoa(i))
-							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(6).Background(t.Muted).Children(func() {
+							ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 6, 6, 6).PadY(5).Radius(skin.Radius(6)).Background(t.Muted).Children(func() {
 								depSourceTag(t, "自动识别", true)
 								ui.Wrap(dir).FontSize(11).Mono().Grow(1).OverflowWrap(ui.OverflowWrapAnywhere)
 							})
@@ -2999,7 +3000,7 @@ func (m *model) renderPortConflictModal(t *ui.Theme) {
 			for i, c := range m.portConflicts {
 				c := c
 				ui.Key(fmt.Sprintf("pconf-%d-%d", i, c.Port))
-				ui.Column().FillWidth().Gap(2).Pad(10).Radius(6).Background(t.Muted).Children(func() {
+				ui.Column().FillWidth().Gap(2).Pad(10).Radius(skin.Radius(6)).Background(t.Muted).Children(func() {
 					ui.Text(fmt.Sprintf("%s · 端口 %d", c.ServiceName, c.Port)).FontSize(13).Bold()
 					ui.Text("占用进程: " + c.Holder.describe()).FontSize(12).Color(t.Danger).Ellipsis()
 				})

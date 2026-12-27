@@ -24,6 +24,7 @@ import (
 
 	"toolpocket/internal/httpclient"
 	"toolpocket/internal/importer"
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 	"toolpocket/internal/tray"
 )
@@ -94,6 +95,7 @@ type model struct {
 
 	theme  gfx.Theme
 	isDark bool
+	skinID string
 	hlJSON highlightFunc
 	hlXML  highlightFunc
 	hlHTML highlightFunc
@@ -311,80 +313,29 @@ func (m *model) flushSave() {
 	m.saver.flushNow()
 }
 
-// appTheme builds the application's light or dark theme on top of the viva
-// defaults: a modern indigo accent and soft cool neutral surfaces.
-func appTheme(dark bool) gfx.Theme {
-	var theme gfx.Theme
-	if dark {
-		theme = gfx.DarkTheme()
-		theme.Primary = gfx.RGB(99, 102, 241)
-		theme.PrimaryForeground = gfx.RGB(255, 255, 255)
-		theme.Ring = gfx.RGB(129, 140, 248)
-		theme.Background = gfx.RGB(11, 13, 20)
-		theme.Card = gfx.RGB(18, 21, 32)
-		theme.CardForeground = gfx.RGB(236, 240, 250)
-		theme.Foreground = gfx.RGB(236, 240, 250)
-		theme.CardElevated = gfx.RGB(23, 27, 41)
-		theme.Popover = gfx.RGB(22, 26, 39)
-		theme.PopoverForeground = gfx.RGB(236, 240, 250)
-		theme.Muted = gfx.RGB(25, 29, 44)
-		theme.MutedForeground = gfx.RGB(148, 158, 182)
-		theme.Hover = gfx.RGB(32, 37, 56)
-		theme.Secondary = gfx.RGB(30, 35, 53)
-		theme.SecondaryForeground = gfx.RGB(236, 240, 250)
-		theme.Accent = gfx.RGB(30, 35, 53)
-		theme.AccentForeground = gfx.RGB(236, 240, 250)
-		theme.Border = gfx.RGBA(255, 255, 255, 0.09)
-		theme.Input = gfx.RGBA(255, 255, 255, 0.14)
-		theme.Selection = gfx.RGB(49, 62, 120)
-		theme.SelectionForeground = gfx.RGB(238, 242, 255)
-		theme.Info = gfx.RGB(56, 189, 248)
-	} else {
-		theme = gfx.LightTheme()
-		theme.Primary = gfx.RGB(79, 70, 229)
-		theme.PrimaryForeground = gfx.RGB(255, 255, 255)
-		theme.Ring = gfx.RGB(99, 102, 241)
-		theme.Background = gfx.RGB(246, 247, 252)
-		theme.Card = gfx.RGB(255, 255, 255)
-		theme.CardForeground = gfx.RGB(17, 24, 39)
-		theme.Foreground = gfx.RGB(17, 24, 39)
-		theme.CardElevated = gfx.RGB(250, 251, 254)
-		theme.Popover = gfx.RGB(255, 255, 255)
-		theme.PopoverForeground = gfx.RGB(17, 24, 39)
-		theme.Muted = gfx.RGB(241, 243, 250)
-		theme.MutedForeground = gfx.RGB(100, 112, 133)
-		theme.Hover = gfx.RGB(245, 247, 252)
-		theme.Secondary = gfx.RGB(241, 243, 250)
-		theme.SecondaryForeground = gfx.RGB(24, 32, 51)
-		theme.Accent = gfx.RGB(241, 243, 250)
-		theme.AccentForeground = gfx.RGB(24, 32, 51)
-		theme.Border = gfx.RGB(226, 230, 240)
-		theme.Input = gfx.RGB(222, 227, 238)
-		theme.Selection = gfx.RGB(224, 231, 255)
-		theme.SelectionForeground = gfx.RGB(30, 27, 75)
-		theme.Info = gfx.RGB(14, 165, 233)
-		theme.Success = gfx.RGB(16, 185, 129)
-		theme.Danger = gfx.RGB(239, 68, 68)
-		theme.Warning = gfx.RGB(245, 158, 11)
+// appTheme builds the classic skin for the given appearance.
+func appTheme(dark bool) gfx.Theme { return skin.Theme(skin.Classic, dark) }
+
+// skin returns the selected skin identifier, falling back to classic.
+func (m *model) skin() string { return skin.Normalize(m.skinID) }
+
+// setSkinID changes the skin, applies it and wakes every window.
+func (m *model) setSkinID(id string) {
+	id = skin.Normalize(id)
+	if m.skinID == id {
+		return
 	}
-	return theme
+	m.skinID = id
+	m.applyTheme()
+	m.syncNativeAppearance()
+	m.notify()
 }
 
 // accentText is the brand accent for text and indicators on this theme.
-func (m *model) accentText() gfx.Color {
-	if m.isDark {
-		return gfx.RGB(165, 180, 252)
-	}
-	return gfx.RGB(79, 70, 229)
-}
+func (m *model) accentText() gfx.Color { return skin.AccentText(m.isDark) }
 
 // accentSoft is a translucent brand tint for selected rows and badges.
-func (m *model) accentSoft(alpha float32) gfx.Color {
-	if m.isDark {
-		return gfx.RGB(129, 140, 248).WithAlpha(alpha)
-	}
-	return gfx.RGB(79, 70, 229).WithAlpha(alpha)
-}
+func (m *model) accentSoft(alpha float32) gfx.Color { return skin.AccentSoft(m.isDark, alpha) }
 
 // applyTheme recomputes the theme from the settings and the last known
 // system appearance. It never asks the platform directly: the window may not
@@ -400,7 +351,10 @@ func (m *model) applyTheme() {
 	default:
 		dark = m.systemDark
 	}
-	theme := appTheme(dark)
+	id := skin.Normalize(m.skinID)
+	m.skinID = id
+	theme := skin.Theme(id, dark)
+	skin.Activate(id)
 	m.theme = theme
 	m.isDark = dark
 	m.nativeSyncPending = true

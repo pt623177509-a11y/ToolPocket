@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/window"
 
 	"toolpocket/internal/httpclient"
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -29,7 +30,7 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 		if selectedCase != nil {
 			ui.Row().FillWidth().PadSides(8, 12, 4, 12).Gap(8).Items(ui.Center).Children(func() {
 				ui.Text("当前用例").FontSize(11).Muted()
-				ui.Row().PadSides(1, 6, 1, 6).Radius(4).Background(m.accentSoft(0.14)).Children(func() {
+				ui.Row().PadSides(1, 6, 1, 6).Radius(skin.Radius(4)).Background(m.accentSoft(0.14)).Children(func() {
 					ui.Text(selectedCase.Name).FontSize(11).Bold().Color(m.accentText())
 				})
 				ui.Text("修改会保存到用例；点击「发送」手动调用，接口本身不变").FontSize(11).Muted().Grow(1).Ellipsis()
@@ -172,7 +173,7 @@ func (m *model) baseURLTag(theme gfx.Theme, name string) {
 	} else {
 		tip += " → " + value
 	}
-	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).
+	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Radius(skin.Radius(6)).Items(ui.Center).
 		Background(bg).Hit(ui.ID(), "前置URL "+name).Tooltip(tip).Children(func() {
 		ui.Text(label).FontSize(12).Mono().Color(fg)
 	})
@@ -287,7 +288,7 @@ func (m *model) kvKeyWidth(kvs []store.KV, opts kvOpts) float32 {
 	}
 	fixed += float32(cols-1) * 8
 	room := float32(ui.PageBounds().Width) - moduleColumnWidth - m.sideSplit.Pos -
-		2*islandPad - 2*islandGap - 48 - fixed - 140
+		2*skin.IslandPad() - 2*skin.IslandGap() - 48 - fixed - 140
 	if room < 110 {
 		room = 110
 	}
@@ -305,7 +306,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 	ui.Column().Gap(2).Children(func() {
 		// Column headings, aligned with the data rows below.
 		muted := theme.MutedForeground
-		ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 8, 6, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(4).Children(func() {
+		ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 8, 6, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(skin.Radius(4)).Children(func() {
 			ui.Text("启用").FontSize(10).Color(muted).Width(26).TextCenter()
 			if opts.showType {
 				ui.Text("类型").FontSize(11).Color(muted).Width(96)
@@ -331,7 +332,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			if i%2 == 1 {
 				rowBg = theme.Muted.WithAlpha(0.28)
 			}
-			ui.Row().FillWidth().Height(40).Gap(8).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(6).Background(rowBg).Children(func() {
+			ui.Row().FillWidth().Height(40).Gap(8).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
 				changed := false
 				ui.Row().Width(26).Justify(ui.Center).Children(func() {
 					if toggleCheck(theme, kv.Enabled, opts.prefix+"启用").Tooltip("启用这一行").Clicked() {
@@ -1083,7 +1084,7 @@ func authValueDisplay(v string, secret bool) string {
 
 // authTag is the small badge shown on modules and folders that have explicit auth.
 func (m *model) authTag() ui.Box {
-	return ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(6).Background(m.accentSoft(0.14)).Children(func() {
+	return ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(skin.Radius(6)).Background(m.accentSoft(0.14)).Children(func() {
 		ui.Text("认证").FontSize(9).Bold().Color(m.accentText())
 	})
 }
@@ -1095,7 +1096,7 @@ func (m *model) authSummary(theme gfx.Theme, eff store.Auth) {
 			ui.Text(value).FontSize(12).Mono().Grow(1)
 		})
 	}
-	ui.Column().Gap(6).Pad(10).Radius(8).Background(theme.Muted.WithAlpha(0.5)).Children(func() {
+	ui.Column().Gap(6).Pad(10).Radius(skin.Radius(8)).Background(theme.Muted.WithAlpha(0.5)).Children(func() {
 		switch eff.Type {
 		case store.AuthBearer:
 			line("类型", "Bearer Token")
@@ -1145,7 +1146,7 @@ func (m *model) authTab(theme gfx.Theme, item *store.Item, req *store.Request) {
 				eff, source := mod.EffectiveAuth(cur)
 				ui.Column().Gap(8).Children(func() {
 					ui.Row().Gap(8).Items(ui.Center).Children(func() {
-						ui.Row().PadSides(1, 6, 1, 6).Radius(6).Background(m.accentSoft(0.14)).Children(func() {
+						ui.Row().PadSides(1, 6, 1, 6).Radius(skin.Radius(6)).Background(m.accentSoft(0.14)).Children(func() {
 							ui.Text("继承").FontSize(10).Bold().Color(m.accentText())
 						})
 						if source == "未配置" {

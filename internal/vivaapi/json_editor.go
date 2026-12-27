@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -28,7 +29,7 @@ const (
 // jsonFieldRoom 返回扣除缩进、类型和操作列后，字段名与值可以共用的宽度。
 func (m *model) jsonFieldRoom(depth int) float32 {
 	return ui.PageBounds().Width - moduleColumnWidth - m.sideSplit.Pos -
-		2*islandPad - 2*islandGap - 2 - 24 - 2*jsonScrollPad -
+		2*skin.IslandPad() - 2*skin.IslandGap() - 2 - 24 - 2*jsonScrollPad -
 		float32(depth)*jsonIndent - 2*jsonRowPad - jsonEnableWidth - jsonTypeColumnWidth - jsonDeleteWidth - 4*jsonColumnGap
 }
 
@@ -413,7 +414,7 @@ func (m *model) jsonNodeRows(theme gfx.Theme, req *store.Request, node *jsonTree
 	} else if parent != nil && index%2 == 1 {
 		rowBg = theme.Muted.WithAlpha(0.28)
 	}
-	ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(float32(depth)*jsonIndent + jsonRowPad).Radius(6).Background(rowBg).Children(func() {
+	ui.Row().FillWidth().Gap(jsonColumnGap).Items(ui.Center).PadSides(2, jsonRowPad, 2, jsonRowPad).PadLeft(float32(depth)*jsonIndent + jsonRowPad).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
 		ui.Row().Width(jsonEnableWidth).Justify(ui.Center).Children(func() {
 			if isRoot || parent == nil {
 				return

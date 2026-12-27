@@ -151,6 +151,8 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 		QuickTheme:   func() *gfx.Theme { return api.Theme() },
 		ThemeMode:    api.ThemeMode,
 		SetThemeMode: api.SetThemeMode,
+		Skin:         api.Skin,
+		SetSkin:      api.SetSkin,
 		OnQuickOpen: func(q *app.Invalidator) {
 			api.AddInvalidator(q)
 			ign.AddInvalidator(q)
@@ -174,6 +176,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 		OnSettingsOpen: api.SyncSettings,
 	})
 	api.SetTray(sh)
+	api.SetSkin(sh.Settings().Skin)
 	hist := history.NewWithRoots(history.Roots{
 		Claude: p.claudeRoot,
 		Codex:  p.codexRoot,

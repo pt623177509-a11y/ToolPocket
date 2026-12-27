@@ -4,6 +4,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -15,12 +16,12 @@ func (m *model) topBar(theme gfx.Theme) {
 	// It is given a fixed width instead of Grow so a long tab list never makes
 	// the layout squeeze the side columns; everything else stays put.
 	bounds := ui.PageBounds()
-	mainW := float32(bounds.Width) - 2*islandPad - moduleColumnWidth - m.sideSplit.Pos - 2*islandGap
+	mainW := float32(bounds.Width) - 2*skin.IslandPad() - moduleColumnWidth - m.sideSplit.Pos - 2*skin.IslandGap()
 	tabW := mainW - 20 - 3*8 - 140 - 60 - 4
 	if tabW < 160 {
 		tabW = 160
 	}
-	ui.Row().FillWidth().MarginBottom(islandGap).Radius(12).Border(1, theme.Border).Background(theme.Card).Shadow(gfx.ShadowSM).
+	ui.Row().FillWidth().MarginBottom(skin.IslandGap()).Radius(skin.Radius(12)).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).
 		PadSides(4, 10, 4, 10).Gap(8).Items(ui.Center).Children(func() {
 		ui.Flow().Width(tabW).Gap(6).LineGap(6).Items(ui.Center).Children(func() {
 			tabs := m.ws.TabList()
@@ -130,7 +131,7 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 	}
 	ui.Key("tab-" + tab.ID)
 	closeClicked := false
-	tabBox := ui.Row().Height(32).PadSides(0, 8, 0, 8).Radius(8).Gap(6).Items(ui.Center).Shrink(0).Background(bg).
+	tabBox := ui.Row().Height(32).PadSides(0, 8, 0, 8).Radius(skin.Radius(8)).Gap(6).Items(ui.Center).Shrink(0).Background(bg).
 		Border(1, border).Transition().Hover(ui.Look{}.Background(hoverBg)).
 		Hit(ui.ID(), "标签 "+title).Tooltip(tooltip).Children(func() {
 		methodBadgeSized(method, theme, 36, 18, 9)
@@ -140,12 +141,12 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 		}
 		_ = name
 		if tab.Pinned {
-			ui.Row().PadSides(0, 4, 0, 4).Height(16).Radius(4).Items(ui.Center).Justify(ui.Center).
+			ui.Row().PadSides(0, 4, 0, 4).Height(16).Radius(skin.Radius(4)).Items(ui.Center).Justify(ui.Center).
 				Background(m.accentSoft(0.16)).Children(func() {
 				ui.Text("固定").FontSize(9).Bold().Color(m.accentText())
 			})
 		} else {
-			closeBtn := ui.Column().Size(18, 18).Radius(4).Items(ui.Center).Justify(ui.Center).
+			closeBtn := ui.Column().Size(18, 18).Radius(skin.Radius(4)).Items(ui.Center).Justify(ui.Center).
 				Hit(ui.ID(), "关闭 "+title).Transition().Hover(ui.Look{}.Background(theme.Border)).
 				Tooltip("关闭标签 (" + shortcutLabel("W") + ")").Children(func() {
 				ui.Text("×").FontSize(11).Color(theme.MutedForeground)

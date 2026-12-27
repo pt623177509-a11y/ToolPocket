@@ -6,13 +6,11 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/uistyle"
 )
 
 const (
-	panePad      float32 = 8
-	paneGap      float32 = 8
-	paneRadius   float32 = 14
 	paneSplitter float32 = 1
 )
 
@@ -32,19 +30,14 @@ func hiddenSplitter(theme gfx.Theme, b ui.Box, label string, first, second float
 
 func isDarkTheme(t gfx.Theme) bool { return t.Background.Red < 0.5 }
 
-func accentColor(t gfx.Theme) gfx.Color {
-	if isDarkTheme(t) {
-		return gfx.RGB(129, 140, 248)
-	}
-	return gfx.RGB(79, 70, 229)
-}
+func accentColor(t gfx.Theme) gfx.Color { return skin.AccentText(isDarkTheme(t)) }
 
 func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
 	return accentColor(t).WithAlpha(alpha)
 }
 
 func islandCard(t gfx.Theme) ui.Box {
-	return ui.Column().Radius(paneRadius).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).Clip()
+	return ui.Column().Radius(skin.IslandRadius()).Border(1, t.Border).Background(t.Card).Shadow(skin.Shadow()).Clip()
 }
 
 // View paints the toolbox page. It is called by the window page function while
@@ -57,9 +50,9 @@ func (m *Model) View() {
 		m.savePrefs()
 	}
 	t := *ui.PageTheme()
-	ui.Row().Fill().Background(t.Background).Pad(panePad).Children(func() {
+	ui.Row().Fill().Background(t.Background).Pad(skin.IslandPad()).Children(func() {
 		m.sidebar(t)
-		splitterMargin := (paneGap - paneSplitter) / 2
+		splitterMargin := (skin.IslandGap() - paneSplitter) / 2
 		hiddenSplitter(t, ui.Splitter(&m.sideSplit), "调整工具栏宽度", 180, 420).MarginX(splitterMargin)
 		islandCard(t).Grow(1).Shrink(1).FillHeight().Children(func() {
 			switch m.active {
@@ -112,7 +105,7 @@ func (m *Model) toolRow(t gfx.Theme, tool toolDef, order int) {
 	if targeted {
 		hoverBg = bg
 	}
-	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Gap(8).Items(ui.Center).
+	row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(8)).Gap(8).Items(ui.Center).
 		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hitID, tool.name).Children(func() {
 		ui.Column().Grow(1).Gap(2).Children(func() {
 			ui.Text(tool.name).FontSize(12).Color(t.Foreground)
@@ -210,11 +203,11 @@ func (m *Model) commonContent(t gfx.Theme) {
 			ui.Text("转换结果").FontSize(12).Bold().Color(t.Foreground)
 			ui.TextArea(&m.commonResult, "转换结果", "转换结果会显示在这里").FillWidth().Height(120).ReadOnly(true).Mono()
 		})
-		ui.Column().FillWidth().Pad(14).Radius(10).Border(1, t.Border).Background(t.Muted.WithAlpha(0.22)).Gap(10).Children(func() {
+		ui.Column().FillWidth().Pad(14).Radius(skin.Radius(10)).Border(1, t.Border).Background(t.Muted.WithAlpha(0.22)).Gap(10).Children(func() {
 			ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 				ui.Text("数据备份 SQL").FontSize(12).Bold().Color(t.Foreground)
 				ui.Text("基于时间（年月日_时）").FontSize(10).Muted().
-					PadSides(6, 7, 4, 7).Radius(4).Background(accentSoft(t, 0.12)).Color(accentColor(t))
+					PadSides(6, 7, 4, 7).Radius(skin.Radius(4)).Background(accentSoft(t, 0.12)).Color(accentColor(t))
 			})
 			formRow("表名称", func() {
 				if ui.TextField(&m.bakTableName, "表名称", "请输入表名").Width(260).Submitted() {
@@ -299,7 +292,7 @@ func (m *Model) idRow(t gfx.Theme, id string) {
 	copied := m.copied[id]
 	ui.Key("id:" + id)
 	bg := t.Muted.WithAlpha(0.35)
-	box := ui.Row().Width(280).PadSides(10, 10, 8, 12).Radius(8).Gap(10).Items(ui.Center).Background(bg)
+	box := ui.Row().Width(280).PadSides(10, 10, 8, 12).Radius(skin.Radius(8)).Gap(10).Items(ui.Center).Background(bg)
 	if copied {
 		box = box.Background(t.Success.WithAlpha(0.14)).Border(1, t.Success.WithAlpha(0.4))
 	}

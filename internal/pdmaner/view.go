@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/uistyle"
 )
 
@@ -25,7 +26,7 @@ func (m *Model) View() {
 		ui.After(func() { m.undo() })
 	}
 	t := *ui.PageTheme()
-	ui.Column().Grow(1).FillWidth().Background(t.Background).Pad(8).Gap(8).Children(func() {
+	ui.Column().Grow(1).FillWidth().Background(t.Background).Pad(skin.IslandPad()).Gap(skin.IslandGap()).Children(func() {
 		m.header(t)
 		ui.Row().Grow(1).FillWidth().Children(func() {
 			m.filesPane(t)
@@ -40,7 +41,7 @@ func (m *Model) View() {
 }
 
 func islandCard(t gfx.Theme) ui.Box {
-	return ui.Column().Radius(14).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).Clip()
+	return ui.Column().Radius(skin.IslandRadius()).Border(1, t.Border).Background(t.Card).Shadow(skin.Shadow()).Clip()
 }
 
 func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
@@ -58,7 +59,7 @@ func (m *Model) midSplitter(t gfx.Theme) {
 }
 
 func (m *Model) header(t gfx.Theme) {
-	ui.Column().FillWidth().Radius(12).Border(1, t.Border).Background(t.Card).Shadow(gfx.ShadowSM).
+	ui.Column().FillWidth().Radius(skin.Radius(12)).Border(1, t.Border).Background(t.Card).Shadow(skin.Shadow()).
 		PadSides(6, 10, 6, 12).Gap(4).Children(func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text("Pdma").FontSize(14).Bold().Color(t.Foreground)
@@ -115,7 +116,7 @@ func (m *Model) header(t gfx.Theme) {
 }
 
 func (m *Model) filesPane(t gfx.Theme) {
-	islandCard(t).Width(152).Shrink(0).FillHeight().MarginRight(8).Children(func() {
+	islandCard(t).Width(152).Shrink(0).FillHeight().MarginRight(skin.IslandGap()).Children(func() {
 		ui.Row().FillWidth().PadSides(10, 8, 6, 12).Gap(6).Items(ui.Center).Children(func() {
 			ui.Text("文件").FontSize(12).Bold().Color(t.Foreground)
 			ui.Spacer()
@@ -174,7 +175,7 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) 
 		label = "当前未保存文件"
 	}
 	var rowRect gfx.Rect
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(skin.Radius(8)).Gap(6).Items(ui.Center).
 		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hit, label).Children(func() {
 		n := ui.Text(name).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
 		n.DrawOver(uistyle.RevealLabel(t, hit, &rowRect, bg, hoverBg, name, 13, weight, fg))
@@ -341,7 +342,7 @@ func (m *Model) groupHeader(t gfx.Theme, key, title string, count int) {
 	collapsed := m.collapsed[key]
 	ui.Key("pdgrp:" + key)
 	hit := ui.ID()
-	row := ui.Row().FillWidth().PadSides(12, 4, 4, 10).Gap(4).Items(ui.Center).Radius(4).
+	row := ui.Row().FillWidth().PadSides(12, 4, 4, 10).Gap(4).Items(ui.Center).Radius(skin.Radius(4)).
 		Hover(ui.Look{}.Background(t.Hover)).Hit(hit, "主题域 "+title).Children(func() {
 		caret := "▾"
 		if collapsed {
@@ -399,7 +400,7 @@ func (m *Model) itemRow(t gfx.Theme, kind, id, title, sub string, onClick func()
 	ui.Key("pdnav:" + kind + ":" + id)
 	hit := ui.ID()
 	var rowRect gfx.Rect
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(8).Gap(6).Items(ui.Center).
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(skin.Radius(8)).Gap(6).Items(ui.Center).
 		Background(bg).Hover(ui.Look{}.Background(hoverBg)).Hit(hit, "选择 "+title).Children(func() {
 		name := ui.Text(title).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
 		name.DrawOver(uistyle.RevealLabel(t, hit, &rowRect, bg, hoverBg, title, 13, weight, fg))
@@ -464,7 +465,7 @@ func (m *Model) tabBadge(t gfx.Theme, kind string) ui.Box {
 	case selDomains:
 		label, color = "域", t.MutedForeground
 	}
-	return ui.Row().Width(32).Height(14).Shrink(0).Radius(4).Justify(ui.Center).Items(ui.Center).
+	return ui.Row().Width(32).Height(14).Shrink(0).Radius(skin.Radius(4)).Justify(ui.Center).Items(ui.Center).
 		Background(color.WithAlpha(0.14)).Children(func() {
 		ui.Text(label).FontSize(9).Bold().Color(color)
 	})
@@ -485,7 +486,7 @@ func (m *Model) tabChip(t gfx.Theme, i int, tab tabRef) {
 	}
 	ui.Key("pdtab:" + tab.Kind + ":" + tab.ID)
 	closeClicked := false
-	chip := ui.Row().PadSides(2, 6, 2, 6).Radius(6).Gap(3).Items(ui.Center).Shrink(0).Background(bg).
+	chip := ui.Row().PadSides(2, 6, 2, 6).Radius(skin.Radius(6)).Gap(3).Items(ui.Center).Shrink(0).Background(bg).
 		Border(1, border).Hover(ui.Look{}.Background(hoverBg)).Hit(ui.ID(), "切换到 "+title).Tooltip(title).Children(func() {
 		m.tabBadge(t, tab.Kind)
 		if active {
@@ -494,12 +495,12 @@ func (m *Model) tabChip(t gfx.Theme, i int, tab tabRef) {
 			ui.Text(title).FontSize(10).MaxWidth(170).Ellipsis().Shrink(0).Color(fg)
 		}
 		if tab.Pinned {
-			ui.Row().PadSides(0, 3, 0, 3).Height(13).Radius(3).Items(ui.Center).Justify(ui.Center).
+			ui.Row().PadSides(0, 3, 0, 3).Height(13).Radius(skin.Radius(3)).Items(ui.Center).Justify(ui.Center).
 				Background(t.Primary.WithAlpha(0.16)).Children(func() {
 				ui.Text("固定").FontSize(8).Bold().Color(t.Primary)
 			})
 		} else if tab.Kind != selOverview {
-			closeBtn := ui.Column().Size(16, 16).Radius(3).Items(ui.Center).Justify(ui.Center).
+			closeBtn := ui.Column().Size(16, 16).Radius(skin.Radius(3)).Items(ui.Center).Justify(ui.Center).
 				Hit(ui.ID(), "关闭 "+title).Hover(ui.Look{}.Background(t.Border)).Tooltip("关闭标签").Children(func() {
 				ui.Text("×").FontSize(9).Color(t.MutedForeground)
 			})
@@ -565,7 +566,7 @@ func (m *Model) tabsPane(t gfx.Theme) {
 			})
 			return
 		}
-		ui.Row().FillWidth().Margin(6).MarginBottom(6).Radius(10).Border(1, t.Border).Background(t.Card).
+		ui.Row().FillWidth().Margin(6).MarginBottom(6).Radius(skin.Radius(10)).Border(1, t.Border).Background(t.Card).
 			PadSides(5, 8, 5, 8).Items(ui.Start).Children(func() {
 			ui.Flow().Grow(1).Shrink(1).Gap(4).LineGap(4).Children(func() {
 				for i, tab := range m.tabs {
@@ -647,7 +648,7 @@ func (m *Model) overviewDetail(t gfx.Theme) {
 		m.statCard(t, "数据字典", fmt.Sprintf("%d", len(m.proj.Dicts)))
 		m.statCard(t, "域", fmt.Sprintf("%d", len(m.proj.Domains)))
 	})
-	ui.Column().FillWidth().Pad(12).Radius(8).Border(1, t.Border).Gap(4).Children(func() {
+	ui.Column().FillWidth().Pad(12).Radius(skin.Radius(8)).Border(1, t.Border).Gap(4).Children(func() {
 		ui.Text("文件信息").FontSize(12).Bold()
 		path := m.path
 		if path == "" {
@@ -660,7 +661,7 @@ func (m *Model) overviewDetail(t gfx.Theme) {
 }
 
 func (m *Model) statCard(t gfx.Theme, label, value string) {
-	ui.Column().Width(122).Pad(10).Radius(8).Border(1, t.Border).Gap(2).Children(func() {
+	ui.Column().Width(122).Pad(10).Radius(skin.Radius(8)).Border(1, t.Border).Gap(2).Children(func() {
 		ui.Text(label).FontSize(10).Muted()
 		ui.Text(value).FontSize(18).Bold().Color(t.Foreground)
 	})
@@ -817,7 +818,7 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 	// One-line-per-field table: the header names each column, rows hold inputs.
 	// The vertical lines in the header are drag handles for column widths.
 	ui.Stack().FillWidth().Height(24).Children(func() {
-		ui.Row().FillWidth().Height(24).PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Background(t.Muted.WithAlpha(0.35)).Radius(4).Children(func() {
+		ui.Row().FillWidth().Height(24).PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Background(t.Muted.WithAlpha(0.35)).Radius(skin.Radius(4)).Children(func() {
 			hdr := func(label string, w float32) {
 				ui.Text(label).FontSize(10).Bold().Color(t.MutedForeground).Width(w).Ellipsis()
 			}
@@ -951,7 +952,7 @@ func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
 		for _, it := range d.Items {
 			it := it
 			ui.Key("pditem:" + it.ID)
-			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(8)).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
 				m.detailTextField(&it.DefKey, "选项代码", "代码").Width(100)
 				m.detailTextField(&it.DefName, "选项名称", "名称").Width(140)
 				m.detailTextField(&it.Intro, "选项说明", "说明").Width(200)
@@ -983,7 +984,7 @@ func (m *Model) domainsDetail(t gfx.Theme) {
 		for _, d := range m.proj.Domains {
 			d := d
 			ui.Key("pddomain:" + d.ID)
-			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(8).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
+			ui.Flow().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(8)).Border(1, t.Border).Gap(8).LineGap(8).Items(ui.Center).Children(func() {
 				m.detailTextField(&d.DefKey, "域代码", "域代码").Width(120)
 				m.detailTextField(&d.DefName, "域名称", "域名称").Width(120)
 				typeVal := d.ApplyFor
@@ -1001,7 +1002,7 @@ func (m *Model) domainsDetail(t gfx.Theme) {
 }
 
 func (m *Model) readOnlyBadge(t gfx.Theme) {
-	ui.Text("只读").FontSize(10).Muted().PadX(6).PadY(2).Radius(9).Background(t.Muted)
+	ui.Text("只读").FontSize(10).Muted().PadX(6).PadY(2).Radius(skin.Radius(9)).Background(t.Muted)
 }
 
 func (m *Model) viewDetail(t gfx.Theme, v viewInfo) {
@@ -1062,7 +1063,7 @@ func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, emp
 			}
 			f := f
 			ui.Key(fmt.Sprintf("pdfields:%d:%s", i, f.DefKey))
-			ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(6).Border(1, t.Border).Gap(8).Items(ui.Center).Children(func() {
+			ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(6)).Border(1, t.Border).Gap(8).Items(ui.Center).Children(func() {
 				ui.Text(f.DefKey).FontSize(12).Width(150).Ellipsis()
 				ui.Text(f.DefName).FontSize(12).Grow(1).Ellipsis()
 				ui.Text(f.Type).FontSize(11).Muted().Width(90).Ellipsis()

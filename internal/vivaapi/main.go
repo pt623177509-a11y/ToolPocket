@@ -14,6 +14,7 @@ import (
 
 	"toolpocket/internal/appdir"
 	"toolpocket/internal/httpclient"
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -150,6 +151,7 @@ func newModel(path string, sec store.SecretStore) *model {
 		envTab:        "环境",
 		jsonView:      uiState.JSONView,
 		theme:         gfx.LightTheme(),
+		skinID:        skin.Classic,
 		sideSplit:     ui.SplitterState{Pos: 280},
 		respSplit:     ui.SplitterState{Pos: 360},
 	}

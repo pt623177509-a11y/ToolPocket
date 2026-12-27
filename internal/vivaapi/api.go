@@ -81,6 +81,13 @@ func (a *App) SystemAppearanceChanged() {
 	a.m.syncNativeAppearance()
 }
 
+// Skin returns the selected skin identifier.
+func (a *App) Skin() string { return a.m.skin() }
+
+// SetSkin applies a skin and wakes every window. Persistence belongs to the
+// caller (the tray shell stores the choice in the shared settings).
+func (a *App) SetSkin(id string) { a.m.setSkinID(id) }
+
 // ThemeMode returns the shared theme choice (system, light or dark).
 func (a *App) ThemeMode() string { return a.m.ws.Settings.Theme }
 

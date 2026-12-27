@@ -4,6 +4,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 	"toolpocket/internal/uistyle"
 )
@@ -230,7 +231,7 @@ func (m *model) rootDropZone(theme gfx.Theme, mod *store.Module) {
 		text = "松开移动到模块根目录"
 		textColor = theme.Primary
 	}
-	zone := ui.Row().FillWidth().Height(34).PadSides(4, 10, 4, 10).Radius(6).Gap(6).Items(ui.Center).
+	zone := ui.Row().FillWidth().Height(34).PadSides(4, 10, 4, 10).Radius(skin.Radius(6)).Gap(6).Items(ui.Center).
 		Hit(id, "移到模块根目录").
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
 		ui.Text("↓").FontSize(11).Color(textColor)

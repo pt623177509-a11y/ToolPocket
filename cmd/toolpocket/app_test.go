@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
 
@@ -472,6 +473,44 @@ func TestThemeIsSharedAcrossTabs(t *testing.T) {
 	if m2.api.ThemeMode() != store.ThemeDark {
 		t.Fatalf("reloaded theme mode = %q, want dark", m2.api.ThemeMode())
 	}
+}
+
+func TestSkinIsSharedAndPersisted(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+	if m.api.Skin() != skin.Classic {
+		t.Fatalf("initial skin = %q, want classic", m.api.Skin())
+	}
+	defer m.tray.SetSkin(skin.Classic)
+	m.tray.SetSkin(skin.GitHub)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.api.Skin() != skin.GitHub || m.tray.Skin() != skin.GitHub {
+		t.Fatalf("skin not shared: api=%q tray=%q", m.api.Skin(), m.tray.Skin())
+	}
+	gotBg := m.api.Theme().Background
+	if gotBg != skin.Theme(skin.GitHub, false).Background && gotBg != skin.Theme(skin.GitHub, true).Background {
+		t.Fatalf("GitHub theme not applied: %+v", gotBg)
+	}
+	// The choice lives in the shared settings file, not the VivaAPI workspace.
+	if got := loadSettings(p.settingsPath).Skin; got != skin.GitHub {
+		t.Fatalf("saved skin = %q, want github", got)
+	}
+	// The shape tokens reach pages that read the global helpers.
+	if skin.IslandRadius() != skin.Get(skin.GitHub).Shape.IslandRadius {
+		t.Fatalf("island radius not activated: %g", skin.IslandRadius())
+	}
+	m.api.OnClosed()
+	m2 := newModelWith(p, store.NewMemorySecrets())
+	if m2.api.Skin() != skin.GitHub {
+		t.Fatalf("reloaded skin = %q, want github", m2.api.Skin())
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	m2.tray.SetSkin(skin.Classic)
+	m2.api.OnClosed()
 }
 
 func TestSearchHitOpensSessionAndJumps(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"toolpocket/internal/appconfig"
+	"toolpocket/internal/skin"
 )
 
 // Tool identifiers shared by the suite and the standalone apps.
@@ -83,6 +84,10 @@ type Options struct {
 	// its shared settings file.
 	ThemeMode    func() string
 	SetThemeMode func(string)
+	// Skin / SetSkin connect the dialog to an app-owned skin choice. When nil
+	// the shell stores the skin in its shared settings file.
+	Skin    func() string
+	SetSkin func(string)
 	// OnQuickOpen / OnQuickClose let the app route background repaints to the
 	// quick window.
 	OnQuickOpen  func(inv *app.Invalidator)
@@ -535,21 +540,87 @@ func (s *Shell) themeMode() string {
 	}
 }
 
-func (s *Shell) applyTheme() {
-	dark := false
+// darkNow reports whether the shell is drawing its dark appearance.
+func (s *Shell) darkNow() bool {
 	switch s.themeMode() {
 	case ThemeDark:
-		dark = true
+		return true
 	case ThemeLight:
-		dark = false
+		return false
 	default:
-		dark = s.systemDark
+		return s.systemDark
 	}
-	if dark {
-		s.theme = gfx.DarkTheme()
+}
+
+// skinID returns the selected skin identifier, falling back to classic.
+func (s *Shell) skinID() string {
+	if s.opts.Skin != nil {
+		return skin.Normalize(s.opts.Skin())
+	}
+	return skin.Normalize(s.config.Skin)
+}
+
+// Skin returns the selected skin identifier.
+func (s *Shell) Skin() string { return s.skinID() }
+
+// Dark reports whether the current appearance mode resolves to dark.
+func (s *Shell) Dark() bool { return s.darkNow() }
+
+func (s *Shell) applyTheme() {
+	id := s.skinID()
+	s.theme = skin.Theme(id, s.darkNow())
+	skin.Activate(id)
+}
+
+// SetSkin applies and stores a skin choice.
+func (s *Shell) SetSkin(id string) { s.setSkin(id) }
+
+func (s *Shell) setSkin(id string) {
+	id = skin.Normalize(id)
+	if s.opts.SetSkin != nil {
+		s.opts.SetSkin(id)
+		s.config.Skin = id
 	} else {
-		s.theme = gfx.LightTheme()
+		s.config.Skin = id
+		s.applyTheme()
 	}
+	s.Save()
+	s.Invalidate()
+}
+
+// SkinControl declares the skin selector and its colour preview, for settings
+// dialogs hosted by the shell or by an app.
+func (s *Shell) SkinControl(t gfx.Theme) {
+	SkinPicker(t, s.skinID(), s.darkNow(), s.setSkin)
+}
+
+// SkinPicker declares the "皮肤" select and a row of colour swatches showing
+// the selected skin in the current appearance.
+func SkinPicker(t gfx.Theme, current string, dark bool, pick func(string)) {
+	ui.Column().Gap(4).Children(func() {
+		ui.Text("皮肤").FontSize(12).Color(t.MutedForeground)
+		chosen := skin.Normalize(current)
+		if ui.Select(&chosen, skin.IDs(), skin.Name).Width(200).Label("皮肤").Changed() {
+			pick(chosen)
+		}
+		SkinSwatches(skin.Get(current), dark)
+	})
+}
+
+// SkinSwatches paints a small preview of the skin's main colours.
+func SkinSwatches(s *skin.Skin, dark bool) {
+	p := s.Theme(dark)
+	swatch := func(c gfx.Color) ui.Box {
+		return ui.Column().Size(16, 16).Radius(skin.Radius(4)).Background(c).Border(1, p.Border).Children(func() {})
+	}
+	ui.Row().Gap(4).Items(ui.Center).Children(func() {
+		swatch(p.Background)
+		swatch(p.Card)
+		swatch(p.Primary)
+		swatch(p.Foreground)
+		swatch(p.Selection)
+		ui.Text(s.Name).FontSize(11).Color(p.MutedForeground)
+	})
 }
 
 func (s *Shell) setThemeMode(mode string) {
@@ -620,7 +691,7 @@ func (s *Shell) quickTabStrip(t gfx.Theme, current string) {
 			} else {
 				ink.Alpha *= 0.65
 			}
-			row := ui.Row().Height(28).PadSides(0, 10, 0, 10).Radius(8).Items(ui.Center).Grow(0).Shrink(0).
+			row := ui.Row().Height(28).PadSides(0, 10, 0, 10).Radius(skin.Radius(8)).Items(ui.Center).Grow(0).Shrink(0).
 				Background(func() gfx.Color {
 					if selected {
 						return t.Primary.WithAlpha(0.12)
@@ -817,6 +888,7 @@ func (s *Shell) SettingsDialog(t gfx.Theme) {
 							s.setThemeMode(mode)
 						}
 					})
+					s.SkinControl(t)
 					s.SettingsSection(t)
 				})
 			case "快捷键":

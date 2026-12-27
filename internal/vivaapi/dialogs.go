@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 	"toolpocket/internal/tray"
 	"toolpocket/internal/uistyle"
@@ -117,6 +118,11 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 							m.persist()
 						}
 					})
+					if m.tray != nil {
+						m.tray.SkinControl(theme)
+					} else {
+						tray.SkinPicker(theme, m.skin(), m.isDark, func(id string) { m.setSkinID(id) })
+					}
 					if m.tray != nil {
 						m.tray.SettingsSection(theme)
 					}
@@ -285,7 +291,7 @@ func (m *model) envVarsTab(theme gfx.Theme) {
 			}
 			if selected != nil {
 				if selected.ID == m.ws.ActiveEnvID {
-					ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(6).Items(ui.Center).Justify(ui.Center).
+					ui.Row().PadSides(2, 8, 2, 8).Height(22).Radius(skin.Radius(6)).Items(ui.Center).Justify(ui.Center).
 						Background(m.accentSoft(0.14)).Children(func() {
 						ui.Text("当前环境").Color(m.accentText()).FontSize(11).Bold()
 					})
@@ -407,7 +413,7 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 	q := strings.ToLower(strings.TrimSpace(filter))
 	ui.Column().Gap(2).Children(func() {
 		muted := theme.MutedForeground
-		ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(4).Children(func() {
+		ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(skin.Radius(4)).Children(func() {
 			ui.Text("启用").FontSize(10).Color(muted).Width(24).TextCenter()
 			ui.Text("变量名").FontSize(11).Color(muted).Width(220)
 			ui.Text("变量值").FontSize(11).Color(muted).Grow(1)
@@ -437,7 +443,7 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 			if shown%2 == 0 {
 				rowBg = theme.Muted.WithAlpha(0.25)
 			}
-			ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(6).Background(rowBg).Children(func() {
+			ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
 				changed := false
 				ui.Row().Width(24).Justify(ui.Center).Children(func() {
 					if toggleCheck(theme, v.Enabled, "变量启用").Tooltip("启用该变量").Clicked() {

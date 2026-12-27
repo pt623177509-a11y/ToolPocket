@@ -142,11 +142,12 @@ type OutlineItem struct {
 
 // Prefs are the UI preferences persisted between launches.
 type Prefs struct {
-	LastSession   string   `json:"lastSession"`
-	ProjectDir    string   `json:"projectDir"`
-	ProjectWidth  float32  `json:"projectWidth"`
-	ListWidth     float32  `json:"listWidth"`
-	ProjectFilter string   `json:"projectFilter"`
-	AgentFilter   string   `json:"agentFilter,omitempty"`
-	HiddenTypes   []string `json:"hiddenTypes,omitempty"`
+	LastSession   string      `json:"lastSession"`
+	ProjectDir    string      `json:"projectDir"`
+	ProjectWidth  float32     `json:"projectWidth"`
+	ListWidth     float32     `json:"listWidth"`
+	ProjectFilter string      `json:"projectFilter"`
+	AgentFilter   string      `json:"agentFilter,omitempty"`
+	ProjectSort   projectSort `json:"projectSort,omitempty"`
+	HiddenTypes   []string    `json:"hiddenTypes,omitempty"`
 }
