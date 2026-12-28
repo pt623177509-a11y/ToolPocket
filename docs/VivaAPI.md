@@ -39,4 +39,13 @@ go tool viva package -C cmd/vivaapi      # 生成 build/VivaAPI.app
 - 设置：主题（跟随系统/浅/深）、默认超时、User-Agent、跟随重定向、忽略 TLS 校验、系统代理、历史条数、数据文件位置与清空历史
 - 快捷键（macOS 为 ⌘，Windows / Linux 对应 Ctrl）：`⌘↵` 发送、`⌘N` 新建接口、`⌘W` 关闭当前标签、`⌘F` 搜索接口、`Esc` 取消请求
 
+### 扩展能力
+
+- 请求区：地址栏「协议」菜单支持 HTTP / SSE / WebSocket；请求分区为 参数 / 请求头 / 请求体 / 认证 / 脚本 / 设置（带计数与内容圆点）；支持上下 / 左右并排布局切换并记住分隔位置；「预览」在发送前展示变量解析、认证与默认头合并后的实际请求；请求设置可覆盖超时、跟随重定向、TLS 校验、代理与不代理主机，并管理临时 Cookie 会话、持久 Cookie 与按主机 mTLS 客户端证书（Cookie 与证书仅保存在本机 VivaAPI 配置目录，私钥文件 0600）
+- 响应区：正文 / 响应头 / Cookies / Timeline / Trace / 测试 / 实际请求页签；正文支持美化 / 原始 / 预览（HTML 文本、图片），JSON/XML 折叠、正文查找、JSONPath 筛选；可固定基准响应与新响应做 JSON 结构或文本对比；失败诊断横幅（TLS 证书、超时、DNS、连接失败等）给出处理建议
+- 协议：SSE 默认 `GET` + `Accept: text/event-stream`，响应区「事件流」实时展示并可断开；WebSocket 在请求区「消息」页签连接、收发并展示帧日志；GraphQL 作为请求体类型，支持 Query / Variables 编辑与基于当前地址、变量、认证的 Schema 自省和筛选
+- 脚本沙箱（2 秒时限）：`pm.variables / pm.environment / pm.globals / pm.collectionVariables / pm.iterationData` 全作用域支持 `get/set/has/unset/clear/toObject/replaceIn`；`pm.sendRequest`（回调 / Promise / await）；`pm.visualizer.set`（Handlebars 渲染显示在「测试」页签）；`pm.vault`（本次发送前后置脚本共享的内存值）；`require()` 内置 lodash、uuid、crypto-js、json5、jsonpath、chai、moment、dayjs、jsencrypt、sm-crypto、handlebars、x2js 及常用 Node 子集（path、assert、util、url、querystring、events、buffer、stream、timers、string_decoder、punycode）；全局函数 md5、base64、unbase64、xml2Json、json2Xml 等
+- 导入导出：统一「导入审查」对话框，支持 OpenAPI 3.0/3.1、Swagger 2.0（粘贴、文件或 Swagger URL，可按需添加 host / basePath）、Postman v2.0/v2.1、HAR 1.2 与 VivaAPI 模块；审查展示识别格式、请求/文件夹/用例/变量数量与兼容性提示（需显式确认），可新建模块或作为文件夹追加到现有模块；模块菜单支持「导出脱敏分享副本」（host 与参数变量化，移除凭据、敏感请求头、本地文件路径与脚本）
+- 快捷键：保留原有 `⌘↵` 发送、`⌘N` 新建、`⌘W` 关闭、`⌘Z` 撤回、`Esc` 取消；新增 `⌘K` 快速打开（跨模块搜索接口/文件夹/用例）、`⌘F` 在响应正文或请求体编辑器聚焦时打开正文查找、否则聚焦接口搜索，`⌘T` 新建、`⌘⇧T` 重新打开刚关闭的标签、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换标签、`⌘,` 打开设置
+
 工作区数据与 ToolPocket 其他模块统一保存在 ToolPocket 数据目录下的 `vivaapi/workspace.json`：macOS 下为 iCloud Drive 的 `~/Library/Mobile Documents/com~apple~CloudDocs/ToolPocket/vivaapi/workspace.json`，由 iCloud 自动同步；当 iCloud Drive 不可用或其他平台（Windows / Linux）时回退到 `os.UserConfigDir()/ToolPocket/vivaapi/workspace.json`（Windows `%AppData%\ToolPocket\...`，Linux `~/.config/ToolPocket/...`）。首次启动会自动迁移旧 `VivaAPI/workspace.json` 数据。

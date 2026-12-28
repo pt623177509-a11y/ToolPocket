@@ -42,7 +42,7 @@ func TestSendJSONWithAuthHeadersAndQuery(t *testing.T) {
 	type seenReq struct {
 		path, method, auth, ua, body, contentType, trace, cookie string
 	}
-	seenCh := make(chan seenReq, 2)
+	seenCh := make(chan seenReq, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		seenCh <- seenReq{
@@ -68,6 +68,7 @@ func TestSendJSONWithAuthHeadersAndQuery(t *testing.T) {
 		Auth:    store.Auth{Type: store.AuthBearer, Token: "tok"},
 	}
 	resolved := r.ResolveRequest(req)
+	resolved.Settings = &store.RequestSettings{CookieSession: true}
 	c := NewClient()
 	resp := c.Send(context.Background(), resolved, store.DefaultSettings())
 	if resp.Error != "" {
@@ -92,10 +93,20 @@ func TestSendJSONWithAuthHeadersAndQuery(t *testing.T) {
 	if len(resp.Cookies) != 1 || resp.Cookies[0].Name != "sid" || resp.Cookies[0].Value != "abc" {
 		t.Fatalf("cookies=%+v", resp.Cookies)
 	}
-	// The cookie jar should replay the cookie on the next request.
+	// Without the temporary cookie session toggle no cookie is replayed.
 	resp = c.Send(context.Background(), store.Request{Method: "GET", URL: srv.URL + "/users/again"}, store.DefaultSettings())
 	if resp.Error != "" {
 		t.Fatalf("second send: %s", resp.Error)
+	}
+	got = <-seenCh
+	if strings.Contains(got.cookie, "sid=abc") {
+		t.Fatalf("cookie replayed without 使用临时 Cookie 会话: %q", got.cookie)
+	}
+	// With the toggle the jar replays the cookie on the next request.
+	session := store.Request{Method: "GET", URL: srv.URL + "/users/again", Settings: &store.RequestSettings{CookieSession: true}}
+	resp = c.Send(context.Background(), session, store.DefaultSettings())
+	if resp.Error != "" {
+		t.Fatalf("third send: %s", resp.Error)
 	}
 	got = <-seenCh
 	if !strings.Contains(got.cookie, "sid=abc") {
@@ -341,7 +352,7 @@ func TestSendCapturesActualRequestAndCurl(t *testing.T) {
 		program + " -X POST '" + srv.URL + "/items?a=1'",
 		"-H 'Authorization: Bearer tok-9'",
 		"-H 'User-Agent: VivaAPI-Test'",
-		`-d '{"name":"x"}'`,
+		`--data-raw '{"name":"x"}'`,
 	} {
 		if !strings.Contains(a.Curl, want) {
 			t.Fatalf("curl missing %q:\n%s", want, a.Curl)
@@ -370,7 +381,7 @@ func TestSendCapturesActualMultipartCurl(t *testing.T) {
 	if resp.Error != "" || resp.Actual == nil {
 		t.Fatalf("send error=%q actual=%+v", resp.Error, resp.Actual)
 	}
-	if !strings.Contains(resp.Actual.Curl, "-F 'field=hello'") {
+	if !strings.Contains(resp.Actual.Curl, "--form-string 'field=hello'") {
 		t.Fatalf("multipart curl = %s", resp.Actual.Curl)
 	}
 	if strings.Contains(resp.Actual.Curl, "Content-Type") {

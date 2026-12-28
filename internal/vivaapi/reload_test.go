@@ -15,10 +15,9 @@ import (
 // bind to, which took the focus off the field being typed in.
 func TestTypingKeepsFocusAfterOwnSave(t *testing.T) {
 	m, driver := openApp(t)
-	clickLabel(t, driver, "编辑")
-	b, ok := findHit(driver, func(l string) bool { return l == "接口名称" })
+	b, ok := findHit(driver, func(l string) bool { return l == "URL" })
 	if !ok {
-		t.Fatalf("no 接口名称; have: %s", hitLabels(driver))
+		t.Fatalf("no URL; have: %s", hitLabels(driver))
 	}
 	if err := driver.Click(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
 		t.Fatal(err)
@@ -28,7 +27,7 @@ func TestTypingKeepsFocusAfterOwnSave(t *testing.T) {
 	}
 	focused := driver.Snapshot().Focused
 	if focused == (gfx.ID{}) {
-		t.Fatal("接口名称 did not take the focus")
+		t.Fatal("URL did not take the focus")
 	}
 	if err := driver.Type("x"); err != nil {
 		t.Fatal(err)
@@ -49,7 +48,7 @@ func TestTypingKeepsFocusAfterOwnSave(t *testing.T) {
 		t.Fatalf("field lost the focus after its own save (focused %v, was %v)", got, focused)
 	}
 	item := m.ws.ActiveRequest()
-	if item == nil || !strings.HasSuffix(item.Name, "x") {
+	if item == nil || item.Request == nil || !strings.Contains(item.Request.URL, "x") {
 		t.Fatalf("typed text was lost: %+v", item)
 	}
 	// A second save with nothing new must not reload either.

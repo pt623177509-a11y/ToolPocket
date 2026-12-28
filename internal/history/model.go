@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 
+	"toolpocket/internal/pathportable"
 	"toolpocket/internal/tray"
 )
 
@@ -217,7 +218,43 @@ func loadPrefs(path string) Prefs {
 		return p
 	}
 	_ = json.Unmarshal(raw, &p)
+	resolved, changed := prefProjectDir(p.ProjectDir, pathportable.Normalize)
+	p.ProjectDir = resolved
+	if changed {
+		writePrefs(path, p)
+	}
 	return p
+}
+
+// prefProjectDir applies fn to the path part of a preference project key,
+// keeping an agent prefix such as "codex:" when present.
+func prefProjectDir(p string, fn func(string) (string, bool)) (string, bool) {
+	for _, prefix := range []string{AgentClaude + ":", AgentCodex + ":", AgentGemini + ":", AgentQwen + ":"} {
+		if strings.HasPrefix(p, prefix) {
+			rest, changed := fn(p[len(prefix):])
+			return prefix + rest, changed
+		}
+	}
+	return fn(p)
+}
+
+// writePrefs stores the preferences with the project path in portable form.
+func writePrefs(path string, p Prefs) {
+	if path == "" {
+		return
+	}
+	p.ProjectDir, _ = prefProjectDir(p.ProjectDir, func(s string) (string, bool) {
+		return pathportable.Portable(s), false
+	})
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	raw, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, path)
+	}
 }
 
 // SavePrefs stores the UI preferences.
@@ -238,15 +275,7 @@ func (m *Model) SavePrefs() {
 		}
 	}
 	m.prefs.HiddenTypes = hidden
-	_ = os.MkdirAll(filepath.Dir(m.prefsPath), 0o755)
-	raw, err := json.MarshalIndent(m.prefs, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := m.prefsPath + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, m.prefsPath)
-	}
+	writePrefs(m.prefsPath, m.prefs)
 }
 
 func (m *Model) postUI(fn func()) {

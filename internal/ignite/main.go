@@ -433,10 +433,21 @@ func (m *model) loadUIState() {
 	}
 	m.groupOrder = st.GroupOrder
 	m.selectedFolder = st.SelectedFolder
+	remapped := false
 	if st.Selected != "" {
-		if _, ok := m.eng.Service(st.Selected); ok {
-			m.selected = st.Selected
+		sel := st.Selected
+		if mapped, ok := m.eng.idRemap[sel]; ok {
+			sel = mapped
 		}
+		if _, ok := m.eng.Service(sel); ok {
+			m.selected = sel
+			if sel != st.Selected {
+				remapped = true
+			}
+		}
+	}
+	if remapped {
+		m.saveUIState()
 	}
 }
 

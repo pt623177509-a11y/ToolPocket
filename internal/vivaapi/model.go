@@ -54,10 +54,42 @@ type requestRun struct {
 	detailDecoded string
 
 	// Results of pre/post operations for this run.
-	assertions   []assertionResult
-	extracts     []extractResult
-	logs         []string
-	scriptErrors []string
+	assertions    []assertionResult
+	extracts      []extractResult
+	logs          []string
+	scriptErrors  []string
+	visualization string
+
+	// Streaming state: SSE event stream.
+	isSSE     bool
+	streaming bool
+	sseDone   bool
+	sseEvents []sseEventRecord
+
+	// WebSocket session state.
+	isWS         bool
+	wsConnecting bool
+	wsConnected  bool
+	wsConn       *httpclient.WSConn
+	wsMessages   []wsMessageRecord
+	wsErr        string
+}
+
+// sseEventRecord is one received Server-Sent Event.
+type sseEventRecord struct {
+	Event string
+	Data  string
+	ID    string
+	Retry string
+	At    time.Time
+}
+
+// wsMessageRecord is one WebSocket frame in the session log.
+type wsMessageRecord struct {
+	Outgoing bool
+	Opcode   int
+	Data     string
+	At       time.Time
 }
 
 // postContext carries the post-operations snapshot and temporary variables
@@ -65,6 +97,7 @@ type requestRun struct {
 type postContext struct {
 	postOps  []store.PostOperation
 	temp     map[string]string
+	vault    map[string]string
 	logs     []string
 	caseID   string
 	caseName string
@@ -74,7 +107,7 @@ func runHasResults(run *requestRun) bool {
 	if run == nil {
 		return false
 	}
-	return len(run.assertions) > 0 || len(run.extracts) > 0 || len(run.logs) > 0 || len(run.scriptErrors) > 0
+	return len(run.assertions) > 0 || len(run.extracts) > 0 || len(run.logs) > 0 || len(run.scriptErrors) > 0 || run.visualization != ""
 }
 
 type highlightFunc = func(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun
@@ -100,17 +133,98 @@ type model struct {
 	hlXML  highlightFunc
 	hlHTML highlightFunc
 
-	sideSplit    ui.SplitterState
-	respSplit    ui.SplitterState
-	sideManual   bool
-	sidePosSeen  float32
-	respPosSeen  float32
-	respSpanSeen float32
+	sideSplit      ui.SplitterState
+	respSplit      ui.SplitterState
+	respWidthSplit ui.SplitterState
+	sideManual     bool
+	sidePosSeen    float32
+	respPosSeen    float32
+	respSpanSeen   float32
+	respWidthSeen  float32
+	respWidthSpan  float32
+
+	// Request settings tab drafts, tied to the active request tab and the
+	// stored values they were filled from.
+	settingsReqKey   string
+	settingsTimeout  string
+	settingsProxy    string
+	settingsNoProxy  string
+	settingsSeenMs   int
+	settingsSeenProx string
+	settingsSeenNo   string
+	urlPrefixMenu    bool
+	previewOpen      bool
+
+	cookieManagerOpen bool
+	certManagerOpen   bool
+
+	protocolMenu bool
+	wsTab        string
+	wsDraft      string
+	wsDraftKey   string
+
+	gqlOpen    bool
+	gqlLoading bool
+	gqlErr     string
+	gqlSchema  *gqlSchema
+	gqlSearch  string
+	gqlKey     string
+
+	// Unified import review dialog.
+	importReviewOpen   bool
+	importText         string
+	importName         string
+	importURL          string
+	importLoading      bool
+	importData         []byte
+	importOpts         importer.Options
+	importResult       importer.Result
+	importErr          string
+	importAck          bool
+	importTargetMode   string
+	importTargetModule string
+	importModuleName   string
+
+	// Quick open palette and closed tab stack.
+	quickOpen  bool
+	quickQuery string
+	closedTabs []closedTab
+
+	// Find bar focus binding for contextual ⌘F.
+	findFocus    int64
+	findFocusReq int64
+
+	// Send button dropdown state and pending "发送并下载" downloads by tab key.
+	sendMenu        bool
+	pendingDownload map[string]bool
 
 	sideTab         string
 	reqTab          string
 	reqTabKey       string
 	respTab         string
+	respBodyMode    string
+	respFindOpen    bool
+	respFindQuery   string
+	respFindIndex   int
+	respFindKey     string
+	respMatches     []respMatch
+	respFoldState   map[string]map[int]bool
+	respFoldKey     string
+	respFoldFolds   []jsonFold
+	respFoldTrails  map[int]foldTrail
+	respFoldHeaders map[int]int
+	respMatchByLine map[int][]int
+	respFindScroll  string
+	respFilterOpen  bool
+	respFilterQuery string
+	respFilterBody  string
+	respFilterOut   string
+	respFilterCount int
+	respFilterErr   string
+	respBaselines   map[string]*responseBaseline
+	respCompareOpen bool
+	respCompareKey  string
+	respCompareDiff responseDiff
 	envTab          string
 	ifaceSearch     string
 	moduleSearch    string
@@ -121,6 +235,7 @@ type model struct {
 	historyFocusReq int64
 	focusSeq        int64
 	envSelect       string
+	envMenuOpen     bool
 
 	collapsed       map[string]bool
 	caseExpanded    map[string]bool
@@ -162,6 +277,19 @@ type model struct {
 
 	runs    map[string]*requestRun
 	cancels map[string]context.CancelFunc
+	// manualCookies keeps one in-memory cookie jar per module/environment for
+	// requests that turned on 使用临时 Cookie 会话.
+	manualCookies map[string]*httpclient.Client
+
+	// Local credential storage (per-machine, outside the workspace): persisted
+	// cookies and per-host mTLS client certificates.
+	localDir      string
+	cookies       []persistedCookie
+	tlsCerts      []tlsCertEntry
+	certHostDraft string
+	certCertDraft string
+	certKeyDraft  string
+	certErr       string
 
 	systemDark        bool
 	systemSynced      bool
@@ -278,10 +406,13 @@ func (m *model) syncUIState() {
 		ReqTab:       m.reqTab,
 		ReqTabs:      m.ws.UI.ReqTabs,
 		RespTab:      m.respTab,
+		RespMode:     m.respBodyMode,
 		JSONView:     m.jsonView,
 		SideTab:      m.sideTab,
 		SidebarWidth: m.ws.UI.SidebarWidth,
 		RespHeight:   m.ws.UI.RespHeight,
+		ReqLayout:    m.ws.UI.ReqLayout,
+		RespWidth:    m.ws.UI.RespWidth,
 		WindowWidth:  m.ws.UI.WindowWidth,
 		WindowHeight: m.ws.UI.WindowHeight,
 	}
@@ -432,7 +563,22 @@ func (m *model) resolver() *httpclient.Resolver {
 }
 
 func validReqTab(tab string) bool {
-	return oneOf(tab, "编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作")
+	return oneOf(tab, "参数", "请求头", "请求体", "认证", "脚本", "设置")
+}
+
+// normalizeReqTab maps tabs remembered by older versions onto the current
+// request sections.
+func normalizeReqTab(tab string) string {
+	switch tab {
+	case "前置操作", "后置操作":
+		return "脚本"
+	case "编辑":
+		return ""
+	}
+	if validReqTab(tab) {
+		return tab
+	}
+	return ""
 }
 
 // activeReqKey identifies the interface or case shown by the active tab for
@@ -479,7 +625,7 @@ func (m *model) restoreReqTabForActiveTab() {
 	key := m.activeReqKey()
 	m.reqTabKey = key
 	if key != "" {
-		if saved := m.ws.UI.ReqTabs[key]; validReqTab(saved) {
+		if saved := normalizeReqTab(m.ws.UI.ReqTabs[key]); saved != "" {
 			m.reqTab = saved
 			return
 		}
@@ -516,6 +662,8 @@ func (m *model) resetRequestView() {
 	m.jsonRoot = nil
 	m.jsonErr = ""
 	m.urlEditKey = ""
+	m.urlPrefixMenu = false
+	m.settingsReqKey = ""
 }
 
 // openRequest focuses the interface tab of a request, opening it when needed.
@@ -573,10 +721,12 @@ func (m *model) closeTab(tabID string) bool {
 		return false
 	}
 	m.cancelRequest(tabID)
+	m.recordClosedTab(t.ItemID, t.CaseID)
 	if !m.ws.CloseTabByID(tabID) {
 		return false
 	}
 	delete(m.runs, tabID)
+	delete(m.pendingDownload, tabID)
 	m.resetRequestView()
 	m.persist()
 	return true
@@ -589,9 +739,9 @@ func (m *model) pruneTabs(action func() int) int {
 	if p == nil {
 		return 0
 	}
-	before := make(map[string]bool, len(p.Tabs))
+	before := make(map[string]store.Tab, len(p.Tabs))
 	for i := range p.Tabs {
-		before[p.Tabs[i].ID] = true
+		before[p.Tabs[i].ID] = p.Tabs[i]
 	}
 	n := action()
 	after := map[string]bool{}
@@ -600,10 +750,12 @@ func (m *model) pruneTabs(action func() int) int {
 			after[np.Tabs[i].ID] = true
 		}
 	}
-	for id := range before {
+	for id, tab := range before {
 		if !after[id] {
 			m.cancelRequest(id)
 			delete(m.runs, id)
+			delete(m.pendingDownload, id)
+			m.recordClosedTab(tab.ItemID, tab.CaseID)
 		}
 	}
 	m.resetRequestView()
@@ -1175,12 +1327,13 @@ func (m *model) send(reqItem *store.Item) {
 			return
 		}
 	}
+	sessionKey := m.cookieSessionKey(reqItem)
 	tab := m.ws.CurrentTab()
 	if tab != nil && tab.ItemID == reqItem.ID && tab.CaseID != "" {
 		if cs := reqItem.FindCase(tab.CaseID); cs != nil {
 			req := m.effectiveCaseRequest(reqItem, *cs)
 			m.applyURLPrefix(reqItem, &req)
-			m.startSend(tab.ID, req, cs.ID, cs.Name)
+			m.startSend(tab.ID, req, cs.ID, cs.Name, sessionKey)
 			return
 		}
 	}
@@ -1190,13 +1343,25 @@ func (m *model) send(reqItem *store.Item) {
 	}
 	req := m.effectiveRequest(reqItem)
 	m.applyURLPrefix(reqItem, &req)
-	m.startSend(id, req, "", "")
+	m.startSend(id, req, "", "", sessionKey)
 }
 
 // startSend runs the pre-operations and sends req for the tab id. caseID and
 // caseName are set when the request came from a saved interface case.
-func (m *model) startSend(id string, req store.Request, caseID, caseName string) {
-	if run := m.runs[id]; run != nil && run.sending {
+// cookieSessionKey identifies one in-memory cookie session: the interface's
+// module together with the active environment.
+func (m *model) cookieSessionKey(item *store.Item) string {
+	modID := ""
+	if item != nil {
+		if mod, _ := m.ws.FindItem(item.ID); mod != nil {
+			modID = mod.ID
+		}
+	}
+	return modID + "|" + m.ws.ActiveEnvID
+}
+
+func (m *model) startSend(id string, req store.Request, caseID, caseName, sessionKey string) {
+	if run := m.runs[id]; run != nil && (run.sending || run.streaming || run.wsConnecting || run.wsConnected) {
 		return
 	}
 	vars := newExecVars(m)
@@ -1218,21 +1383,32 @@ func (m *model) startSend(id string, req store.Request, caseID, caseName string)
 		m.toaster.Show("存在未定义变量", "已按原样发送："+strings.Join(names, "、"), ui.ToastWarning)
 	}
 	resolved := r.ResolveRequest(req)
+	m.attachPersistedCookies(&resolved)
 	settings := m.ws.Settings
+	switch req.RequestProtocol() {
+	case store.ProtocolSSE:
+		m.startSSE(id, req, resolved, settings, caseID, caseName, sessionKey)
+		return
+	case store.ProtocolWebSocket:
+		m.startWS(id, resolved, settings, sessionKey)
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancels[id] = cancel
 	m.runs[id] = &requestRun{sending: true, startedAt: time.Now(), caseID: caseID, caseName: caseName}
 	pc := &postContext{
 		postOps:  append([]store.PostOperation{}, req.PostOps...),
 		temp:     copyStringMap(vars.temp),
+		vault:    copyStringMap(vars.vault),
 		logs:     preLogs,
 		caseID:   caseID,
 		caseName: caseName,
 	}
-	client := m.client
+	client := m.clientFor(resolved, sessionKey)
 	go func() {
 		resp := client.Send(ctx, resolved, settings)
 		m.post(func() {
+			m.recordResponseCookies(&resp)
 			m.finishSend(id, req.Method, req.URL, resp, pc)
 		})
 	}()
@@ -1242,9 +1418,15 @@ func (m *model) cancelRequest(id string) {
 	if cancel, ok := m.cancels[id]; ok {
 		cancel()
 		delete(m.cancels, id)
-		if run := m.runs[id]; run != nil && run.sending {
+		if run := m.runs[id]; run != nil && (run.sending || run.streaming) {
 			run.canceling = true
 		}
+	}
+	if run := m.runs[id]; run != nil && run.wsConn != nil {
+		conn := run.wsConn
+		run.wsConn = nil
+		run.wsConnected = false
+		go func() { _ = conn.Close() }()
 	}
 }
 
@@ -1266,7 +1448,7 @@ func (m *model) finishSend(id, method, resolvedURL string, resp httpclient.Respo
 	run.resp = &r
 	run.pretty, run.prettyLanguage = "", "text"
 	run.bitmap, run.image = nil, nil
-	run.assertions, run.extracts, run.logs, run.scriptErrors = nil, nil, nil, nil
+	run.assertions, run.extracts, run.logs, run.scriptErrors, run.visualization = nil, nil, nil, nil, ""
 	m.prepareResponse(run)
 
 	if pc != nil {
@@ -1276,11 +1458,17 @@ func (m *model) finishSend(id, method, resolvedURL string, resp httpclient.Respo
 			if len(pc.temp) > 0 {
 				vars.temp = copyStringMap(pc.temp)
 			}
+			if len(pc.vault) > 0 {
+				vars.vault = copyStringMap(pc.vault)
+			}
 			assertions, extracts, logs, scriptErrors := m.runPostOps(pc.postOps, &resp, vars)
 			run.assertions = assertions
 			run.extracts = extracts
 			run.logs = append(run.logs, logs...)
 			run.scriptErrors = scriptErrors
+			if vars.visualization != "" {
+				run.visualization = vars.visualization
+			}
 			if vars.envDirty || vars.globDirty {
 				m.persist()
 			}
@@ -1306,6 +1494,7 @@ func (m *model) finishSend(id, method, resolvedURL string, resp httpclient.Respo
 	// not repaint by itself: wake the window so the response and its pretty
 	// view appear as soon as it arrives.
 	m.notify()
+	m.handlePendingDownload(id, run)
 }
 
 func (m *model) activeRun() *requestRun {
@@ -1466,48 +1655,7 @@ func (m *model) submitCurlDialog() {
 }
 
 func (m *model) openImportFiles() {
-	app.OpenFilesAsync(app.OpenFileOptions{
-		Title:   "导入 Postman / VivaAPI JSON",
-		Filters: []app.FileFilter{{Name: "JSON", Pattern: "*.json"}},
-	}, func(refs []app.FileRef, err error) {
-		if err != nil || len(refs) == 0 {
-			return
-		}
-		ref := refs[0]
-		ref.ReadAll(func(data []byte, rerr error) {
-			if rerr != nil {
-				msg := rerr.Error()
-				m.post(func() { m.toaster.Show("读取文件失败", msg, ui.ToastError) })
-				return
-			}
-			name := ref.Name()
-			m.post(func() { m.applyImport(data, name) })
-		})
-	})
-}
-
-func (m *model) applyImport(data []byte, filename string) {
-	var mods []store.Module
-	if mod, err := importer.ImportPostman(data); err == nil {
-		mods = []store.Module{mod}
-	} else if native, nerr := importer.ImportNative(data); nerr == nil {
-		mods = native
-	} else {
-		m.toaster.Show("导入失败", filename+" 不是有效的 Postman 或 VivaAPI JSON", ui.ToastError)
-		return
-	}
-	proj := m.ws.ActiveProject()
-	if proj == nil {
-		proj = m.ws.AddProject("默认项目")
-		m.ws.ActiveProjectID = proj.ID
-	}
-	proj.Modules = append(proj.Modules, mods...)
-	if len(mods) > 0 {
-		m.ws.ActiveModuleID = mods[0].ID
-		m.selectedFolder = ""
-	}
-	m.persist()
-	m.toaster.Show("导入成功", fmt.Sprintf("已导入 %d 个模块", len(mods)), ui.ToastSuccess)
+	m.openImportReviewFiles()
 }
 
 func (m *model) exportProjectByID(id string) {

@@ -2,6 +2,7 @@ package vivaapi
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -26,6 +27,10 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 	if req == nil {
 		return
 	}
+	// Keep the URL field visible: when the pane is narrower than the method,
+	// prefix, send and URL controls need, URL moves to its own line.
+	compact := m.requestPaneWidth() < 720
+	proto := req.RequestProtocol()
 	ui.Column().Fill().Children(func() {
 		if selectedCase != nil {
 			ui.Row().FillWidth().PadSides(8, 12, 4, 12).Gap(8).Items(ui.Center).Children(func() {
@@ -39,88 +44,193 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 				}
 			})
 		}
-		// URL row.
-		baseToken, baseName, baseRest, baseInherited := m.urlPrefixState(item, req)
+		// URL row: method, 前置URL, URL and send (preview lives in the send menu).
+		baseToken, _, _, baseInherited := m.urlPrefixState(item, req)
 		tabKey := m.activeTabKey()
 		if m.urlEditKey != tabKey || m.urlEditURL != req.URL || m.urlPrefix != baseToken || m.urlInherited != baseInherited {
 			m.urlEditKey = tabKey
 			m.urlEditURL = req.URL
 			m.urlPrefix = baseToken
 			m.urlInherited = baseInherited
-			m.urlEdit = baseRest
+			m.urlEdit = baseRest(item, req, m)
 		}
-		ui.Row().FillWidth().PadSides(10, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
-			methods := httpclient.Methods()
-			if req.Method != "" && !containsString(methods, req.Method) {
-				methods = append(append([]string{}, methods...), req.Method)
-			}
-			if req.Method == "" {
-				req.Method = "GET"
-			}
-			methodBefore := req.Method
-			if ui.Select(&req.Method, methods, nil).Width(104).Label("请求方法").Changed() || req.Method != methodBefore {
-				if _, remembered := m.ws.UI.ReqTabs[m.activeReqKey()]; !remembered {
-					m.reqTab = m.defaultReqTab()
+		methods := httpclient.Methods()
+		if req.Method != "" && !containsString(methods, req.Method) {
+			methods = append(append([]string{}, methods...), req.Method)
+		}
+		if req.Method == "" {
+			req.Method = "GET"
+		}
+		methodWidth := float32(104)
+		sendWidth := float32(88)
+		if compact {
+			methodWidth, sendWidth = 88, 72
+		}
+		if proto == store.ProtocolWebSocket {
+			methodWidth = 56
+		}
+		run := m.runs[m.activeTabKey()]
+		protocolAndMethod := func() {
+			m.protocolButton(theme, item, req)
+			if proto != store.ProtocolWebSocket {
+				methodBefore := req.Method
+				if ui.Select(&req.Method, methods, nil).Width(methodWidth).Label("请求方法").Changed() || req.Method != methodBefore {
+					if _, remembered := m.ws.UI.ReqTabs[m.activeReqKey()]; !remembered {
+						m.reqTab = m.defaultReqTab()
+					}
+					m.persist()
 				}
-				m.persist()
 			}
-			if baseToken != "" {
-				m.baseURLTag(theme, baseName)
+		}
+		prefixButton := func() {
+			if proto != store.ProtocolWebSocket {
+				m.urlPrefixButton(theme, item, req, compact, baseToken)
 			}
+		}
+		urlControl := func() {
 			urlPlaceholder := "输入请求 URL，或粘贴 cURL 命令"
-			if baseToken != "" {
+			if proto == store.ProtocolWebSocket {
+				urlPlaceholder = "输入 WebSocket 地址，例如 ws://localhost:8080/ws"
+			} else if baseToken != "" {
 				urlPlaceholder = "输入接口路径，例如 /users/1"
 			}
 			urlField := ui.TextField(&m.urlEdit, "URL", urlPlaceholder).Grow(1)
 			if urlField.Changed() {
 				if m.commitURLEdit(item, req) {
-					// The tag beside the field was declared before the field
-					// changed; repaint so it appears or disappears at once.
+					// The prefix button was declared before the field changed;
+					// repaint so it reflects the new address at once.
 					m.notify()
 				}
 			}
 			if urlField.Submitted() {
 				m.send(item)
 			}
-			run := m.runs[m.activeTabKey()]
-			if run != nil && run.sending {
-				label := "取消"
-				if run.canceling {
-					label = "取消中"
+		}
+		actions := func() {
+			switch proto {
+			case store.ProtocolWebSocket:
+				switch {
+				case run != nil && run.wsConnecting:
+					if ui.Button("连接中").Small().Outline().Disabled(true).Width(sendWidth).Clicked() {
+					}
+				case run != nil && run.wsConnected:
+					if ui.Button("断开").Danger().Width(sendWidth).Tooltip("断开 WebSocket 连接").Clicked() {
+						m.disconnectWS(m.activeTabKey())
+					}
+				default:
+					if ui.Button("连接").Primary().Width(sendWidth).Tooltip("建立 WebSocket 连接").Clicked() {
+						m.send(item)
+					}
 				}
-				if ui.Button(label).Danger().Width(88).Tooltip("取消请求 (Esc)").Clicked() {
-					m.cancelRequest(item.ID)
-				}
-			} else {
-				if ui.Button("发送").Primary().Width(88).Tooltip("发送 (" + shortcutLabel("↵") + ")").Clicked() {
-					m.send(item)
+			default:
+				if run != nil && (run.sending || run.streaming) {
+					label := "取消"
+					if run.streaming {
+						label = "断开"
+					}
+					if run.canceling {
+						label = "取消中"
+					}
+					style := ui.Button(label).Danger().Width(sendWidth)
+					tip := "取消请求 (Esc)"
+					if run.streaming {
+						tip = "断开事件流连接"
+					}
+					if style.Tooltip(tip).Clicked() {
+						m.cancelRequest(item.ID)
+					}
+				} else {
+					ui.Row().Height(32).Shrink(0).Radius(skin.Radius(6)).Background(theme.Primary).Items(ui.Center).Children(func() {
+						sendBtn := ui.ButtonBase("发送").Height(32).Width(sendWidth).Radius(skin.Radius(6)).
+							Hover(ui.Look{}.Background(theme.PrimaryForeground.WithAlpha(0.14))).
+							Focus(ui.Look{}.Ring(2, theme.Ring)).Items(ui.Center).Justify(ui.Center).
+							Tooltip("发送 (" + shortcutLabel("↵") + ")").Children(func() {
+							ui.Text("发送").FontSize(theme.Metrics.FontSizeM).Bold().Color(theme.PrimaryForeground)
+						})
+						if sendBtn.Clicked() {
+							m.send(item)
+						}
+						ui.Divider().Vertical().Height(18).Background(theme.PrimaryForeground.WithAlpha(0.25))
+						more := ui.ButtonBase("发送选项").Height(32).Width(28).Radius(skin.Radius(6)).
+							Hover(ui.Look{}.Background(theme.PrimaryForeground.WithAlpha(0.14))).
+							Focus(ui.Look{}.Ring(2, theme.Ring)).Tooltip("更多发送操作").Items(ui.Center).Justify(ui.Center).
+							Children(func() {
+								ui.Icon(chevronDownIcon).Size(12, 12).Color(theme.PrimaryForeground)
+							})
+						if more.Clicked() {
+							m.sendMenu = !m.sendMenu
+						}
+						ui.Menu(more, &m.sendMenu, func(menu *ui.MenuItems) {
+							if menu.Item("预览请求…").Clicked() {
+								m.sendMenu = false
+								m.previewOpen = true
+							}
+							menu.Separator()
+							if menu.Item("发送并下载…").Disabled(proto == store.ProtocolSSE).Clicked() {
+								m.sendMenu = false
+								m.sendAndDownload(item)
+							}
+						})
+					})
 				}
 			}
-		})
-		// Sub tabs.
-		ui.Row().PadX(8).Children(func() {
-			reqTabBefore := m.reqTab
-			ui.Tabs(&m.reqTab, []string{"编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作"}, nil).Line().FontSize(12).PadY(0).Gap(2)
-			if m.reqTab != reqTabBefore {
-				m.rememberReqTab()
-				m.persist()
+		}
+		if compact && proto != store.ProtocolWebSocket {
+			ui.Row().FillWidth().PadSides(10, 12, 6, 12).Gap(6).Items(ui.Center).Children(func() {
+				protocolAndMethod()
+				urlControl()
+			})
+			ui.Row().FillWidth().PadSides(10, 12, 6, 12).Gap(6).Items(ui.Center).Children(func() {
+				prefixButton()
+				ui.Spacer()
+				actions()
+			})
+		} else {
+			ui.Row().FillWidth().PadSides(10, 12, 10, 12).Gap(8).Items(ui.Center).Children(func() {
+				protocolAndMethod()
+				prefixButton()
+				urlControl()
+				actions()
+			})
+		}
+		if proto == store.ProtocolWebSocket {
+			wsTabs := []string{"消息", "请求头", "认证", "设置"}
+			if !oneOf(m.wsTab, "消息", "请求头", "认证", "设置") {
+				m.wsTab = "消息"
 			}
-		})
+			ui.Row().PadX(8).Children(func() {
+				ui.Tabs(&m.wsTab, wsTabs, nil).Line().FontSize(12).PadY(0).Gap(2)
+			})
+			ui.Divider()
+			ui.Column().Grow(1).FillWidth().Children(func() {
+				run := m.runs[m.activeTabKey()]
+				switch m.wsTab {
+				case "请求头":
+					m.headersTab(theme, req)
+				case "认证":
+					m.authTab(theme, item, req)
+				case "设置":
+					m.requestSettingsTab(theme, item, req)
+				default:
+					m.wsMessagesPanel(theme, run)
+				}
+			})
+			return
+		}
+		m.requestSectionTabs(theme, req)
 		ui.Divider()
 		ui.Column().Grow(1).FillWidth().Children(func() {
-			switch m.reqTab {
-			case "编辑":
-				m.editTab(theme, item, req, selectedCase)
+			switch normalizeReqTab(m.reqTab) {
 			case "请求头":
 				m.headersTab(theme, req)
 			case "请求体":
 				m.bodyTab(theme, item, req)
 			case "认证":
 				m.authTab(theme, item, req)
-			case "前置操作":
-				m.preOpsTab(theme, req)
-			case "后置操作":
-				m.postOpsTab(theme, req)
+			case "脚本":
+				m.scriptsTab(theme, req)
+			case "设置":
+				m.requestSettingsTab(theme, item, req)
 			default:
 				m.paramsTab(theme, req)
 			}
@@ -128,10 +238,218 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 	})
 }
 
+// baseRest returns the editable part of the request URL after its prefix.
+func baseRest(item *store.Item, req *store.Request, m *model) string {
+	_, _, rest, _ := m.urlPrefixState(item, req)
+	return rest
+}
+
 func containsString(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {
 			return true
+		}
+	}
+	return false
+}
+
+// requestPaneWidth estimates the width available to the request pane so the
+// URL row can tighten its controls when the pane is narrow.
+func (m *model) requestPaneWidth() float32 {
+	if m.reqLayout() == "horizontal" {
+		// The splitter clamps the request pane so the response keeps its
+		// minimum width; use that clamped width so controls never size for
+		// room the pane does not have.
+		mainW := float32(ui.PageBounds().Width) - 2*skin.IslandPad() - moduleColumnWidth - m.sideSplit.Pos - 2*skin.IslandGap()
+		maxW := mainW - skin.IslandGap() - 240
+		w := m.respWidthSplit.Pos
+		if w > maxW {
+			w = maxW
+		}
+		if w < 300 {
+			w = 300
+		}
+		return w
+	}
+	w := float32(ui.PageBounds().Width) - 2*skin.IslandPad() - moduleColumnWidth - m.sideSplit.Pos - 4*skin.IslandGap() - 4
+	if w < 240 {
+		w = 640
+	}
+	return w
+}
+
+// urlPrefixButton shows the effective URL prefix and opens a menu to choose
+// it (inherit, none, or a base URL variable), replacing the old 编辑 tab field.
+func (m *model) urlPrefixButton(theme gfx.Theme, item *store.Item, req *store.Request, compact bool, token string) {
+	mod, it := m.ws.FindItem(item.ID)
+	if mod == nil || it == nil {
+		return
+	}
+	_, name, _, _ := m.urlPrefixState(item, req)
+	label := "前置URL"
+	bg := theme.Muted.WithAlpha(0.4)
+	fg := theme.MutedForeground
+	tip := "选择模块前置URL（不使用 / 环境变量），作用于整个模块"
+	if token != "" && name != "" {
+		if value, ok := m.resolverWithVars(nil).Lookup(name); ok && strings.TrimSpace(value) != "" {
+			label = strings.TrimSpace(value)
+			bg = m.accentSoft(0.12)
+			fg = m.accentText()
+			tip = "模块前置URL {{" + name + "}} → " + label + "（点击切换）"
+		} else {
+			label = "{{" + name + "}}"
+			bg = theme.Warning.WithAlpha(0.14)
+			fg = theme.Warning
+			tip = "模块前置URL {{" + name + "}} 未配置，点击切换"
+		}
+	}
+	maxW := float32(180)
+	if compact {
+		maxW = m.requestPaneWidth() - 220
+		if maxW < 64 {
+			maxW = 64
+		}
+		if maxW > 220 {
+			maxW = 220
+		}
+	}
+	btn := ui.ButtonBase("前置URL").Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(4).Radius(skin.Radius(6)).
+		Background(bg).Hover(ui.Look{}.Background(theme.Hover)).Tooltip(tip).Children(func() {
+		ui.Text(label).FontSize(12).Mono().Color(fg).MaxWidth(maxW).Ellipsis()
+		ui.Icon(chevronDownIcon).Size(12, 12).Color(fg)
+	})
+	if btn.Clicked() {
+		m.urlPrefixMenu = !m.urlPrefixMenu
+	}
+	ui.Menu(btn, &m.urlPrefixMenu, func(menu *ui.MenuItems) {
+		menu.Label("模块前置URL · " + mod.Name)
+		current := mod.URLPrefix
+		if current == store.URLPrefixInherit {
+			current = ""
+		}
+		choices, labelOf := m.urlPrefixChoices(false, current)
+		for _, choice := range choices {
+			val := choice
+			checked := current == val || (current == "" && val == store.URLPrefixNone)
+			if menu.Item(labelOf(val)).Checked(checked).Clicked() {
+				mod.URLPrefix = val
+				it.URLPrefix = store.URLPrefixInherit
+				m.urlPrefixMenu = false
+				m.urlEditKey = ""
+				m.persist()
+				m.notify()
+			}
+		}
+	})
+}
+
+// requestSectionTabs draws the Reva-style request sections with enabled
+// counts on 参数/请求头 and a dot on sections that carry content.
+func (m *model) requestSectionTabs(theme gfx.Theme, req *store.Request) {
+	type section struct {
+		name  string
+		count int
+		dot   bool
+	}
+	countRows := func(rows []store.KV) int {
+		n := 0
+		for _, kv := range rows {
+			if kv.Enabled && kv.Key != "" {
+				n++
+			}
+		}
+		return n
+	}
+	hasScripts := false
+	for _, op := range req.PreOps {
+		if op.Enabled {
+			hasScripts = true
+			break
+		}
+	}
+	for _, op := range req.PostOps {
+		if op.Enabled {
+			hasScripts = true
+			break
+		}
+	}
+	opts := req.Options()
+	hasSettings := opts.TimeoutMs != 0 || opts.FollowRedirects != "" || opts.VerifyTLS != "" ||
+		opts.ProxyURL != "" || opts.NoProxy != "" || opts.CookieSession
+	sections := []section{
+		{name: "参数", count: countRows(req.Params)},
+		{name: "请求头", count: countRows(req.Headers)},
+		{name: "请求体", dot: requestHasBody(req)},
+		{name: "认证"},
+		{name: "脚本", dot: hasScripts},
+		{name: "设置", dot: hasSettings},
+	}
+	ui.Row().FocusGroup(ui.FocusHorizontal).PadX(4).Children(func() {
+		for _, sec := range sections {
+			sec := sec
+			active := normalizeReqTab(m.reqTab) == sec.name ||
+				(sec.name == "参数" && normalizeReqTab(m.reqTab) == "")
+			ui.Key("req-section-" + sec.name)
+			// The visible caption stays 设置; its accessible name avoids the
+			// top bar's 设置 button.
+			accessible := sec.name
+			if sec.name == "设置" {
+				accessible = "请求设置"
+			}
+			fg := theme.MutedForeground
+			if active {
+				fg = theme.Foreground
+			}
+			accent := m.accentText()
+			btn := ui.ButtonBase(accessible).Height(32).Shrink(0).PadSides(0, 10, 0, 10).Gap(5).
+				Transition().Hover(ui.Look{}.Background(theme.Hover)).
+				Focus(ui.Look{}.Ring(2, theme.Ring)).Children(func() {
+				if active {
+					ui.Text(sec.name).FontSize(12).Color(fg).Bold()
+				} else {
+					ui.Text(sec.name).FontSize(12).Color(fg)
+				}
+				if sec.count > 0 {
+					ui.Row().Height(16).MinWidth(16).PadSides(0, 4, 0, 4).Radius(8).Items(ui.Center).Justify(ui.Center).
+						Background(theme.Muted).Children(func() {
+						ui.Text(strconv.Itoa(sec.count)).FontSize(9).Color(theme.MutedForeground)
+					})
+				}
+				if sec.dot {
+					ui.Row().Size(6, 6).Radius(3).Background(accent)
+				}
+			})
+			if active {
+				btn = btn.DrawOver(func(d *ui.DrawContext) {
+					r := d.Rect
+					d.Canvas.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.Height - 2, Width: r.Width - 12, Height: 2}, accent)
+				})
+			}
+			if btn.Clicked() && !active {
+				m.reqTab = sec.name
+				m.rememberReqTab()
+				m.persist()
+			}
+		}
+	})
+}
+
+// requestHasBody reports whether the request carries any body content, used
+// for the dot on the 请求体 section.
+func requestHasBody(req *store.Request) bool {
+	if req == nil {
+		return false
+	}
+	switch req.Body.Type {
+	case store.BodyJSON, store.BodyText, store.BodyXML, store.BodyHTML:
+		return strings.TrimSpace(req.Body.Raw) != ""
+	case store.BodyBinary:
+		return strings.TrimSpace(req.Body.File) != ""
+	case store.BodyForm, store.BodyMultipart:
+		for _, kv := range req.Body.Form {
+			if kv.Enabled && kv.Key != "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -154,29 +472,6 @@ func splitBaseURLPrefix(raw string) (token, name, rest string) {
 		return "", "", raw
 	}
 	return s[:end+2], name, strings.TrimSpace(s[end+2:])
-}
-
-// baseURLTag shows the resolved value of a base URL variable as a tag beside
-// the URL field, so the address is readable without opening the environment.
-func (m *model) baseURLTag(theme gfx.Theme, name string) {
-	value, ok := m.resolverWithVars(nil).Lookup(name)
-	value = strings.TrimSpace(value)
-	label := value
-	bg := m.accentSoft(0.12)
-	fg := m.accentText()
-	tip := "前置URL {{" + name + "}}"
-	if !ok || label == "" {
-		label = "{{" + name + "}} 未配置"
-		bg = theme.Warning.WithAlpha(0.14)
-		fg = theme.Warning
-		tip = "未找到前置URL变量 {{" + name + "}}，请在环境中配置"
-	} else {
-		tip += " → " + value
-	}
-	ui.Row().Height(32).Shrink(0).PadSides(0, 8, 0, 8).Radius(skin.Radius(6)).Items(ui.Center).
-		Background(bg).Hit(ui.ID(), "前置URL "+name).Tooltip(tip).Children(func() {
-		ui.Text(label).FontSize(12).Mono().Color(fg)
-	})
 }
 
 func (m *model) paramsTab(theme gfx.Theme, req *store.Request) {
@@ -276,19 +571,20 @@ func (m *model) kvKeyWidth(kvs []store.KV, opts kvOpts) float32 {
 			w = cw
 		}
 	}
-	fixed := float32(26 + 38 + 40 + 16)
-	cols := 4
+	// Fixed columns: 启用 26, 类型 96, 保密 38, 删除 44, gaps 8 each,
+	// plus the pane's border and inner padding.
+	fixed := float32(26 + 38 + 44 + 16 + 2 + 24)
+	gaps := 4
 	if opts.showType {
 		fixed += 96
-		cols++
+		gaps++
 	}
 	if opts.allowFile {
 		fixed += 38
-		cols++
+		gaps++
 	}
-	fixed += float32(cols-1) * 8
-	room := float32(ui.PageBounds().Width) - moduleColumnWidth - m.sideSplit.Pos -
-		2*skin.IslandPad() - 2*skin.IslandGap() - 48 - fixed - 140
+	fixed += float32(gaps) * 8
+	room := m.requestPaneWidth() - fixed - 120
 	if room < 110 {
 		room = 110
 	}
@@ -301,24 +597,33 @@ func (m *model) kvKeyWidth(kvs []store.KV, opts kvOpts) float32 {
 	return w
 }
 
+// kvNarrow reports whether the key/value table is too narrow for one row of
+// columns; the value field then takes a line of its own so it stays visible.
+func (m *model) kvNarrow() bool {
+	return m.requestPaneWidth() < 560
+}
+
 func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 	keyWidth := m.kvKeyWidth(*kvs, opts)
+	narrow := m.kvNarrow()
 	ui.Column().Gap(2).Children(func() {
 		// Column headings, aligned with the data rows below.
 		muted := theme.MutedForeground
-		ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 8, 6, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(skin.Radius(4)).Children(func() {
-			ui.Text("启用").FontSize(10).Color(muted).Width(26).TextCenter()
-			if opts.showType {
-				ui.Text("类型").FontSize(11).Color(muted).Width(96)
-			}
-			ui.Text(opts.prefix + "名").FontSize(11).Color(muted).Width(keyWidth)
-			ui.Text(opts.prefix + "值").FontSize(11).Color(muted).Grow(1)
-			ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
-			if opts.allowFile {
-				ui.Text("文件").FontSize(11).Color(muted).Width(38).TextCenter()
-			}
-			ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
-		})
+		if !narrow {
+			ui.Row().FillWidth().Gap(8).Items(ui.Center).PadSides(6, 8, 6, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(skin.Radius(4)).Children(func() {
+				ui.Text("启用").FontSize(10).Color(muted).Width(26).TextCenter()
+				if opts.showType {
+					ui.Text("类型").FontSize(11).Color(muted).Width(96)
+				}
+				ui.Text(opts.prefix + "名").FontSize(11).Color(muted).Width(keyWidth)
+				ui.Text(opts.prefix + "值").FontSize(11).Color(muted).Grow(1)
+				ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
+				if opts.allowFile {
+					ui.Text("文件").FontSize(11).Color(muted).Width(38).TextCenter()
+				}
+				ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
+			})
+		}
 		if len(*kvs) == 0 {
 			ui.Row().FillWidth().PadSides(10, 8, 10, 8).Children(func() {
 				ui.Text("暂无条目，点击下方按钮添加").FontSize(12).Muted()
@@ -332,27 +637,42 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			if i%2 == 1 {
 				rowBg = theme.Muted.WithAlpha(0.28)
 			}
-			ui.Row().FillWidth().Height(40).Gap(8).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
-				changed := false
+			changed := false
+			valueChanged := false
+			enabled := func() {
 				ui.Row().Width(26).Justify(ui.Center).Children(func() {
 					if toggleCheck(theme, kv.Enabled, opts.prefix+"启用").Tooltip("启用这一行").Clicked() {
 						kv.Enabled = !kv.Enabled
 						changed = true
 					}
 				})
-				if opts.showType {
-					if kv.Type == "" {
-						kv.Type = store.ParamString
-					}
-					typeSel := ui.Select(&kv.Type, paramTypes, paramTypeLabel).Width(96).Label(opts.prefix + "类型")
-					if typeSel.Changed() {
-						if kv.Type == store.ParamBoolean && kv.Value != "true" && kv.Value != "false" {
-							kv.Value = "true"
-						}
-						changed = true
-					}
+			}
+			typeControl := func() {
+				if !opts.showType {
+					return
 				}
-				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Width(keyWidth).Small()
+				if kv.Type == "" {
+					kv.Type = store.ParamString
+				}
+				width := float32(96)
+				if narrow {
+					width = 84
+				}
+				typeSel := ui.Select(&kv.Type, paramTypes, paramTypeLabel).Width(width).Label(opts.prefix + "类型")
+				if typeSel.Changed() {
+					if kv.Type == store.ParamBoolean && kv.Value != "true" && kv.Value != "false" {
+						kv.Value = "true"
+					}
+					changed = true
+				}
+			}
+			keyControl := func() {
+				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Small()
+				if narrow {
+					keyField = keyField.Grow(1)
+				} else {
+					keyField = keyField.Width(keyWidth)
+				}
 				if len(opts.keyChoices) > 0 {
 					menuPtr := m.kvMenuPtr(kvID)
 					keyField = keyField.Action(chevronDownIcon, "选择常用"+opts.prefix)
@@ -371,7 +691,11 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 						}
 					})
 				}
-				valueChanged := false
+				if keyField.Changed() {
+					changed = true
+				}
+			}
+			valueControl := func() {
 				ui.Row().Grow(1).Gap(4).Items(ui.Center).Children(func() {
 					if opts.showType && kv.Type == store.ParamBoolean {
 						valSel := ui.Select(&kv.Value, []string{"true", "false"}, nil).Width(110).Label(opts.prefix + "值")
@@ -404,19 +728,22 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 						}
 					}
 				})
-				if keyField.Changed() || valueChanged {
-					changed = true
-				}
+			}
+			secretControl := func() {
 				if toggleChip(theme, kv.Secret, opts.prefix+"保密", "保密").Tooltip("值存入系统钥匙串，不写入工作区文件").Clicked() {
 					kv.Secret = !kv.Secret
 					changed = true
 				}
+			}
+			fileControl := func() {
 				if opts.allowFile {
 					if toggleChip(theme, kv.IsFile, opts.prefix+"文件", "文件").Tooltip("把这一行的值作为上传文件路径").Clicked() {
 						kv.IsFile = !kv.IsFile
 						changed = true
 					}
 				}
+			}
+			removeControl := func() {
 				m.deleteButton("kv:"+kvID, "删除这一行", func() {
 					removeKVByID(kvs, kvID)
 					if opts.onChange != nil {
@@ -424,13 +751,46 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 					}
 					m.persist()
 				})
+			}
+			finish := func() {
+				if valueChanged {
+					changed = true
+				}
 				if changed {
 					if opts.onChange != nil {
 						opts.onChange()
 					}
 					m.persist()
 				}
-			})
+			}
+			if narrow {
+				// Two lines: the value field gets a full-width line of its
+				// own instead of collapsing to zero beside the other columns.
+				ui.Column().FillWidth().Gap(4).PadSides(4, 8, 4, 8).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
+					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						enabled()
+						typeControl()
+						keyControl()
+						removeControl()
+					})
+					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+						valueControl()
+						secretControl()
+						fileControl()
+					})
+				})
+			} else {
+				ui.Row().FillWidth().Height(40).Gap(8).Items(ui.Center).PadSides(4, 8, 4, 8).Radius(skin.Radius(6)).Background(rowBg).Children(func() {
+					enabled()
+					typeControl()
+					keyControl()
+					valueControl()
+					secretControl()
+					fileControl()
+					removeControl()
+				})
+			}
+			finish()
 		}
 		ui.Row().PadSides(6, 4, 0, 4).Children(func() {
 			if ui.Button(opts.addLabel).Small().Ghost().Clicked() {
@@ -446,54 +806,6 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 				}
 				m.persist()
 			}
-		})
-	})
-}
-
-// editTab edits the interface's basic details: its name and request URL.
-func (m *model) editTab(theme gfx.Theme, item *store.Item, req *store.Request, selectedCase *store.Case) {
-	ui.Scroll().Grow(1).PadSides(10, 12, 12, 12).Children(func() {
-		ui.Column().Gap(14).Children(func() {
-			ui.Column().Gap(5).Children(func() {
-				ui.Text("接口名称").FontSize(12).Color(theme.MutedForeground)
-				nameField := ui.TextField(&item.Name, "接口名称", "输入接口名称").FillWidth()
-				if nameField.Changed() {
-					m.persist()
-				}
-			})
-			ui.Column().Gap(5).Children(func() {
-				ui.Text("接口地址").FontSize(12).Color(theme.MutedForeground)
-				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-					token, name, _, _ := m.urlPrefixState(item, req)
-					if token != "" {
-						m.baseURLTag(theme, name)
-					}
-					placeholder := "输入请求地址，支持 {{变量}}"
-					if token != "" {
-						placeholder = "输入接口路径，例如 /users/1"
-					}
-					urlField := ui.TextField(&m.urlEdit, "接口地址", placeholder).Grow(1)
-					if urlField.Changed() {
-						if m.commitURLEdit(item, req) {
-							m.notify()
-						}
-					}
-				})
-				if mod, it := m.ws.FindItem(item.ID); mod != nil && it != nil {
-					m.urlPrefixSummary(theme, mod, it)
-				}
-			})
-			if mod, it := m.ws.FindItem(item.ID); mod != nil && it != nil {
-				m.urlPrefixSelector(theme, mod, it, "前置URL", func() {
-					m.urlEditKey = ""
-					m.persist()
-					m.notify()
-				})
-			}
-			if selectedCase != nil {
-				ui.Text("当前是用例「" + selectedCase.Name + "」标签，地址修改只保存到该用例，接口本身不变。").FontSize(12).Muted()
-			}
-			ui.Text("修改立即生效；地址中的 {{变量}} 会在发送时按当前环境或全局变量解析。").FontSize(12).Color(theme.MutedForeground)
 		})
 	})
 }
@@ -790,7 +1102,7 @@ func (m *model) urlPrefixSummary(theme gfx.Theme, mod *store.Module, item *store
 
 var bodyTypes = []string{
 	store.BodyNone, store.BodyJSON, store.BodyText, store.BodyXML,
-	store.BodyHTML, store.BodyForm, store.BodyMultipart, store.BodyBinary,
+	store.BodyHTML, store.BodyForm, store.BodyMultipart, store.BodyBinary, store.BodyGraphQL,
 }
 
 func bodyTypeLabel(t string) string {
@@ -811,6 +1123,8 @@ func bodyTypeLabel(t string) string {
 		return "表单 (form-data)"
 	case store.BodyBinary:
 		return "二进制文件"
+	case store.BodyGraphQL:
+		return "GraphQL"
 	default:
 		return t
 	}
@@ -854,6 +1168,10 @@ func (m *model) bodyTab(theme gfx.Theme, item *store.Item, req *store.Request) {
 				ui.Text(pathText).FontSize(12).Muted().Grow(1).Ellipsis()
 				if ui.Button("选择文件").Small().Outline().Clicked() {
 					m.pickBinaryFile(item.ID)
+				}
+			case store.BodyGraphQL:
+				if ui.Button("加载 Schema").Small().Outline().Tooltip("通过当前地址、变量与认证自省获取 GraphQL Schema").Clicked() {
+					m.openGraphQLSchema(item, req)
 				}
 			}
 		})
@@ -899,6 +1217,23 @@ func (m *model) bodyTab(theme gfx.Theme, item *store.Item, req *store.Request) {
 				} else {
 					ui.Text("将以 application/octet-stream 上传：" + req.Body.File).Muted()
 				}
+			})
+		case store.BodyGraphQL:
+			ui.Scroll().Grow(1).FillWidth().Children(func() {
+				ui.Column().Gap(8).FillWidth().Children(func() {
+					ui.Column().Gap(4).FillWidth().Children(func() {
+						ui.Text("Query").FontSize(12).Bold()
+						if ui.TextArea(&req.Body.Query, "GraphQL Query", "query {\n  …\n}").Height(150).Changed() {
+							m.persist()
+						}
+					})
+					ui.Column().Gap(4).FillWidth().Children(func() {
+						ui.Text("Variables (JSON)").FontSize(12).Bold()
+						if ui.TextArea(&req.Body.Variables, "GraphQL Variables", `{"id": 1}`).Height(90).Changed() {
+							m.persist()
+						}
+					})
+				})
 			})
 		}
 	})
@@ -967,6 +1302,12 @@ func (m *model) bodyEditorView(req *store.Request, item *store.Item, theme gfx.T
 	editorView := codeeditor.View("请求体编辑器", m.bodyEditor).
 		HitWith(editorID, "请求体编辑器", gfx.HitOptions{Role: gfx.RoleGroup, Cursor: gfx.PointerCursorText, Presentational: true})
 	editorView.Grow(1).FillWidth()
+	if editorView.Shortcut(ui.Primary, "f") {
+		if !m.openResponseFind() {
+			m.focusSeq++
+			m.ifaceFocusReq = m.focusSeq
+		}
+	}
 	if m.bodyDoc != nil {
 		cur := m.bodyDoc.String()
 		if cur != req.Body.Raw {

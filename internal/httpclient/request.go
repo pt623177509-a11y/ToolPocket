@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -52,6 +53,43 @@ type Response struct {
 	Truncated   bool
 	Error       string
 	Actual      *ActualRequest
+
+	// Timeline holds the timed stages of the send (DNS, connect, TLS, waiting
+	// for the response and reading the body), measured from the request start.
+	Timeline []ResponsePhase
+	// Hops is the redirect chain in order; the response shown is the last hop.
+	Hops []ResponseHop
+	// Connection details of the final hop.
+	HTTPVersion   string
+	RemoteAddr    string
+	TLSVersion    string
+	TLSCipher     string
+	TLSServerName string
+	TLSVerified   bool
+	ReusedConn    bool
+	// Effective send options used for this response.
+	FollowRedirects bool
+	VerifyTLS       bool
+	Proxy           string
+}
+
+// ResponsePhase is one timed stage of a send, measured from the request start.
+type ResponsePhase struct {
+	Name     string
+	Start    time.Duration
+	Duration time.Duration
+}
+
+// ResponseHop is one HTTP exchange of a send: an intermediate redirect or the
+// final request.
+type ResponseHop struct {
+	Method          string
+	URL             string
+	Status          string
+	StatusCode      int
+	RequestHeaders  [][2]string
+	ResponseHeaders [][2]string
+	Duration        time.Duration
 }
 
 // ResponseCookie is one cookie the server set.
@@ -65,9 +103,18 @@ type ResponseCookie struct {
 	HTTPOnly bool
 }
 
-// Client keeps the cookie jar across requests.
+// TLSCert is one per-host client certificate used for mTLS.
+type TLSCert struct {
+	Host    string
+	CertPEM string
+	KeyPEM  string
+}
+
+// Client keeps the cookie jar across requests and optional client
+// certificates for mTLS.
 type Client struct {
-	jar http.CookieJar
+	jar   http.CookieJar
+	certs []TLSCert
 }
 
 // NewClient returns a client with an empty cookie jar.
@@ -75,6 +122,20 @@ func NewClient() *Client {
 	jar, _ := cookiejar.New(nil)
 	// CookieJar never fails with nil options.
 	return &Client{jar: jar}
+}
+
+// WithCerts returns a copy of the client that presents the given per-host
+// client certificates during the TLS handshake.
+func (c *Client) WithCerts(certs []TLSCert) *Client {
+	if len(certs) == 0 {
+		return c
+	}
+	var cp Client
+	if c != nil {
+		cp = *c
+	}
+	cp.certs = certs
+	return &cp
 }
 
 // ClearCookies forgets every stored cookie.
@@ -86,6 +147,10 @@ func (c *Client) ClearCookies() {
 // BuildRequest turns a resolved request specification into an *http.Request
 // and the client options derived from settings.
 func BuildRequest(ctx context.Context, req store.Request, settings store.Settings) (*http.Request, *http.Client, error) {
+	return buildRequest(ctx, req, settings, nil)
+}
+
+func buildRequest(ctx context.Context, req store.Request, settings store.Settings, certs []TLSCert) (*http.Request, *http.Client, error) {
 	target, err := normalizeURL(req.URL)
 	if err != nil {
 		return nil, nil, err
@@ -109,6 +174,13 @@ func BuildRequest(ctx context.Context, req store.Request, settings store.Setting
 		}
 		body = strings.NewReader(values.Encode())
 		contentType = "application/x-www-form-urlencoded"
+	case store.BodyGraphQL:
+		payload, err := GraphQLPayload(req.Body.Query, req.Body.Variables)
+		if err != nil {
+			return nil, nil, err
+		}
+		body = bytes.NewReader(payload)
+		contentType = "application/json"
 	case store.BodyMultipart:
 		var buf bytes.Buffer
 		writer := multipart.NewWriter(&buf)
@@ -224,52 +296,269 @@ func BuildRequest(ctx context.Context, req store.Request, settings store.Setting
 	}
 
 	transport := &http.Transport{}
+	var proxy func(*http.Request) (*url.URL, error)
 	if settings.UseSystemProxy {
-		transport.Proxy = http.ProxyFromEnvironment
+		proxy = http.ProxyFromEnvironment
 	}
-	if settings.SkipTLSVerify {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // user opted in
+	if raw := strings.TrimSpace(req.Options().ProxyURL); raw != "" {
+		switch strings.ToLower(raw) {
+		case "direct", "none":
+			proxy = nil
+		default:
+			proxyURL, err := url.Parse(raw)
+			if err != nil || proxyURL.Host == "" || (proxyURL.Scheme != "http" && proxyURL.Scheme != "https") {
+				return nil, nil, fmt.Errorf("代理地址无效 %q（请填写 http(s):// 地址，或 direct 直连）", raw)
+			}
+			proxy = proxyFromURL(proxyURL, req.Options().NoProxy)
+		}
 	}
+	transport.Proxy = proxy
+	verifyTLS := !settings.SkipTLSVerify
+	switch req.Options().VerifyTLS {
+	case store.OptionOn:
+		verifyTLS = true
+	case store.OptionOff:
+		verifyTLS = false
+	}
+	tlsConfig := &tls.Config{InsecureSkipVerify: !verifyTLS} //nolint:gosec // user opted in
+	host := ""
+	if u, err := url.Parse(target); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	for _, cert := range certs {
+		if !certMatchesHost(cert.Host, host) {
+			continue
+		}
+		pair, err := tls.X509KeyPair([]byte(cert.CertPEM), []byte(cert.KeyPEM))
+		if err != nil {
+			return nil, nil, fmt.Errorf("加载主机 %s 的客户端证书失败: %w", cert.Host, err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{pair}
+		break
+	}
+	transport.TLSClientConfig = tlsConfig
 	client := &http.Client{Transport: transport}
-	if !settings.FollowRedirects {
+	followRedirects := settings.FollowRedirects
+	switch req.Options().FollowRedirects {
+	case store.OptionOn:
+		followRedirects = true
+	case store.OptionOff:
+		followRedirects = false
+	}
+	apiKeyHeader := ""
+	if req.Auth.Type == store.AuthAPIKey && req.Auth.Key != "" && req.Auth.In != "query" {
+		apiKeyHeader = req.Auth.Key
+	}
+	if !followRedirects {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
+		}
+	} else {
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && !sameOrigin(via[len(via)-1].URL, next.URL) {
+				// Never forward credentials to another origin.
+				next.Header.Del("Authorization")
+				if apiKeyHeader != "" {
+					next.Header.Del(apiKeyHeader)
+				}
+			}
+			return nil
 		}
 	}
 	return httpReq, client, nil
 }
 
+// certMatchesHost reports whether a configured certificate host applies to
+// the request host: exact host, a leading-dot or plain domain suffix, or "*".
+func certMatchesHost(pattern, host string) bool {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	if p == "" || host == "" {
+		return false
+	}
+	if p == "*" {
+		return true
+	}
+	p = strings.TrimPrefix(p, ".")
+	return host == p || strings.HasSuffix(host, "."+p)
+}
+
+// sameOrigin reports whether two URLs share scheme, host and port.
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return port(a) == port(b)
+}
+
+// proxyFromURL routes requests through proxy except the hosts listed in
+// noProxy (comma separated; "*" bypasses everything, a leading dot or plain
+// domain matches subdomains, host:port matches that exact port).
+func proxyFromURL(proxy *url.URL, noProxy string) func(*http.Request) (*url.URL, error) {
+	var entries []string
+	for _, item := range strings.Split(noProxy, ",") {
+		if item = strings.ToLower(strings.TrimSpace(item)); item != "" {
+			entries = append(entries, item)
+		}
+	}
+	return func(r *http.Request) (*url.URL, error) {
+		if r == nil || r.URL == nil {
+			return proxy, nil
+		}
+		host := strings.ToLower(r.URL.Hostname())
+		port := r.URL.Port()
+		for _, entry := range entries {
+			if entry == "*" {
+				return nil, nil
+			}
+			if h, p, ok := strings.Cut(entry, ":"); ok && p != "" {
+				if strings.TrimPrefix(h, ".") == host && p == port {
+					return nil, nil
+				}
+				continue
+			}
+			entry = strings.TrimPrefix(entry, ".")
+			if host == entry || strings.HasSuffix(host, "."+entry) {
+				return nil, nil
+			}
+		}
+		return proxy, nil
+	}
+}
+
 // Send runs one request. The caller's ctx controls cancellation; the settings'
 // timeout is applied on top.
 func (c *Client) Send(ctx context.Context, req store.Request, settings store.Settings) Response {
-	timeout := settings.TimeoutSeconds
-	if timeout < 1 {
-		timeout = store.DefaultSettings().TimeoutSeconds
+	var timeout time.Duration
+	if ms := req.Options().TimeoutMs; ms > 0 {
+		timeout = time.Duration(ms) * time.Millisecond
+	} else {
+		seconds := settings.TimeoutSeconds
+		if seconds < 1 {
+			seconds = store.DefaultSettings().TimeoutSeconds
+		}
+		timeout = time.Duration(seconds) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	start := time.Now()
 	resp := Response{}
-	httpReq, client, err := BuildRequest(ctx, req, settings)
+	var certs []TLSCert
+	if c != nil {
+		certs = c.certs
+	}
+	httpReq, client, err := buildRequest(ctx, req, settings, certs)
 	if err != nil {
 		resp.Duration = time.Since(start)
 		resp.Error = err.Error()
 		return resp
 	}
 	resp.Actual = captureActual(httpReq, req)
-	if c != nil && c.jar != nil {
+	if req.Options().CookieSession && c != nil && c.jar != nil {
 		client.Jar = c.jar
 	}
+
+	// Trace the final connection and redirect chain.
+	var dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, wroteAt, firstByte time.Time
+	var gotConn httptrace.GotConnInfo
+	trace := &httptrace.ClientTrace{
+		DNSStart: func(httptrace.DNSStartInfo) {
+			if dnsStart.IsZero() {
+				dnsStart = time.Now()
+			}
+		},
+		DNSDone: func(httptrace.DNSDoneInfo) { dnsDone = time.Now() },
+		ConnectStart: func(string, string) {
+			if connStart.IsZero() {
+				connStart = time.Now()
+			}
+		},
+		ConnectDone: func(string, string, error) { connDone = time.Now() },
+		TLSHandshakeStart: func() {
+			if tlsStart.IsZero() {
+				tlsStart = time.Now()
+			}
+		},
+		TLSHandshakeDone: func(tls.ConnectionState, error) { tlsDone = time.Now() },
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			if wroteAt.IsZero() {
+				wroteAt = time.Now()
+			}
+		},
+		GotFirstResponseByte: func() {
+			if firstByte.IsZero() {
+				firstByte = time.Now()
+			}
+		},
+		GotConn: func(info httptrace.GotConnInfo) { gotConn = info },
+	}
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), trace))
+
+	var hops []ResponseHop
+	hopStart := start
+	prevRedirect := client.CheckRedirect
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if prevRedirect != nil {
+			if err := prevRedirect(next, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		var method string
+		var reqHeaders [][2]string
+		if len(via) > 0 {
+			last := via[len(via)-1]
+			method = last.Method
+			reqHeaders = flattenHeaders(last.Header)
+		}
+		if next.Response != nil {
+			hop := ResponseHop{
+				Method:          method,
+				Status:          next.Response.Status,
+				StatusCode:      next.Response.StatusCode,
+				RequestHeaders:  reqHeaders,
+				ResponseHeaders: flattenHeaders(next.Response.Header),
+				Duration:        time.Since(hopStart),
+			}
+			if next.Response.Request != nil && next.Response.Request.URL != nil {
+				hop.URL = next.Response.Request.URL.String()
+			}
+			hops = append(hops, hop)
+		}
+		hopStart = time.Now()
+		return nil
+	}
+
 	httpResp, err := client.Do(httpReq)
+	headersAt := time.Now()
 	if err != nil {
 		resp.Duration = time.Since(start)
 		resp.Error = describeError(ctx, err)
+		resp.Hops = hops
+		resp.Timeline = buildTimeline(start, headersAt, dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, wroteAt, firstByte)
+		fillConnectionInfo(&resp, gotConn, httpReq, req, settings)
 		return resp
 	}
 	defer httpResp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(httpResp.Body, MaxBodyBytes+1))
-	resp.Duration = time.Since(start)
+	end := time.Now()
+	resp.Duration = end.Sub(start)
 	if len(data) > MaxBodyBytes {
 		resp.Truncated = true
 		data = data[:MaxBodyBytes]
@@ -284,14 +573,7 @@ func (c *Client) Send(ctx context.Context, req store.Request, settings store.Set
 	resp.Body = data
 	resp.Size = len(data)
 	resp.ContentType = httpResp.Header.Get("Content-Type")
-	keys := make([]string, 0, len(httpResp.Header))
-	for k := range httpResp.Header {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		resp.Headers = append(resp.Headers, [2]string{k, strings.Join(httpResp.Header[k], ", ")})
-	}
+	resp.Headers = flattenHeaders(httpResp.Header)
 	for _, ck := range httpResp.Cookies() {
 		rc := ResponseCookie{Name: ck.Name, Value: ck.Value, Domain: ck.Domain, Path: ck.Path, Secure: ck.Secure, HTTPOnly: ck.HttpOnly}
 		if !ck.Expires.IsZero() {
@@ -299,7 +581,134 @@ func (c *Client) Send(ctx context.Context, req store.Request, settings store.Set
 		}
 		resp.Cookies = append(resp.Cookies, rc)
 	}
+	resp.HTTPVersion = httpResp.Proto
+	finalReq := httpResp.Request
+	if finalReq == nil {
+		finalReq = httpReq
+	}
+	finalHop := ResponseHop{
+		Method:          finalReq.Method,
+		Status:          httpResp.Status,
+		StatusCode:      httpResp.StatusCode,
+		RequestHeaders:  flattenHeaders(finalReq.Header),
+		ResponseHeaders: resp.Headers,
+		Duration:        headersAt.Sub(hopStart),
+	}
+	if finalReq.URL != nil {
+		finalHop.URL = finalReq.URL.String()
+	}
+	hops = append(hops, finalHop)
+	resp.Hops = hops
+	resp.Timeline = buildTimeline(start, end, dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, wroteAt, firstByte)
+	fillConnectionInfo(&resp, gotConn, finalReq, req, settings)
 	return resp
+}
+
+// flattenHeaders turns a header map into sorted key/value pairs, joining
+// repeated keys with a comma as the response header table shows them.
+func flattenHeaders(h http.Header) [][2]string {
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([][2]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, [2]string{k, strings.Join(h[k], ", ")})
+	}
+	return out
+}
+
+// buildTimeline turns the httptrace timestamps into contiguous phase timings.
+func buildTimeline(start, end, dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, wroteAt, firstByte time.Time) []ResponsePhase {
+	var phases []ResponsePhase
+	add := func(name string, from, to time.Time) {
+		if from.IsZero() || to.IsZero() || !to.After(from) {
+			return
+		}
+		phases = append(phases, ResponsePhase{Name: name, Start: from.Sub(start), Duration: to.Sub(from)})
+	}
+	add("DNS 解析", dnsStart, dnsDone)
+	add("TCP 连接", connStart, connDone)
+	add("TLS 握手", tlsStart, tlsDone)
+	waitFrom := wroteAt
+	if waitFrom.IsZero() {
+		waitFrom = connDone
+	}
+	if waitFrom.IsZero() {
+		waitFrom = tlsDone
+	}
+	if waitFrom.IsZero() {
+		waitFrom = start
+	}
+	waitTo := firstByte
+	if waitTo.IsZero() {
+		waitTo = end
+	}
+	add("等待响应 (TTFB)", waitFrom, waitTo)
+	readFrom := firstByte
+	if readFrom.IsZero() {
+		readFrom = waitFrom
+	}
+	add("读取响应", readFrom, end)
+	if len(phases) == 0 {
+		phases = append(phases, ResponsePhase{Name: "总耗时", Duration: end.Sub(start)})
+	}
+	return phases
+}
+
+func fillConnectionInfo(resp *Response, gotConn httptrace.GotConnInfo, req *http.Request, original store.Request, settings store.Settings) {
+	if req != nil && resp.HTTPVersion == "" {
+		resp.HTTPVersion = req.Proto
+	}
+	resp.ReusedConn = gotConn.Reused
+	if gotConn.Conn != nil {
+		resp.RemoteAddr = gotConn.Conn.RemoteAddr().String()
+		if tlsConn, ok := gotConn.Conn.(*tls.Conn); ok {
+			state := tlsConn.ConnectionState()
+			resp.TLSVersion = tls.VersionName(state.Version)
+			resp.TLSCipher = tls.CipherSuiteName(state.CipherSuite)
+			resp.TLSServerName = state.ServerName
+			resp.TLSVerified = len(state.VerifiedChains) > 0
+		}
+	}
+	resp.FollowRedirects = settings.FollowRedirects
+	switch original.Options().FollowRedirects {
+	case store.OptionOn:
+		resp.FollowRedirects = true
+	case store.OptionOff:
+		resp.FollowRedirects = false
+	}
+	resp.VerifyTLS = !settings.SkipTLSVerify
+	switch original.Options().VerifyTLS {
+	case store.OptionOn:
+		resp.VerifyTLS = true
+	case store.OptionOff:
+		resp.VerifyTLS = false
+	}
+	resp.Proxy = describeProxy(original, settings)
+}
+
+func describeProxy(req store.Request, settings store.Settings) string {
+	if raw := strings.TrimSpace(req.Options().ProxyURL); raw != "" {
+		switch strings.ToLower(raw) {
+		case "direct", "none":
+			return "直连（不使用代理）"
+		default:
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				u.User = nil
+				if noProxy := strings.TrimSpace(req.Options().NoProxy); noProxy != "" {
+					return u.String() + "（不代理：" + noProxy + "）"
+				}
+				return u.String()
+			}
+			return raw
+		}
+	}
+	if settings.UseSystemProxy {
+		return "系统代理"
+	}
+	return "直连"
 }
 
 func describeError(ctx context.Context, err error) string {
@@ -428,9 +837,9 @@ func actualCurl(a *ActualRequest, req store.Request, multipartBody bool) string 
 				continue
 			}
 			if kv.IsFile {
-				bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=@" + kv.Value})
+				bodyArgs = append(bodyArgs, [2]string{"--form", kv.Key + "=@" + kv.Value})
 			} else {
-				bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=" + kv.Value})
+				bodyArgs = append(bodyArgs, [2]string{"--form-string", kv.Key + "=" + kv.Value})
 			}
 		}
 	case req.Body.Type == store.BodyBinary:
@@ -442,7 +851,8 @@ func actualCurl(a *ActualRequest, req store.Request, multipartBody bool) string 
 		if a.BodyTruncated {
 			body = body + "\n…（请求体过长，已截断）"
 		}
-		bodyArgs = append(bodyArgs, [2]string{"-d", body})
+		bodyArgs = append(bodyArgs, [2]string{"--data-raw", body})
 	}
+	sortHeaderPairs(headers)
 	return formatCurl(runtime.GOOS, a.Method, a.URL, headers, bodyArgs)
 }

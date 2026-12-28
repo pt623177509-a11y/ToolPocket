@@ -330,7 +330,8 @@ type Engine struct {
 	jdks         []JDK
 	npms         []NpmOption
 	notify       func(title, text string)
-	mvnBin       string // override for the Maven executable; empty resolves the installed mvn
+	mvnBin       string            // override for the Maven executable; empty resolves the installed mvn
+	idRemap      map[string]string // old service ID -> migrated ID from this load
 }
 
 func homeDir() string {
@@ -351,12 +352,13 @@ func newEngine(dataDir, projectsRoot string) *Engine {
 	if projectsRoot == "" {
 		projectsRoot = filepath.Join(homeDir(), "IdeaProjects")
 	}
-	svcs, folders := loadServiceStore(filepath.Join(dataDir, "services.json"))
+	svcs, folders, idRemap, storeChanged := loadServiceStore(filepath.Join(dataDir, "services.json"))
 	e := &Engine{
 		dataDir:      dataDir,
 		projectsRoot: projectsRoot,
 		services:     svcs,
 		folders:      folders,
+		idRemap:      idRemap,
 		rt:           map[string]*Runtime{},
 		jdks:         discoverJDKs(),
 		npms:         discoverNpms(),
@@ -364,6 +366,9 @@ func newEngine(dataDir, projectsRoot string) *Engine {
 	}
 	e.reconcileFolders()
 	e.backfillPorts()
+	if storeChanged {
+		_ = e.save()
+	}
 	return e
 }
 

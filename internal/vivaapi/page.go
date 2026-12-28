@@ -42,6 +42,40 @@ func (m *model) trackResponseHeight() {
 	}
 }
 
+// trackResponseWidth remembers the request/response splitter of the
+// side-by-side layout the same way.
+func (m *model) trackResponseWidth() {
+	pos, span := m.respWidthSplit.Pos, m.respWidthSplit.Span
+	changed := span > 0 && span == m.respWidthSpan && pos != m.respWidthSeen
+	m.respWidthSeen, m.respWidthSpan = pos, span
+	if changed {
+		m.ws.UI.RespWidth = pos
+		m.persist()
+	}
+}
+
+// reqLayout reports how the request and response panes sit: "horizontal" (the
+// default, request left of response) or "vertical" (request above response).
+func (m *model) reqLayout() string {
+	if m.ws.UI.ReqLayout == "vertical" {
+		return "vertical"
+	}
+	return "horizontal"
+}
+
+// setReqLayout changes the request/response layout and persists it.
+func (m *model) setReqLayout(layout string) {
+	if layout != "vertical" {
+		layout = "horizontal"
+	}
+	if m.reqLayout() == layout {
+		return
+	}
+	m.ws.UI.ReqLayout = layout
+	m.persist()
+	m.notify()
+}
+
 // hiddenIdleSplitter turns the splitter into an invisible drag strip in the
 // gray gap between islands: no line is drawn, even while hovered or dragged.
 func hiddenIdleSplitter(theme gfx.Theme, b ui.Box, label string, first, second float32) ui.Box {
@@ -76,8 +110,27 @@ func (m *model) page() {
 	if ui.Shortcut(ui.Primary, "enter") {
 		m.send(m.ws.ActiveRequest())
 	}
-	if ui.Shortcut(ui.Primary, "n") {
+	if ui.Shortcut(ui.Primary, "n") || ui.Shortcut(ui.Primary, "t") {
 		m.newRequestDialog("")
+	}
+	if ui.Shortcut(ui.Primary|ui.Shift, "t") {
+		m.reopenClosedTab()
+	}
+	if ui.Shortcut(ui.Ctrl, "tab") {
+		m.cycleTab(1)
+	}
+	if ui.Shortcut(ui.Ctrl|ui.Shift, "tab") {
+		m.cycleTab(-1)
+	}
+	if ui.Shortcut(ui.Primary, "k") {
+		m.quickOpen = !m.quickOpen
+		m.quickQuery = ""
+	}
+	if ui.Shortcut(ui.Primary, ",") {
+		if m.tray == nil || !m.tray.Suite() {
+			m.syncDialogFields()
+			m.settingsOpen = true
+		}
 	}
 	if ui.Shortcut(ui.Primary, "w") {
 		m.closeOwnShortcut()
@@ -116,6 +169,7 @@ func (m *model) page() {
 	m.clearDragRegistry()
 	m.trackSidebarWidth()
 	m.trackResponseHeight()
+	m.trackResponseWidth()
 
 	theme := *ui.PageTheme()
 	ui.Row().Fill().Background(theme.Background).Pad(skin.IslandPad()).Children(func() {
@@ -156,6 +210,18 @@ func (m *model) mainArea(theme gfx.Theme) {
 		return
 	}
 	splitterMargin := (skin.IslandGap() - paneSplitter) / 2
+	if m.reqLayout() == "horizontal" {
+		ui.Row().Grow(1).FillWidth().Children(func() {
+			islandPanel(theme).Width(m.respWidthSplit.Pos).Shrink(0).FillHeight().Children(func() {
+				m.requestPane(theme, item)
+			})
+			hiddenIdleSplitter(theme, ui.Splitter(&m.respWidthSplit), "调整请求与响应的宽度", 300, 240).MarginX(splitterMargin)
+			islandPanel(theme).Grow(1).MinWidth(0).FillHeight().Children(func() {
+				m.responsePane(theme, item)
+			})
+		})
+		return
+	}
 	ui.Column().Grow(1).Children(func() {
 		islandPanel(theme).Height(m.respSplit.Pos).Children(func() {
 			m.requestPane(theme, item)

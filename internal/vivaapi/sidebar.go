@@ -38,47 +38,43 @@ var clearIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.Jo
 }}
 
 func (m *model) moduleBar(theme gfx.Theme) {
-	ui.Column().Width(moduleColumnWidth).FillHeight().MarginRight(skin.IslandGap()).Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().PadY(10).Children(func() {
-		// Brand header.
-		ui.Row().FillWidth().PadSides(4, 12, 10, 12).Gap(9).Items(ui.Center).Children(func() {
-			ui.Column().Size(28, 28).Radius(skin.Radius(9)).Items(ui.Center).Justify(ui.Center).
+	ui.Column().Width(moduleColumnWidth).Shrink(0).FillHeight().MarginRight(skin.IslandGap()).Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().PadY(10).Children(func() {
+		// Brand header: a slim title row, leaving the top of the column to
+		// the project and environment controls.
+		ui.Row().FillWidth().PadSides(6, 12, 8, 12).Gap(8).Items(ui.Center).Children(func() {
+			ui.Column().Size(24, 24).Radius(skin.Radius(8)).Items(ui.Center).Justify(ui.Center).
 				Gradient(ui.ToBottomRight, theme.Primary, m.accentSoft(0.55)).Children(func() {
-				ui.Text("V").FontSize(15).Bold().Color(theme.PrimaryForeground)
+				ui.Text("V").FontSize(13).Bold().Color(theme.PrimaryForeground)
 			})
-			ui.Column().Grow(1).Gap(1).Children(func() {
-				ui.Text("VivaAPI").FontSize(15).Bold()
-				ui.Text("API Workspace").FontSize(9).Color(theme.MutedForeground)
-			})
+			ui.Text("VivaAPI").FontSize(14).Bold().Grow(1).Ellipsis()
 			if ui.Button("定位接口").Small().Ghost().Icon(locateIcon).IconOnly().
 				Disabled(m.ws.ActiveRequest() == nil).
 				Tooltip("定位当前接口：跳转到当前接口所在模块并选中接口").Clicked() {
 				m.locateActiveRequest()
 			}
 		})
-		// Project switcher lives in the left column, leaving the top bar to tabs.
+		// Workspace card: project and environment share one calm surface so
+		// the top of the column reads as two blocks instead of four stacked ones.
 		ui.Row().FillWidth().PadSides(0, 10, 8, 10).Children(func() {
-			projectName := "未选择项目"
-			if p := m.ws.ActiveProject(); p != nil {
-				projectName = p.Name
-			}
-			btn := ui.Row().FillWidth().PadSides(6, 8, 6, 8).Radius(skin.Radius(8)).Gap(8).Items(ui.Center).
-				Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.35)).Transition().
-				Hover(ui.Look{}.Background(theme.Hover)).
-				Hit(ui.ID(), "当前项目").Tooltip("管理项目：切换、新建、重命名、排序、删除").Children(func() {
-				ui.Row().Size(22, 22).Radius(skin.Radius(6)).Shrink(0).Items(ui.Center).Justify(ui.Center).
-					Background(m.accentSoft(0.16)).Children(func() {
-					ui.Text(firstRune(projectName)).FontSize(11).Bold().Color(m.accentText())
+			ui.Column().FillWidth().Pad(3).Gap(2).Radius(skin.Radius(10)).Border(1, theme.Border).
+				Background(theme.Muted.WithAlpha(0.28)).Children(func() {
+				projectName := "未选择项目"
+				if p := m.ws.ActiveProject(); p != nil {
+					projectName = p.Name
+				}
+				btn := ui.Row().FillWidth().Height(32).PadSides(4, 6, 4, 6).Radius(skin.Radius(7)).Gap(6).Items(ui.Center).
+					Transition().Hover(ui.Look{}.Background(theme.Hover)).
+					Hit(ui.ID(), "当前项目").Tooltip("管理项目：切换、新建、重命名、排序、删除").Children(func() {
+					ui.Text("项目").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+					ui.Text(projectName).FontSize(12).Bold().Grow(1).Ellipsis()
+					ui.Text("▾").FontSize(10).Color(theme.MutedForeground).Shrink(0)
 				})
-				ui.Column().Grow(1).Gap(0).Children(func() {
-					ui.Text("项目").FontSize(9).Color(theme.MutedForeground)
-					ui.Text(projectName).FontSize(12).Bold().Ellipsis()
-				})
-				ui.Text("▾").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+				if btn.Clicked() {
+					m.projectMenuOpen = !m.projectMenuOpen
+				}
+				m.projectMenu(theme, btn)
+				m.envSelector(theme)
 			})
-			if btn.Clicked() {
-				m.projectMenuOpen = !m.projectMenuOpen
-			}
-			m.projectMenu(theme, btn)
 		})
 		// Search across every interface of all modules in the project.
 		ui.Row().FillWidth().PadSides(0, 10, 8, 10).Children(func() {
@@ -144,18 +140,11 @@ func (m *model) moduleBar(theme gfx.Theme) {
 					row = row.Hit(rowHit, "模块 "+modName).
 						DragSource(&m.moduleDrag).
 						DropTarget(&m.moduleDrag, m.canDropModule, m.dropModule).Children(func() {
-						ui.Row().Size(20, 20).Radius(skin.Radius(5)).Shrink(0).Items(ui.Center).Justify(ui.Center).
-							Background(theme.Muted.WithAlpha(0.6)).Children(func() {
-							ui.Text(firstRune(modName)).FontSize(10).Bold().Color(fg)
-						})
 						text := ui.Text(modName).FontSize(12).Color(fg).Grow(1).Ellipsis()
 						if selected {
 							text = text.Weight(600)
 						}
 						_ = text
-						if authIsConfigured(mod.Auth) {
-							m.authTag()
-						}
 					}).Tooltip(modName)
 					if dragging && m.moduleDrag.Source() == rowHit {
 						row = row.Opacity(uistyle.DragSourceOpacity)
@@ -189,6 +178,9 @@ func (m *model) moduleBar(theme gfx.Theme) {
 						}
 						if menu.Item("导出为 Postman JSON").Clicked() {
 							m.exportModuleByID(modID)
+						}
+						if menu.Item("导出脱敏分享副本…").Clicked() {
+							m.exportRedactedModule(modID)
 						}
 						menu.Separator()
 						if menu.Item("删除模块").Destructive().Clicked() {
@@ -348,8 +340,8 @@ func (m *model) jumpToModuleRequest(itemID string) {
 }
 func (m *model) sidebar(theme gfx.Theme) {
 	m.autoFitSidebar()
-	ui.Column().Width(m.sideSplit.Pos).FillHeight().Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().Children(func() {
-		ui.Row().PadSides(8, 8, 0, 8).Children(func() {
+	ui.Column().Width(m.sideSplit.Pos).Shrink(0).FillHeight().Radius(skin.IslandRadius()).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).Clip().Children(func() {
+		ui.Row().FillWidth().PadSides(8, 8, 0, 8).Gap(8).Items(ui.Center).Children(func() {
 			sideTabBefore := m.sideTab
 			ui.Tabs(&m.sideTab, []string{"接口", "历史"}, nil).Line().FontSize(12).PadY(0).Gap(2)
 			if m.sideTab != sideTabBefore {
@@ -362,6 +354,47 @@ func (m *model) sidebar(theme gfx.Theme) {
 			m.interfacePanel(theme)
 		}
 	})
+}
+
+// envSelector declares the environment row inside the module bar's
+// workspace card: a compact custom menu that matches the project row.
+func (m *model) envSelector(theme gfx.Theme) ui.Box {
+	label := "（无环境）"
+	if env := m.ws.ActiveEnvironment(); env != nil {
+		label = env.Name
+	}
+	btn := ui.ButtonBase("当前环境").Height(32).FillWidth().Radius(skin.Radius(7)).PadSides(4, 6, 4, 6).Gap(6).
+		Transition().Hover(ui.Look{}.Background(theme.Hover)).Focus(ui.Look{}.Ring(2, theme.Ring)).
+		Tooltip("切换当前环境或打开环境管理器").Children(func() {
+		ui.Text("环境").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+		ui.Text(label).FontSize(12).Bold().Grow(1).Ellipsis()
+		ui.Text("▾").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+	})
+	if btn.Clicked() {
+		m.envMenuOpen = !m.envMenuOpen
+	}
+	ui.Menu(btn, &m.envMenuOpen, func(menu *ui.MenuItems) {
+		active := m.ws.ActiveEnvID
+		if menu.Item("（无环境）").Checked(active == "").Clicked() {
+			m.envMenuOpen = false
+			m.ws.ActiveEnvID = ""
+			m.persist()
+		}
+		for i := range m.ws.Environments {
+			env := &m.ws.Environments[i]
+			if menu.Item(env.Name).Checked(active == env.ID).Clicked() {
+				m.envMenuOpen = false
+				m.ws.ActiveEnvID = env.ID
+				m.persist()
+			}
+		}
+		menu.Separator()
+		if menu.Item("管理环境…").Clicked() {
+			m.envMenuOpen = false
+			m.openEnvDialog()
+		}
+	})
+	return btn
 }
 
 func (m *model) interfacePanel(theme gfx.Theme) {
@@ -383,10 +416,16 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 			}
 			ui.Menu(importBtn, &m.importMenuOpen, func(menu *ui.MenuItems) {
 				if menu.Item("粘贴 cURL…").Clicked() {
+					m.importMenuOpen = false
 					m.curlText = ""
 					m.curlOpen = true
 				}
+				if menu.Item("粘贴或 URL 导入…").Clicked() {
+					m.importMenuOpen = false
+					m.openImportDialog()
+				}
 				if menu.Item("导入 Postman / VivaAPI 文件…").Clicked() {
+					m.importMenuOpen = false
 					m.openImportFiles()
 				}
 				if menu.Item("导入 VivaAPI 项目 JSON…").Clicked() {

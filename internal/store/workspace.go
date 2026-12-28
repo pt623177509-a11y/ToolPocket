@@ -47,12 +47,17 @@ type UIState struct {
 	ReqTab       string            `json:"reqTab,omitempty"`
 	ReqTabs      map[string]string `json:"reqTabs,omitempty"`
 	RespTab      string            `json:"respTab,omitempty"`
+	RespMode     string            `json:"respMode,omitempty"`
 	JSONView     string            `json:"jsonView,omitempty"`
 	SideTab      string            `json:"sideTab,omitempty"`
 	SidebarWidth float32           `json:"sidebarWidth,omitempty"`
 	RespHeight   float32           `json:"respHeight,omitempty"`
-	WindowWidth  int               `json:"windowWidth,omitempty"`
-	WindowHeight int               `json:"windowHeight,omitempty"`
+	// ReqLayout is "horizontal" (request left of response) or "vertical"
+	// (request above response); empty keeps the default horizontal layout.
+	ReqLayout    string  `json:"reqLayout,omitempty"`
+	RespWidth    float32 `json:"respWidth,omitempty"`
+	WindowWidth  int     `json:"windowWidth,omitempty"`
+	WindowHeight int     `json:"windowHeight,omitempty"`
 }
 
 // Project groups the modules of one system or product; switching projects
@@ -179,6 +184,10 @@ func CloneRequest(in Request) Request {
 		out.PreOps[i].Vars = append([]KV(nil), in.PreOps[i].Vars...)
 	}
 	out.PostOps = append([]PostOperation(nil), in.PostOps...)
+	if in.Settings != nil {
+		settings := *in.Settings
+		out.Settings = &settings
+	}
 	return out
 }
 
@@ -193,6 +202,75 @@ type Request struct {
 	// PreOps run before the request is sent; PostOps run after the response.
 	PreOps  []PreOperation  `json:"preOps,omitempty"`
 	PostOps []PostOperation `json:"postOps,omitempty"`
+	// Settings overrides the application's transport defaults for this
+	// request; nil inherits every value.
+	Settings *RequestSettings `json:"settings,omitempty"`
+	// Protocol selects the request kind: empty or "http" for a normal HTTP
+	// request, "sse" for a Server-Sent Events stream and "websocket" for a
+	// long-lived WebSocket connection.
+	Protocol string `json:"protocol,omitempty"`
+}
+
+// Request protocols.
+const (
+	ProtocolHTTP      = "http"
+	ProtocolSSE       = "sse"
+	ProtocolWebSocket = "websocket"
+)
+
+// RequestProtocol returns the normalized protocol of the request.
+func (r *Request) RequestProtocol() string {
+	if r == nil {
+		return ProtocolHTTP
+	}
+	switch r.Protocol {
+	case ProtocolSSE, ProtocolWebSocket:
+		return r.Protocol
+	default:
+		return ProtocolHTTP
+	}
+}
+
+// Three-state values for per-request options that inherit the global setting.
+const (
+	OptionInherit = ""
+	OptionOn      = "on"
+	OptionOff     = "off"
+)
+
+// RequestSettings are per-request overrides of the send settings. Empty or
+// zero fields inherit the application settings.
+type RequestSettings struct {
+	// TimeoutMs bounds the whole send in milliseconds; 0 inherits
+	// Settings.TimeoutSeconds.
+	TimeoutMs int `json:"timeoutMs,omitempty"`
+	// FollowRedirects is "", "on" or "off".
+	FollowRedirects string `json:"followRedirects,omitempty"`
+	// VerifyTLS is "", "on" or "off" (off skips certificate verification).
+	VerifyTLS string `json:"verifyTls,omitempty"`
+	// ProxyURL overrides the proxy: empty inherits the global proxy switch,
+	// "direct" or "none" bypasses any proxy, otherwise an http(s) proxy URL.
+	ProxyURL string `json:"proxyUrl,omitempty"`
+	// NoProxy lists hosts that bypass ProxyURL, separated by commas, "*" for all.
+	NoProxy string `json:"noProxy,omitempty"`
+	// CookieSession shares cookies between sends in memory.
+	CookieSession bool `json:"cookieSession,omitempty"`
+}
+
+// Options returns the request's settings, or the inheriting zero value.
+func (r *Request) Options() RequestSettings {
+	if r == nil || r.Settings == nil {
+		return RequestSettings{}
+	}
+	return *r.Settings
+}
+
+// EnsureOptions returns the request's settings, allocating them when missing.
+func (r *Request) EnsureOptions() *RequestSettings {
+	if r.Settings == nil {
+		r.Settings = &RequestSettings{}
+	}
+	return r.Settings
 }
 
 // Pre-operation kinds (Apifox-like 前置操作).
@@ -280,6 +358,7 @@ const (
 	BodyForm      = "urlencoded"
 	BodyMultipart = "formdata"
 	BodyBinary    = "binary"
+	BodyGraphQL   = "graphql"
 )
 
 // Body is the request body.
@@ -288,6 +367,9 @@ type Body struct {
 	Raw  string `json:"raw,omitempty"`
 	Form []KV   `json:"form,omitempty"`
 	File string `json:"file,omitempty"`
+	// GraphQL edits (Body.Type == BodyGraphQL).
+	Query     string `json:"query,omitempty"`
+	Variables string `json:"variables,omitempty"`
 	// DisabledJSON lists JSON Pointers (RFC 6901) of body fields the user
 	// unchecked in the structure view; they are left out when the request is
 	// sent. Raw keeps the document as written.

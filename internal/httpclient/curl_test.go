@@ -27,10 +27,10 @@ func TestParseCurlJSONPost(t *testing.T) {
 	if len(req.Params) != 1 || req.Params[0].Key != "page" || req.Params[0].Value != "2" {
 		t.Fatalf("params=%+v", req.Params)
 	}
-	if len(req.Headers) != 2 {
+	if len(req.Headers) != 3 {
 		t.Fatalf("headers=%+v", req.Headers)
 	}
-	if req.Headers[0].Value != "application/json" || req.Headers[1].Key != "Authorization" {
+	if req.Headers[0].Value != "application/json" || req.Headers[1].Key != "Authorization" || req.Headers[2].Key != "X-Empty" || req.Headers[2].Value != "" {
 		t.Fatalf("headers=%+v", req.Headers)
 	}
 	if req.Body.Type != store.BodyJSON || req.Body.Raw != `{"name":"测试","lines":"a\nb"}` {
@@ -112,8 +112,8 @@ func TestExportCurl(t *testing.T) {
 	cmd := ExportCurl(req, r)
 	wants := []string{
 		"curl -X POST", "'https://api.test/v1/x?a=1'",
-		`-H 'X-Test: it'\''s'`, `-H 'Authorization: Bearer t0k'`,
-		`-H 'Content-Type: application/json'`, `-d '{"a":1}'`,
+		`-H 'X-Test: it'"'"'s'`, `-H 'Authorization: Bearer t0k'`,
+		`-H 'Content-Type: application/json'`, `--data-raw '{"a":1}'`,
 	}
 	if runtime.GOOS == "windows" {
 		wants[0], wants[2] = "curl.exe -X POST", "-H 'X-Test: it''s'"

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -122,11 +123,26 @@ func newModel(path string, sec store.SecretStore) *model {
 	}
 	ws.Normalize()
 	uiState := ws.UI
-	if !oneOf(uiState.ReqTab, "编辑", "参数", "请求头", "请求体", "认证", "前置操作", "后置操作") {
+	if tab := normalizeReqTab(uiState.ReqTab); tab != "" {
+		uiState.ReqTab = tab
+	} else {
 		uiState.ReqTab = "参数"
 	}
-	if !oneOf(uiState.RespTab, "美化", "原始", "响应头", "Cookies", "实际请求", "测试") {
-		uiState.RespTab = "美化"
+	if uiState.ReqLayout != "horizontal" && uiState.ReqLayout != "vertical" {
+		uiState.ReqLayout = "horizontal"
+	}
+	respMode := uiState.RespMode
+	switch uiState.RespTab {
+	case "美化":
+		uiState.RespTab, respMode = "正文", "美化"
+	case "原始":
+		uiState.RespTab, respMode = "正文", "原始"
+	}
+	if !oneOf(uiState.RespTab, "正文", "响应头", "Cookies", "Timeline", "Trace", "实际请求", "测试") {
+		uiState.RespTab = "正文"
+	}
+	if !oneOf(respMode, "美化", "原始", "预览") {
+		respMode = "美化"
 	}
 	if !oneOf(uiState.JSONView, "源码", "结构") {
 		uiState.JSONView = "源码"
@@ -134,26 +150,40 @@ func newModel(path string, sec store.SecretStore) *model {
 	if !oneOf(uiState.SideTab, "接口", "历史") {
 		uiState.SideTab = "接口"
 	}
+	localDir := filepath.Dir(path)
+	if _, ok := sec.(*vaultSecrets); ok {
+		localDir = filepath.Dir(appSupportPath("secrets.vault"))
+	}
 	m := &model{
-		ws:            ws,
-		path:          path,
-		secrets:       sec,
-		client:        httpclient.NewClient(),
-		collapsed:     map[string]bool{},
-		caseExpanded:  map[string]bool{},
-		caseCollapsed: map[string]string{},
-		kvMenus:       map[string]*bool{},
-		runs:          map[string]*requestRun{},
-		cancels:       map[string]contextCancel{},
-		reqTab:        uiState.ReqTab,
-		respTab:       uiState.RespTab,
-		sideTab:       uiState.SideTab,
-		envTab:        "环境",
-		jsonView:      uiState.JSONView,
-		theme:         gfx.LightTheme(),
-		skinID:        skin.Classic,
-		sideSplit:     ui.SplitterState{Pos: 280},
-		respSplit:     ui.SplitterState{Pos: 360},
+		ws:             ws,
+		localDir:       localDir,
+		path:           path,
+		secrets:        sec,
+		client:         httpclient.NewClient(),
+		collapsed:      map[string]bool{},
+		caseExpanded:   map[string]bool{},
+		caseCollapsed:  map[string]string{},
+		kvMenus:        map[string]*bool{},
+		respFoldState:  map[string]map[int]bool{},
+		respBaselines:  map[string]*responseBaseline{},
+		runs:           map[string]*requestRun{},
+		cancels:        map[string]contextCancel{},
+		reqTab:         uiState.ReqTab,
+		respTab:        uiState.RespTab,
+		respBodyMode:   respMode,
+		sideTab:        uiState.SideTab,
+		envTab:         "环境",
+		wsTab:          "消息",
+		jsonView:       uiState.JSONView,
+		theme:          gfx.LightTheme(),
+		skinID:         skin.Classic,
+		sideSplit:      ui.SplitterState{Pos: 280},
+		respSplit:      ui.SplitterState{Pos: 360},
+		respWidthSplit: ui.SplitterState{Pos: 400},
+	}
+	ws.UI.ReqLayout = uiState.ReqLayout
+	if w := ws.UI.RespWidth; w >= 300 {
+		m.respWidthSplit.Pos = w
 	}
 	if w := ws.UI.SidebarWidth; w >= 190 && w <= 540 {
 		m.sideSplit.Pos = w
@@ -177,6 +207,7 @@ func newModel(path string, sec store.SecretStore) *model {
 			m.toaster.Show("保存失败", err.Error(), ui.ToastError)
 		})
 	}
+	m.loadLocalCredentials()
 	m.initDrag()
 	m.applyTheme()
 	m.syncDialogFields()

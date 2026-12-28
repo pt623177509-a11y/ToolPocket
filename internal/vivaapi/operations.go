@@ -16,14 +16,70 @@ import (
 // execVars is the variable state of one send: temporary variables live for
 // this run, while environment and global updates are written to the workspace.
 type execVars struct {
-	m         *model
-	temp      map[string]string
-	envDirty  bool
-	globDirty bool
+	m             *model
+	temp          map[string]string
+	envDirty      bool
+	globDirty     bool
+	vault         map[string]string
+	visualization string
 }
 
 func newExecVars(m *model) *execVars {
-	return &execVars{m: m, temp: map[string]string{}}
+	return &execVars{m: m, temp: map[string]string{}, vault: map[string]string{}}
+}
+
+// Unset implements script.ScopeExt.
+func (v *execVars) Unset(scope, key string) {
+	switch scope {
+	case "environment":
+		if env := v.m.ws.ActiveEnvironment(); env != nil {
+			kept := env.Vars[:0]
+			for _, item := range env.Vars {
+				if item.Key != key {
+					kept = append(kept, item)
+				}
+			}
+			env.Vars = kept
+			v.envDirty = true
+		}
+	case "globals":
+		kept := v.m.ws.Globals[:0]
+		for _, item := range v.m.ws.Globals {
+			if item.Key != key {
+				kept = append(kept, item)
+			}
+		}
+		v.m.ws.Globals = kept
+		v.globDirty = true
+	default:
+		delete(v.temp, key)
+	}
+}
+
+// Keys implements script.ScopeExt.
+func (v *execVars) Keys(scope string) map[string]string {
+	out := map[string]string{}
+	switch scope {
+	case "environment":
+		if env := v.m.ws.ActiveEnvironment(); env != nil {
+			for _, item := range env.Vars {
+				if item.Enabled {
+					out[item.Key] = item.Value
+				}
+			}
+		}
+	case "globals":
+		for _, item := range v.m.ws.Globals {
+			if item.Enabled {
+				out[item.Key] = item.Value
+			}
+		}
+	default:
+		for k, val := range v.temp {
+			out[k] = val
+		}
+	}
+	return out
 }
 
 // Get implements script.Scope.
@@ -147,7 +203,7 @@ func (m *model) runPreOps(req store.Request, vars *execVars) (store.Request, []s
 					headers = append(headers, script.Header{Key: kv.Key, Value: kv.Value})
 				}
 			}
-			out := script.RunPre(op.Script, script.PreInput{Method: req.Method, URL: req.URL, Headers: headers}, vars)
+			out := script.RunPre(op.Script, script.PreInput{Method: req.Method, URL: req.URL, Headers: headers, Vault: vars.vault}, vars)
 			logs = append(logs, out.Logs...)
 			if out.Err != nil {
 				return req, logs, fmt.Errorf("%s: %v", opDisplayName(op.Name, "前置脚本"), out.Err)
@@ -200,10 +256,13 @@ func (m *model) runPostOps(ops []store.PostOperation, resp *httpclient.Response,
 		case store.PostOpExtract:
 			extracts = append(extracts, m.evaluateExtract(op, resp, vars))
 		case store.PostOpScript:
-			out := script.RunPost(op.Script, responseForScript(resp), vars)
+			out := script.RunPostWithVault(op.Script, responseForScript(resp), vars, vars.vault)
 			logs = append(logs, out.Logs...)
 			for _, a := range out.Assertions {
 				assertions = append(assertions, assertionResult{Name: a.Name, Passed: a.Passed, Message: a.Message})
+			}
+			if out.Visualization != "" {
+				vars.visualization = out.Visualization
 			}
 			if out.Err != nil {
 				scriptErrors = append(scriptErrors, fmt.Sprintf("%s: %v", opDisplayName(op.Name, "后置脚本"), out.Err))

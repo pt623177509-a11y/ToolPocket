@@ -1,0 +1,15 @@
+Bundled JavaScript libraries (UMD browser builds) used by require():
+
+- lodash 4.x (MIT) — https://lodash.com/
+- uuid 8.x (MIT) — https://github.com/uuidjs/uuid
+- crypto-js 4.x (MIT) — https://github.com/brix/crypto-js
+- json5 2.x (MIT) — https://github.com/json5/json5
+- jsonpath-plus 7.x (MIT) — https://github.com/JSONPath-Plus/JSONPath
+- chai 4.x (MIT) — https://github.com/chaijs/chai
+- moment 2.x (MIT) — https://momentjs.com/
+- dayjs 1.x (MIT) — https://day.js.org/
+- jsencrypt 3.x (MIT) — https://github.com/travist/jsencrypt
+- sm-crypto 0.3.x (MIT) — https://github.com/JuneAndGreen/sm-crypto
+- handlebars 4.x (MIT) — https://handlebarsjs.com/
+
+Each bundle retains its own license header.

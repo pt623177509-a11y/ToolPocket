@@ -59,7 +59,11 @@ func TestErrorInfoLink(t *testing.T) {
 	if link != want {
 		t.Fatalf("link = %q, want %q", link, want)
 	}
-	if !shows(driver, want) {
+	var painted strings.Builder
+	for _, label := range driver.Snapshot().Labels {
+		painted.WriteString(label.Value)
+	}
+	if !strings.Contains(painted.String(), "error-info/query?id=52471df8-fea4-11f1-8e6f-055756c06835") {
 		t.Fatalf("link not shown: %v", driver.Snapshot().Labels)
 	}
 

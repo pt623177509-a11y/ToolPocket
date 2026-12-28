@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"toolpocket/internal/pathportable"
 )
 
 // Service is one Spring Boot service the user can start. Everything the
@@ -63,9 +65,48 @@ func normalizeDeps(dirs []string) []string {
 	return out
 }
 
+// serviceID hashes the portable module path so the same service gets the same
+// ID on a computer with another user name.
 func serviceID(mainClass, moduleDir string) string {
+	h := sha1.Sum([]byte(mainClass + "|" + pathportable.Portable(moduleDir)))
+	return "svc-" + hex.EncodeToString(h[:])[:10]
+}
+
+// legacyServiceID is the old formula that hashed the absolute module path;
+// used only to recognize stored IDs that need migrating.
+func legacyServiceID(mainClass, moduleDir string) string {
 	h := sha1.Sum([]byte(mainClass + "|" + moduleDir))
 	return "svc-" + hex.EncodeToString(h[:])[:10]
+}
+
+// normalizeServicePaths resolves the service's stored paths for the current
+// user and reports whether the stored form should be rewritten portably.
+func normalizeServicePaths(s *Service) bool {
+	changed := false
+	for _, p := range []*string{&s.ProjectDir, &s.ModuleDir, &s.MavenRoot, &s.NpmBin, &s.JDK} {
+		v, c := pathportable.Normalize(*p)
+		*p = v
+		if c {
+			changed = true
+		}
+	}
+	if pathportable.NormalizeAll(s.Deps) {
+		changed = true
+	}
+	return changed
+}
+
+// portableServicePaths returns a copy with user-home paths in portable form.
+func portableServicePaths(s Service) Service {
+	s.ProjectDir = pathportable.Portable(s.ProjectDir)
+	s.ModuleDir = pathportable.Portable(s.ModuleDir)
+	s.MavenRoot = pathportable.Portable(s.MavenRoot)
+	s.NpmBin = pathportable.Portable(s.NpmBin)
+	s.JDK = pathportable.Portable(s.JDK)
+	if len(s.Deps) > 0 {
+		s.Deps = pathportable.PortableAll(s.Deps)
+	}
+	return s
 }
 
 // rootFolderTitle is the section heading for services that are not in any
@@ -245,26 +286,62 @@ type serviceFile struct {
 	Folders  map[string][]string `json:"folders,omitempty"` // project -> folder names in order
 }
 
-func loadServiceStore(path string) ([]Service, map[string][]string) {
+func loadServiceStore(path string) ([]Service, map[string][]string, map[string]string, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil, false
 	}
 	var f serviceFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, nil
+		return nil, nil, nil, false
 	}
-	return f.Services, f.Folders
+	changed := false
+	origIDs := make([]string, len(f.Services))
+	origModuleDirs := make([]string, len(f.Services))
+	for i := range f.Services {
+		s := &f.Services[i]
+		origIDs[i] = s.ID
+		origModuleDirs[i] = s.ModuleDir
+		if normalizeServicePaths(s) {
+			changed = true
+		}
+	}
+	used := map[string]bool{}
+	for _, s := range f.Services {
+		used[s.ID] = true
+	}
+	remap := map[string]string{}
+	for i := range f.Services {
+		s := &f.Services[i]
+		// Only IDs produced by the old path-based formula are migrated;
+		// hand-written or test IDs stay as they are.
+		if s.ID != legacyServiceID(s.MainClass, origModuleDirs[i]) {
+			continue
+		}
+		newID := serviceID(s.MainClass, s.ModuleDir)
+		if newID == s.ID || used[newID] {
+			continue
+		}
+		remap[s.ID] = newID
+		s.ID = newID
+		used[newID] = true
+		changed = true
+	}
+	return f.Services, f.Folders, remap, changed
 }
 
 func saveServiceStore(path string, services []Service, folders map[string][]string) error {
 	if services == nil {
 		services = []Service{}
 	}
+	stored := make([]Service, len(services))
+	for i, s := range services {
+		stored[i] = portableServicePaths(s)
+	}
 	if len(folders) == 0 {
 		folders = nil
 	}
-	b, err := json.MarshalIndent(serviceFile{Services: services, Folders: folders}, "", "  ")
+	b, err := json.MarshalIndent(serviceFile{Services: stored, Folders: folders}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -279,7 +356,7 @@ func saveServiceStore(path string, services []Service, folders map[string][]stri
 }
 
 func loadServices(path string) []Service {
-	svcs, _ := loadServiceStore(path)
+	svcs, _, _, _ := loadServiceStore(path)
 	return svcs
 }
 

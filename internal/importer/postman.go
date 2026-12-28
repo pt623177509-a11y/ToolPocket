@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	"toolpocket/internal/store"
@@ -24,21 +25,62 @@ type pmCollection struct {
 		Name   string `json:"name"`
 		Schema string `json:"schema"`
 	} `json:"info"`
-	Item []pmItem `json:"item"`
+	Item     []pmItem `json:"item"`
+	Auth     *pmAuth  `json:"auth,omitempty"`
+	Variable []pmKV   `json:"variable,omitempty"`
 }
 
 type pmItem struct {
 	Name    string          `json:"name"`
 	Item    []pmItem        `json:"item,omitempty"`
 	Request json.RawMessage `json:"request,omitempty"`
+	Auth    *pmAuth         `json:"auth,omitempty"`
 }
 
 type pmRequest struct {
-	Method string     `json:"method"`
-	Header []pmHeader `json:"header"`
-	Body   *pmBody    `json:"body"`
-	URL    pmURL      `json:"url"`
-	Auth   *pmAuth    `json:"auth"`
+	Method string    `json:"method"`
+	Header pmHeaders `json:"header"`
+	Body   *pmBody   `json:"body"`
+	URL    pmURL     `json:"url"`
+	Auth   *pmAuth   `json:"auth"`
+}
+
+// pmHeaders accepts both the v2.1 array form and the v2.0 raw header string
+// ("Key: value\r\n...").
+type pmHeaders []pmHeader
+
+func (h *pmHeaders) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*h = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		var rows pmHeaders
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+			if line == "" {
+				continue
+			}
+			key, value, ok := strings.Cut(line, ":")
+			if !ok || strings.TrimSpace(key) == "" {
+				return fmt.Errorf("请求头格式无效")
+			}
+			rows = append(rows, pmHeader{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
+		}
+		*h = rows
+		return nil
+	}
+	var rows []pmHeader
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return err
+	}
+	*h = rows
+	return nil
 }
 
 type pmHeader struct {
@@ -82,10 +124,48 @@ type pmFile struct {
 }
 
 type pmAuth struct {
-	Type   string `json:"type"`
-	Bearer []pmKV `json:"bearer,omitempty"`
-	Basic  []pmKV `json:"basic,omitempty"`
-	Apikey []pmKV `json:"apikey,omitempty"`
+	Type   string       `json:"type"`
+	Bearer pmAuthValues `json:"bearer,omitempty"`
+	Basic  pmAuthValues `json:"basic,omitempty"`
+	Apikey pmAuthValues `json:"apikey,omitempty"`
+}
+
+// pmAuthValues accepts v2.1 key/value arrays and v2.0 field objects.
+type pmAuthValues []pmKV
+
+func (a *pmAuthValues) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*a = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var rows []pmKV
+		if err := json.Unmarshal(data, &rows); err != nil {
+			return err
+		}
+		*a = rows
+		return nil
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	rows := make(pmAuthValues, 0, len(keys))
+	for _, key := range keys {
+		value, ok := fields[key].(string)
+		if !ok {
+			return fmt.Errorf("认证字段格式无效")
+		}
+		rows = append(rows, pmKV{Key: key, Value: value})
+	}
+	*a = rows
+	return nil
 }
 
 // pmURL unmarshals Postman's URL, which is a string or an object.
@@ -96,8 +176,55 @@ type pmURL struct {
 }
 
 type pmURLObject struct {
-	Raw   string `json:"raw"`
-	Query []pmKV `json:"query"`
+	Raw      string          `json:"raw"`
+	Protocol json.RawMessage `json:"protocol"`
+	Host     json.RawMessage `json:"host"`
+	Port     json.RawMessage `json:"port"`
+	Path     json.RawMessage `json:"path"`
+	Hash     json.RawMessage `json:"hash"`
+	Query    []pmKV          `json:"query"`
+}
+
+func pmScalar(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return "", err
+	}
+	return n.String(), nil
+}
+
+func pmStringList(raw json.RawMessage, separator string) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []any
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return "", err
+		}
+		parts := make([]string, 0, len(list))
+		for _, item := range list {
+			s, ok := item.(string)
+			if !ok {
+				return "", fmt.Errorf("URL 字段格式无效")
+			}
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, separator), nil
+	}
+	return pmScalar(raw)
 }
 
 func (u *pmURL) UnmarshalJSON(data []byte) error {
@@ -118,9 +245,80 @@ func (u *pmURL) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return err
 	}
-	u.Raw = obj.Raw
 	u.Query = obj.Query
 	u.Parsed = true
+	raw := obj.Raw
+	hash, err := pmScalar(obj.Hash)
+	if err != nil {
+		return err
+	}
+	if raw == "" {
+		protocol, err := pmScalar(obj.Protocol)
+		if err != nil {
+			return err
+		}
+		port, err := pmScalar(obj.Port)
+		if err != nil {
+			return err
+		}
+		host, err := pmStringList(obj.Host, ".")
+		if err != nil {
+			return err
+		}
+		path, err := pmStringList(obj.Path, "/")
+		if err != nil {
+			return err
+		}
+		if host != "" {
+			if protocol != "" {
+				raw = protocol + "://"
+			}
+			raw += host
+			if port != "" {
+				raw += ":" + port
+			}
+			if path != "" {
+				raw += "/" + strings.TrimPrefix(path, "/")
+			}
+		} else if path != "" {
+			raw = path
+		}
+		if hash != "" {
+			raw += "#" + strings.TrimPrefix(hash, "#")
+		}
+		if raw != "" && len(obj.Query) > 0 {
+			rows := make([]store.KV, 0, len(obj.Query))
+			for _, q := range obj.Query {
+				rows = append(rows, store.KV{Key: q.Key, Value: q.Value, Enabled: !q.Disabled})
+			}
+			query := encodeQueryRows(rows)
+			if query != "" {
+				raw += "?" + query
+			}
+		}
+	} else {
+		if hash != "" && !strings.Contains(raw, "#") {
+			raw += "#" + strings.TrimPrefix(hash, "#")
+		}
+		if len(obj.Query) > 0 && !strings.Contains(raw, "?") {
+			rows := make([]store.KV, 0, len(obj.Query))
+			for _, q := range obj.Query {
+				if q.Key == "" {
+					continue
+				}
+				rows = append(rows, store.KV{Key: q.Key, Value: q.Value, Enabled: !q.Disabled})
+			}
+			query := encodeQueryRows(rows)
+			if query != "" {
+				if hashIndex := strings.Index(raw, "#"); hashIndex >= 0 {
+					raw = raw[:hashIndex] + "?" + query + raw[hashIndex:]
+				} else {
+					raw += "?" + query
+				}
+			}
+		}
+	}
+	u.Raw = raw
 	return nil
 }
 
@@ -132,11 +330,15 @@ func (u pmURL) MarshalJSON() ([]byte, error) {
 	return json.Marshal(urlOut{Raw: u.Raw, Query: u.Query})
 }
 
-// ImportPostman parses a Postman Collection v2.1 JSON document into a module.
+// ImportPostman parses a Postman Collection v2.0/v2.1 JSON document into a module.
 func ImportPostman(data []byte) (store.Module, error) {
+	data = cleanDocument(data)
 	var col pmCollection
 	if err := json.Unmarshal(data, &col); err != nil {
 		return store.Module{}, fmt.Errorf("不是有效的 Postman JSON: %w", err)
+	}
+	if err := validatePostmanSchema(col.Info.Schema); err != nil {
+		return store.Module{}, err
 	}
 	if len(col.Item) == 0 && col.Info.Name == "" {
 		return store.Module{}, errors.New("Postman 文件里没有集合数据")
@@ -145,35 +347,51 @@ func ImportPostman(data []byte) (store.Module, error) {
 	if name == "" {
 		name = "导入的集合"
 	}
-	mod := store.Module{ID: store.NewID("mod"), Name: name}
-	for _, it := range col.Item {
-		importPMItem(&mod, it, "")
+	mod := store.Module{ID: store.NewID("mod"), Name: name, Auth: store.Auth{Type: store.AuthNone}}
+	if col.Auth != nil {
+		auth, err := convertPMAuth(col.Auth, store.AuthNone)
+		if err != nil {
+			return store.Module{}, err
+		}
+		mod.Auth = auth
 	}
-	if len(mod.Items) == 0 {
-		return store.Module{}, errors.New("Postman 集合里没有接口")
+	for _, it := range col.Item {
+		if err := importPMItem(&mod, it, ""); err != nil {
+			return store.Module{}, err
+		}
 	}
 	return mod, nil
 }
 
-func importPMItem(mod *store.Module, it pmItem, parentID string) {
+func importPMItem(mod *store.Module, it pmItem, parentID string) error {
 	if len(it.Item) > 0 || len(it.Request) == 0 || string(it.Request) == "null" {
 		// A folder (or an empty item): keep it so the structure survives.
-		folder := store.Item{Kind: store.KindFolder, ID: store.NewID("fld"), ParentID: parentID, Name: it.Name}
+		folder := store.Item{Kind: store.KindFolder, ID: store.NewID("fld"), ParentID: parentID, Name: it.Name, Auth: &store.Auth{Type: store.AuthInherit}}
+		if it.Auth != nil {
+			auth, err := convertPMAuth(it.Auth, store.AuthInherit)
+			if err != nil {
+				return err
+			}
+			folder.Auth = &auth
+		}
 		mod.Items = append(mod.Items, folder)
 		for _, child := range it.Item {
-			importPMItem(mod, child, folder.ID)
+			if err := importPMItem(mod, child, folder.ID); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 	req, err := parsePMRequest(it.Request)
 	if err != nil {
-		req = store.Request{Method: "GET", Body: store.Body{Type: store.BodyNone}, Auth: store.Auth{Type: store.AuthInherit}}
+		return err
 	}
 	name := it.Name
 	if name == "" {
 		name = req.Method + " " + req.URL
 	}
 	mod.Items = append(mod.Items, store.Item{Kind: store.KindRequest, ID: store.NewID("req"), ParentID: parentID, Name: name, Request: &req})
+	return nil
 }
 
 func parsePMRequest(raw json.RawMessage) (store.Request, error) {
@@ -193,7 +411,11 @@ func parsePMRequest(raw json.RawMessage) (store.Request, error) {
 		return req, err
 	}
 	if pm.Method != "" {
-		req.Method = strings.ToUpper(pm.Method)
+		method := strings.ToUpper(pm.Method)
+		if !validMethod(method) {
+			return req, newParseError("invalid_structure", "$.request.method")
+		}
+		req.Method = method
 	}
 	req.URL = pm.URL.Raw
 	if pm.URL.Parsed && req.URL == "" {
@@ -261,31 +483,11 @@ func parsePMRequest(raw json.RawMessage) (store.Request, error) {
 		}
 	}
 	if pm.Auth != nil {
-		find := func(pairs []pmKV, key string) string {
-			for _, p := range pairs {
-				if strings.EqualFold(p.Key, key) {
-					return p.Value
-				}
-			}
-			return ""
+		auth, err := convertPMAuth(pm.Auth, store.AuthInherit)
+		if err != nil {
+			return req, err
 		}
-		switch pm.Auth.Type {
-		case "bearer":
-			req.Auth.Type = store.AuthBearer
-			req.Auth.Token = find(pm.Auth.Bearer, "token")
-		case "basic":
-			req.Auth.Type = store.AuthBasic
-			req.Auth.Username = find(pm.Auth.Basic, "username")
-			req.Auth.Password = find(pm.Auth.Basic, "password")
-		case "apikey":
-			req.Auth.Type = store.AuthAPIKey
-			req.Auth.Key = find(pm.Auth.Apikey, "key")
-			req.Auth.Value = find(pm.Auth.Apikey, "value")
-			req.Auth.In = find(pm.Auth.Apikey, "in")
-			if req.Auth.In == "" {
-				req.Auth.In = "header"
-			}
-		}
+		req.Auth = auth
 	}
 	return req, nil
 }

@@ -45,19 +45,6 @@ func (m *model) topBar(theme gfx.Theme) {
 		})
 
 		ui.Spacer()
-		choices, labelFn := m.envChoices()
-		m.envSelect = m.ws.ActiveEnvID
-		sel := ui.Select(&m.envSelect, choices, labelFn).Width(140).Height(32).Label("当前环境")
-		if sel.Changed() {
-			picked := m.envSelect
-			if picked == "__manage__" {
-				m.envSelect = m.ws.ActiveEnvID
-				m.openEnvDialog()
-			} else {
-				m.ws.ActiveEnvID = picked
-				m.persist()
-			}
-		}
 		// VivaAPI's own settings live in the standalone app; the ToolPocket
 		// suite manages its tools from the suite's own settings.
 		if m.tray == nil {
@@ -234,6 +221,9 @@ func (m *model) moduleMenu(theme gfx.Theme, anchor ui.Box) {
 			}
 			if menu.Item("导出当前模块为 Postman JSON").Clicked() {
 				m.exportModuleByID(id)
+			}
+			if menu.Item("导出当前模块为脱敏分享副本…").Clicked() {
+				m.exportRedactedModule(id)
 			}
 			menu.Separator()
 			if menu.Item("删除当前模块").Destructive().Clicked() {

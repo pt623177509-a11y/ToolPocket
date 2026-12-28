@@ -16,10 +16,20 @@ func (m *model) opKindTag(theme gfx.Theme, text string) ui.Box {
 	})
 }
 
-func (m *model) preOpsTab(theme gfx.Theme, req *store.Request) {
-	ui.Column().Grow(1).FillWidth().Children(func() {
-		ui.Row().FillWidth().PadSides(8, 12, 6, 12).Gap(6).Items(ui.Center).Children(func() {
-			ui.Text("前置操作").FontSize(12).Bold()
+// scriptsTab holds the pre-request and post-response sections in one scroll,
+// following Reva's single 脚本 section with two editors.
+func (m *model) scriptsTab(theme gfx.Theme, req *store.Request) {
+	ui.Scroll().Grow(1).FillWidth().PadSides(8, 12, 10, 12).Gap(10).Children(func() {
+		m.preOpsSection(theme, req)
+		ui.Divider()
+		m.postOpsSection(theme, req)
+	})
+}
+
+func (m *model) preOpsSection(theme gfx.Theme, req *store.Request) {
+	ui.Column().FillWidth().Gap(8).Children(func() {
+		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+			ui.Text("前置脚本").FontSize(12).Bold()
 			ui.Text("发送前按顺序执行：变量设置 / 脚本（pm.variables、pm.request）").FontSize(11).Muted().Grow(1).Ellipsis()
 			if ui.Button("＋ 变量设置").XSmall().Outline().Tooltip("添加变量设置步骤").Clicked() {
 				req.PreOps = append(req.PreOps, store.PreOperation{
@@ -33,9 +43,9 @@ func (m *model) preOpsTab(theme gfx.Theme, req *store.Request) {
 				m.persist()
 			}
 		})
-		ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Gap(8).Children(func() {
+		ui.Column().FillWidth().Gap(8).Children(func() {
 			if len(req.PreOps) == 0 {
-				ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Gap(6).Pad(12).Children(func() {
+				ui.Column().Items(ui.Center).Justify(ui.Center).Gap(6).Pad(16).Children(func() {
 					ui.Text("暂无前置操作").FontSize(13).Muted()
 					ui.Text("可添加变量设置在发送前注入临时变量，或添加脚本修改请求头、URL").FontSize(11).Color(theme.MutedForeground)
 				})
@@ -164,10 +174,10 @@ func assertSubjectLabel(s string) string {
 	}
 }
 
-func (m *model) postOpsTab(theme gfx.Theme, req *store.Request) {
-	ui.Column().Grow(1).FillWidth().Children(func() {
-		ui.Row().FillWidth().PadSides(8, 12, 6, 12).Gap(6).Items(ui.Center).Children(func() {
-			ui.Text("后置操作").FontSize(12).Bold()
+func (m *model) postOpsSection(theme gfx.Theme, req *store.Request) {
+	ui.Column().FillWidth().Gap(8).Children(func() {
+		ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+			ui.Text("后置脚本").FontSize(12).Bold()
 			ui.Text("响应后按顺序执行：断言 / 提取变量 / 脚本（pm.test、pm.response）").FontSize(11).Muted().Grow(1).Ellipsis()
 			if ui.Button("＋ 断言").XSmall().Outline().Tooltip("添加断言").Clicked() {
 				req.PostOps = append(req.PostOps, store.PostOperation{
@@ -188,9 +198,9 @@ func (m *model) postOpsTab(theme gfx.Theme, req *store.Request) {
 				m.persist()
 			}
 		})
-		ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Gap(8).Children(func() {
+		ui.Column().FillWidth().Gap(8).Children(func() {
 			if len(req.PostOps) == 0 {
-				ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Gap(6).Pad(12).Children(func() {
+				ui.Column().Items(ui.Center).Justify(ui.Center).Gap(6).Pad(16).Children(func() {
 					ui.Text("暂无后置操作").FontSize(13).Muted()
 					ui.Text("可添加断言校验响应、提取变量保存到环境/全局，或添加后置脚本").FontSize(11).Color(theme.MutedForeground)
 				})
@@ -333,6 +343,12 @@ func (m *model) responseTests(theme gfx.Theme, run *requestRun) {
 	// Long assertion names, messages and script logs wrap to the pane instead of
 	// widening it, which would squeeze the sidebars when the layout solves widths.
 	ui.Scroll().Grow(1).MaxWidth(m.responseMaxWidth()).PadSides(10, 14, 12, 14).Gap(12).Children(func() {
+		if run.visualization != "" {
+			ui.Column().Gap(6).Children(func() {
+				ui.Text("可视化结果").FontSize(12).Bold()
+				ui.Wrap(run.visualization).FontSize(12).Mono().MaxWidth(m.responseMaxWidth()).OverflowWrap(ui.OverflowWrapAnywhere)
+			})
+		}
 		if len(run.assertions) > 0 {
 			passed := 0
 			for _, a := range run.assertions {

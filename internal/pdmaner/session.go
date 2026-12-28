@@ -7,6 +7,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+
+	"toolpocket/internal/pathportable"
 )
 
 // columnWidths are the field-table column widths. The user can drag the
@@ -176,6 +178,15 @@ func (m *Model) loadPrefs() {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return
 	}
+	changed := pathportable.NormalizeAll(data.Files)
+	resolved, c := pathportable.Normalize(data.LastFile)
+	data.LastFile = resolved
+	if c {
+		changed = true
+	}
+	if changed {
+		writePrefsFile(m.prefsPath, data)
+	}
 	m.fileList = data.Files
 	if data.Columns != nil {
 		m.cols = *data.Columns
@@ -185,6 +196,21 @@ func (m *Model) loadPrefs() {
 		m.midSplit.Pos = data.MidWidth
 	}
 	m.savedSession = data
+}
+
+// writePrefsFile stores the preferences with user-home paths in portable form.
+func writePrefsFile(path string, data prefsState) {
+	if path == "" {
+		return
+	}
+	data.Files = pathportable.PortableAll(data.Files)
+	data.LastFile = pathportable.Portable(data.LastFile)
+	raw, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	_ = os.WriteFile(path, raw, 0o600)
 }
 
 func (m *Model) persistState() {
@@ -199,12 +225,7 @@ func (m *Model) persistState() {
 		MidWidth:  m.midSplit.Pos,
 		Columns:   &m.cols,
 	}
-	raw, err := json.MarshalIndent(data, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(m.prefsPath), 0o700)
-	_ = os.WriteFile(m.prefsPath, raw, 0o600)
+	writePrefsFile(m.prefsPath, data)
 }
 
 // OnClosed remembers the open document, its tabs and the panel/column widths.

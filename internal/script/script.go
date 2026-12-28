@@ -1,10 +1,13 @@
 // Package script runs Apifox/Postman-style pre-request and post-response
-// JavaScript through the goja engine, exposing a practical subset of the pm API.
+// JavaScript through the goja engine, exposing the pm API with offline
+// built-in libraries.
 package script
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +22,13 @@ type Scope interface {
 	Set(scope, key, value string)
 }
 
+// ScopeExt is implemented by stores that can delete variables and enumerate a
+// scope (used by pm.*.unset/clear/toObject).
+type ScopeExt interface {
+	Unset(scope, key string)
+	Keys(scope string) map[string]string
+}
+
 // Header is one HTTP header passed to or returned from a script.
 type Header struct {
 	Key   string
@@ -30,6 +40,7 @@ type PreInput struct {
 	Method  string
 	URL     string
 	Headers []Header
+	Vault   map[string]string
 }
 
 // PreOutput is the request after the script ran.
@@ -39,6 +50,7 @@ type PreOutput struct {
 	Headers []Header
 	Logs    []string
 	Err     error
+	Vault   map[string]string
 }
 
 // Response is the response as seen by a post-response script.
@@ -60,12 +72,23 @@ type Assertion struct {
 
 // PostOutput is what a post-response script produced.
 type PostOutput struct {
-	Assertions []Assertion
-	Logs       []string
-	Err        error
+	Assertions    []Assertion
+	Logs          []string
+	Err           error
+	Visualization string
 }
 
-const scriptTimeout = 5 * time.Second
+const scriptTimeout = 2 * time.Second
+
+type scriptRuntime struct {
+	vm            *goja.Runtime
+	logs          *[]string
+	scope         Scope
+	modules       map[string]goja.Value
+	local         map[string]map[string]string
+	vault         map[string]string
+	visualization *string
+}
 
 const prelude = `(function () {
   function fmt(v) {
@@ -158,8 +181,22 @@ const prelude = `(function () {
   }
 })();`
 
-func newVM(logs *[]string) *goja.Runtime {
+func newRuntime(logs *[]string, scope Scope, vault map[string]string) *scriptRuntime {
 	vm := goja.New()
+	rt := &scriptRuntime{
+		vm:      vm,
+		logs:    logs,
+		scope:   scope,
+		modules: map[string]goja.Value{},
+		local: map[string]map[string]string{
+			"collectionVariables": {},
+			"iterationData":       {},
+		},
+		vault: vault,
+	}
+	if rt.vault == nil {
+		rt.vault = map[string]string{}
+	}
 	console := vm.NewObject()
 	_ = console.Set("log", func(call goja.FunctionCall) goja.Value {
 		parts := make([]string, 0, len(call.Arguments))
@@ -170,7 +207,17 @@ func newVM(logs *[]string) *goja.Runtime {
 		return goja.Undefined()
 	})
 	_ = vm.Set("console", console)
-	return vm
+	rt.installHelpers()
+	requireFn := func(call goja.FunctionCall) goja.Value {
+		name := valueString(call.Argument(0))
+		v, err := rt.loadModule(name)
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return v
+	}
+	_ = vm.Set("require", requireFn)
+	return rt
 }
 
 func valueString(v goja.Value) string {
@@ -209,63 +256,117 @@ func errorText(err error) string {
 
 func withTimeout(vm *goja.Runtime) func() {
 	timer := time.AfterFunc(scriptTimeout, func() {
-		vm.Interrupt("脚本执行超时（5 秒）")
+		vm.Interrupt("脚本执行超时（2 秒）")
 	})
 	return func() { timer.Stop() }
 }
 
-func makeVarScope(vm *goja.Runtime, scope Scope, name string) *goja.Object {
-	obj := vm.NewObject()
-	_ = obj.Set("get", func(call goja.FunctionCall) goja.Value {
-		key := argumentString(call, 0)
-		if v, ok := scope.Get(name, key); ok {
-			return vm.ToValue(v)
-		}
-		if name == "variables" {
-			if v, ok := scope.Get("environment", key); ok {
-				return vm.ToValue(v)
-			}
-			if v, ok := scope.Get("globals", key); ok {
-				return vm.ToValue(v)
-			}
-		}
-		return goja.Undefined()
-	})
-	_ = obj.Set("set", func(call goja.FunctionCall) goja.Value {
-		key := argumentString(call, 0)
-		if key == "" {
-			return goja.Undefined()
-		}
-		scope.Set(name, key, argumentString(call, 1))
-		return goja.Undefined()
-	})
-	if name == "variables" {
-		_ = obj.Set("replaceIn", func(call goja.FunctionCall) goja.Value {
-			text := argumentString(call, 0)
-			return vm.ToValue(replaceTemplates(text, scope))
-		})
+func (rt *scriptRuntime) getVar(scopeName, key string) (string, bool) {
+	if key == "" {
+		return "", false
 	}
-	return obj
+	switch scopeName {
+	case "variables":
+		if v, ok := rt.scope.Get("variables", key); ok {
+			return v, true
+		}
+		if m := rt.local["iterationData"]; m != nil {
+			if v, ok := m[key]; ok {
+				return v, true
+			}
+		}
+		if v, ok := rt.scope.Get("environment", key); ok {
+			return v, true
+		}
+		if m := rt.local["collectionVariables"]; m != nil {
+			if v, ok := m[key]; ok {
+				return v, true
+			}
+		}
+		return rt.scope.Get("globals", key)
+	case "environment", "globals":
+		return rt.scope.Get(scopeName, key)
+	default:
+		if m := rt.local[scopeName]; m != nil {
+			v, ok := m[key]
+			return v, ok
+		}
+		return rt.scope.Get(scopeName, key)
+	}
 }
 
-func replaceTemplates(text string, scope Scope) string {
+func (rt *scriptRuntime) setVar(scopeName, key, value string) {
+	if m := rt.local[scopeName]; m != nil {
+		m[key] = value
+		return
+	}
+	rt.scope.Set(scopeName, key, value)
+}
+
+func (rt *scriptRuntime) unsetVar(scopeName, key string) {
+	if m := rt.local[scopeName]; m != nil {
+		delete(m, key)
+		return
+	}
+	if ext, ok := rt.scope.(ScopeExt); ok {
+		ext.Unset(scopeName, key)
+	}
+}
+
+func (rt *scriptRuntime) scopeKeys(scopeName string) map[string]string {
+	if m := rt.local[scopeName]; m != nil {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+	if ext, ok := rt.scope.(ScopeExt); ok {
+		return ext.Keys(scopeName)
+	}
+	return map[string]string{}
+}
+
+func dynamicVariable(name string) (string, bool) {
+	switch name {
+	case "$timestamp":
+		return strconv.FormatInt(time.Now().Unix(), 10), true
+	case "$uuid":
+		return randomUUID(), true
+	case "$randomInt":
+		n, err := rand.Int(rand.Reader, big.NewInt(1000))
+		if err != nil {
+			return "0", true
+		}
+		return n.String(), true
+	}
+	return "", false
+}
+
+func randomUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "00000000-0000-4000-8000-000000000000"
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func (rt *scriptRuntime) replaceIn(scopeName, text string) string {
 	var out strings.Builder
 	for i := 0; i < len(text); {
 		if i+1 < len(text) && text[i] == '{' && text[i+1] == '{' {
 			end := strings.Index(text[i+2:], "}}")
 			if end >= 0 {
 				name := strings.TrimSpace(text[i+2 : i+2+end])
-				if v, ok := scope.Get("variables", name); ok {
+				if v, ok := rt.getVar(scopeName, name); ok {
 					out.WriteString(v)
 					i += 2 + end + 2
 					continue
 				}
-				if v, ok := scope.Get("environment", name); ok {
-					out.WriteString(v)
-					i += 2 + end + 2
-					continue
-				}
-				if v, ok := scope.Get("globals", name); ok {
+				if v, ok := dynamicVariable(name); ok {
 					out.WriteString(v)
 					i += 2 + end + 2
 					continue
@@ -278,16 +379,111 @@ func replaceTemplates(text string, scope Scope) string {
 	return out.String()
 }
 
+func (rt *scriptRuntime) makeVarScope(name string) *goja.Object {
+	vm := rt.vm
+	obj := vm.NewObject()
+	_ = obj.Set("get", func(call goja.FunctionCall) goja.Value {
+		key := argumentString(call, 0)
+		if v, ok := rt.getVar(name, key); ok {
+			return vm.ToValue(v)
+		}
+		return goja.Undefined()
+	})
+	_ = obj.Set("set", func(call goja.FunctionCall) goja.Value {
+		key := argumentString(call, 0)
+		if key == "" {
+			return goja.Undefined()
+		}
+		rt.setVar(name, key, argumentString(call, 1))
+		return goja.Undefined()
+	})
+	_ = obj.Set("has", func(call goja.FunctionCall) goja.Value {
+		_, ok := rt.getVar(name, argumentString(call, 0))
+		return vm.ToValue(ok)
+	})
+	_ = obj.Set("unset", func(call goja.FunctionCall) goja.Value {
+		rt.unsetVar(name, argumentString(call, 0))
+		return goja.Undefined()
+	})
+	_ = obj.Set("clear", func(call goja.FunctionCall) goja.Value {
+		if m := rt.local[name]; m != nil {
+			for k := range m {
+				delete(m, k)
+			}
+			return goja.Undefined()
+		}
+		for k := range rt.scopeKeys(name) {
+			rt.unsetVar(name, k)
+		}
+		return goja.Undefined()
+	})
+	_ = obj.Set("toObject", func(call goja.FunctionCall) goja.Value {
+		o := vm.NewObject()
+		for k, v := range rt.scopeKeys(name) {
+			_ = o.Set(k, v)
+		}
+		return o
+	})
+	_ = obj.Set("replaceIn", func(call goja.FunctionCall) goja.Value {
+		return vm.ToValue(rt.replaceIn(name, argumentString(call, 0)))
+	})
+	return obj
+}
+
+func (rt *scriptRuntime) makeVault() *goja.Object {
+	vm := rt.vm
+	obj := vm.NewObject()
+	resolved := func(v goja.Value) goja.Value {
+		p, resolve, _ := vm.NewPromise()
+		_ = resolve(v)
+		return vm.ToValue(p)
+	}
+	_ = obj.Set("get", func(call goja.FunctionCall) goja.Value {
+		key := argumentString(call, 0)
+		if v, ok := rt.vault[key]; ok {
+			return resolved(vm.ToValue(v))
+		}
+		return resolved(goja.Undefined())
+	})
+	_ = obj.Set("set", func(call goja.FunctionCall) goja.Value {
+		key := argumentString(call, 0)
+		if key != "" {
+			rt.vault[key] = argumentString(call, 1)
+		}
+		return resolved(goja.Undefined())
+	})
+	_ = obj.Set("unset", func(call goja.FunctionCall) goja.Value {
+		delete(rt.vault, argumentString(call, 0))
+		return resolved(goja.Undefined())
+	})
+	return obj
+}
+
+func (rt *scriptRuntime) addCommonPM(pm *goja.Object) {
+	_ = pm.Set("variables", rt.makeVarScope("variables"))
+	_ = pm.Set("environment", rt.makeVarScope("environment"))
+	_ = pm.Set("globals", rt.makeVarScope("globals"))
+	_ = pm.Set("collectionVariables", rt.makeVarScope("collectionVariables"))
+	_ = pm.Set("iterationData", rt.makeVarScope("iterationData"))
+	_ = pm.Set("vault", rt.makeVault())
+	_ = pm.Set("sendRequest", func(call goja.FunctionCall) goja.Value {
+		return rt.sendRequest(call)
+	})
+}
+
 // RunPre executes a pre-request script and returns the request it changed.
 func RunPre(code string, in PreInput, scope Scope) PreOutput {
-	out := PreOutput{Method: in.Method, URL: in.URL, Headers: append([]Header{}, in.Headers...)}
-	vm := newVM(&out.Logs)
-	defer withTimeout(vm)()
+	vault := in.Vault
+	if vault == nil {
+		vault = map[string]string{}
+	}
+	out := PreOutput{Method: in.Method, URL: in.URL, Headers: append([]Header{}, in.Headers...), Vault: vault}
+	rt := newRuntime(&out.Logs, scope, vault)
+	defer withTimeout(rt.vm)()
+	vm := rt.vm
 
 	pm := vm.NewObject()
-	_ = pm.Set("variables", makeVarScope(vm, scope, "variables"))
-	_ = pm.Set("environment", makeVarScope(vm, scope, "environment"))
-	_ = pm.Set("globals", makeVarScope(vm, scope, "globals"))
+	rt.addCommonPM(pm)
 	req := vm.NewObject()
 	_ = req.Set("method", in.Method)
 	_ = req.Set("url", in.URL)
@@ -370,14 +566,23 @@ func RunPre(code string, in PreInput, scope Scope) PreOutput {
 // RunPost executes a post-response script: pm.test assertions, variable updates
 // and console logs.
 func RunPost(code string, resp Response, scope Scope) PostOutput {
+	return RunPostWithVault(code, resp, scope, nil)
+}
+
+// RunPostWithVault runs a post-response script sharing vault with the earlier
+// pre-request stage of the same send.
+func RunPostWithVault(code string, resp Response, scope Scope, vault map[string]string) PostOutput {
+	if vault == nil {
+		vault = map[string]string{}
+	}
 	out := PostOutput{}
-	vm := newVM(&out.Logs)
-	defer withTimeout(vm)()
+	rt := newRuntime(&out.Logs, scope, vault)
+	rt.visualization = &out.Visualization
+	defer withTimeout(rt.vm)()
+	vm := rt.vm
 
 	pm := vm.NewObject()
-	_ = pm.Set("variables", makeVarScope(vm, scope, "variables"))
-	_ = pm.Set("environment", makeVarScope(vm, scope, "environment"))
-	_ = pm.Set("globals", makeVarScope(vm, scope, "globals"))
+	rt.addCommonPM(pm)
 
 	response := vm.NewObject()
 	_ = response.Set("code", resp.Code)
@@ -415,6 +620,20 @@ func RunPost(code string, resp Response, scope Scope) PostOutput {
 	}
 	_ = response.Set("cookies", cookies)
 	_ = pm.Set("response", response)
+
+	visualizer := vm.NewObject()
+	_ = visualizer.Set("set", func(call goja.FunctionCall) goja.Value {
+		template := argumentString(call, 0)
+		rendered, err := rt.renderVisualizer(template, call.Argument(1))
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		if rt.visualization != nil {
+			*rt.visualization = rendered
+		}
+		return goja.Undefined()
+	})
+	_ = pm.Set("visualizer", visualizer)
 
 	_ = pm.Set("test", func(call goja.FunctionCall) goja.Value {
 		name := argumentString(call, 0)

@@ -135,6 +135,44 @@ func typeInto(t *testing.T, driver *app.Driver, label, text string) {
 	}
 }
 
+// scrollUntilHitCount wheels the request area until at least n controls
+// labeled label are painted, so tests can reach the second script section.
+func scrollUntilHitCount(t *testing.T, driver *app.Driver, label string, n int) {
+	t.Helper()
+	count := func() int {
+		c := 0
+		for _, hit := range driver.Snapshot().Hits {
+			if !hit.IsLabel && hit.Label == label {
+				c++
+			}
+		}
+		return c
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	f := driver.Frame()
+	for i := 0; i < 6; i++ {
+		if err := driver.Scroll(gfx.ScrollEvent{X: f.Width * 0.55, Y: f.Height * 0.35, DeltaY: -3000}); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 40 && count() < n; i++ {
+		if err := driver.Scroll(gfx.ScrollEvent{X: f.Width * 0.55, Y: f.Height * 0.35, DeltaY: 120}); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count() < n {
+		t.Fatalf("could not scroll %d %q into view; have: %s", n, label, hitLabels(driver))
+	}
+}
+
 func shows(driver *app.Driver, want string) bool {
 	for _, label := range driver.Snapshot().Labels {
 		if strings.Contains(label.Value, want) {
@@ -280,12 +318,13 @@ func TestSendRequestAndResponseViews(t *testing.T) {
 		t.Fatalf("headers tab does not show X-Test: %v", driver.Snapshot().Labels)
 	}
 	clickLabel(t, driver, "Cookies")
-	if !shows(driver, "sid = abc") {
+	if !shows(driver, "sid") || !shows(driver, "abc") {
 		t.Fatalf("cookies tab does not show cookie")
 	}
+	clickLabel(t, driver, "正文")
 	clickLabel(t, driver, "原始")
 	if !shows(driver, `"ok":true`) {
-		t.Fatalf("raw tab does not show raw body")
+		t.Fatalf("raw mode does not show raw body")
 	}
 	clickLabel(t, driver, "美化")
 
@@ -635,6 +674,14 @@ func TestCurlPasteImportAndExport(t *testing.T) {
 	clickLabel(t, driver, "接口")
 	clickLabel(t, driver, "导入")
 	clickLabel(t, driver, "导入 Postman / VivaAPI 文件…")
+	waitUntil(t, driver, func() bool { return m.importReviewOpen }, "import review dialog", 3*time.Second)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !shows(driver, "识别格式") || !shows(driver, "Postman 2.1") {
+		t.Fatalf("import review missing format: %v", driver.Snapshot().Labels)
+	}
+	clickLabel(t, driver, "确认导入")
 	waitUntil(t, driver, func() bool { return len(m.ws.ActiveProject().Modules) == before+1 }, "module import", 3*time.Second)
 	newMod := m.ws.FindModule(m.ws.ActiveModuleID)
 	if newMod == nil || newMod.Name != "导入的集合" || len(newMod.Items) != 1 {
@@ -1893,11 +1940,11 @@ func TestPrePostOperationsUI(t *testing.T) {
 	typeInto(t, driver, "URL", srv.URL+"/pre?t={{who}}")
 
 	// Pre operations: a variable step and a script.
-	clickLabel(t, driver, "前置操作")
+	clickLabel(t, driver, "脚本")
 	clickLabel(t, driver, "＋ 变量设置")
 	typeInto(t, driver, "变量名", "who")
 	typeInto(t, driver, "变量值", "{{preToken}}-x")
-	clickLabel(t, driver, "＋ 脚本")
+	clickLabelN(t, driver, "＋ 脚本", 0)
 	preScript := `pm.variables.set("preToken", "tok-pre"); pm.request.headers.upsert("X-Custom", "from-pre"); console.log("pre ok");`
 	typeInto(t, driver, "前置脚本", preScript)
 	if len(item.Request.PreOps) != 2 || item.Request.PreOps[1].Script != preScript {
@@ -1905,19 +1952,26 @@ func TestPrePostOperationsUI(t *testing.T) {
 	}
 
 	// Post operations: two structured assertions, one extract, one script.
-	clickLabel(t, driver, "后置操作")
+	scrollUntilHitCount(t, driver, "＋ 断言", 1)
 	clickLabel(t, driver, "＋ 断言") // status equals 200 (defaults)
+	scrollUntilHitCount(t, driver, "＋ 断言", 1)
 	clickLabel(t, driver, "＋ 断言")
+	scrollUntilHitCount(t, driver, "断言对象", 2)
 	clickLabelN(t, driver, "断言对象", 1)
 	clickLabel(t, driver, "响应 JSON")
 	typeInto(t, driver, "JSON 路径", "ok")
+	scrollUntilHitCount(t, driver, "期望值", 2)
 	typeIntoN(t, driver, "期望值", "true", 1)
 
+	scrollUntilHitCount(t, driver, "＋ 提取变量", 1)
 	clickLabel(t, driver, "＋ 提取变量")
+	scrollUntilHitCount(t, driver, "提取表达式", 1)
 	typeInto(t, driver, "提取表达式", "method")
 	typeInto(t, driver, "变量名", "lastMethod")
 
-	clickLabel(t, driver, "＋ 脚本")
+	scrollUntilHitCount(t, driver, "＋ 脚本", 2)
+	clickLabelN(t, driver, "＋ 脚本", 1)
+	scrollUntilHitCount(t, driver, "后置脚本", 1)
 	postScript := `pm.test("脚本断言成功", function () { pm.expect(pm.response.json().ua).to.equal("VivaAPI/1.0"); }); pm.environment.set("respMethod", pm.response.json().method); console.log("post ok"); pm.test("脚本断言失败", function () { pm.expect(pm.response.code).to.equal(201); });`
 	typeInto(t, driver, "后置脚本", postScript)
 	if len(item.Request.PostOps) != 4 {
@@ -1998,8 +2052,8 @@ func TestPrePostOperationsUI(t *testing.T) {
 func TestPreScriptErrorAbortsRequest(t *testing.T) {
 	m, driver := openApp(t)
 	item := m.ws.ActiveRequest()
-	clickLabel(t, driver, "前置操作")
-	clickLabel(t, driver, "＋ 脚本")
+	clickLabel(t, driver, "脚本")
+	clickLabelN(t, driver, "＋ 脚本", 0)
 	typeInto(t, driver, "前置脚本", `throw new Error("pre boom")`)
 	clickLabel(t, driver, "发送")
 	waitUntil(t, driver, func() bool {
@@ -2576,7 +2630,7 @@ func TestResponseActualRequestTabAndCurl(t *testing.T) {
 		`{"user":"tok-321"}`,
 		curlPostPrefix(),
 		"-H 'Authorization: Bearer tok-321'",
-		`-d '{"user":"tok-321"}'`,
+		`--data-raw '{"user":"tok-321"}'`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("actual request view missing %q:\n%s", want, text)
@@ -3198,6 +3252,10 @@ func TestModuleBarSearchesAllModulesAndJumps(t *testing.T) {
 
 func TestJSONStructureRowsCompactAndKeyWidthAdapts(t *testing.T) {
 	m, driver := openApp(t)
+	m.ws.UI.ReqLayout = "vertical"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	clickLabel(t, driver, "接口 POST 示例")
 	clickLabel(t, driver, "请求体")
 	clickLabel(t, driver, "结构")
@@ -3248,6 +3306,10 @@ func TestJSONStructureRowsCompactAndKeyWidthAdapts(t *testing.T) {
 
 func TestResponsePaneHeightIsRemembered(t *testing.T) {
 	m, driver := openApp(t)
+	m.ws.UI.ReqLayout = "vertical"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	b := hitBounds(t, driver, "调整请求与响应的高度")
 	x, y := b.X+b.Width/2, b.Y+b.Height/2
 	if err := driver.Press(x, y, gfx.PointerButtonPrimary); err != nil {
@@ -3308,19 +3370,11 @@ func TestPinnedSMSRequestShowsLongJSONFieldName(t *testing.T) {
 	t.Fatal("未找到短信接口的字段名")
 }
 
-func TestEditTabEditsInterfaceNameAndAddress(t *testing.T) {
+func TestURLBarEditsAddressAndParams(t *testing.T) {
 	m, driver := openApp(t)
 	clickLabel(t, driver, "接口 GET 示例")
-	clickLabel(t, driver, "编辑")
 	item := m.ws.ActiveRequest()
-	typeInto(t, driver, "接口名称", "查询订单")
-	if item.Name != "查询订单" {
-		t.Fatalf("name edit = %q", item.Name)
-	}
-	if !shows(driver, "接口 查询订单") && !shows(driver, "查询订单") {
-		t.Fatal("sidebar did not reflect renamed interface")
-	}
-	typeInto(t, driver, "接口地址", "https://example.test/orders?page=2&size=10")
+	typeInto(t, driver, "URL", "https://example.test/orders?page=2&size=10")
 	if item.Request.URL != "https://example.test/orders?page=2&size=10" {
 		t.Fatalf("address edit = %q", item.Request.URL)
 	}
@@ -3333,7 +3387,6 @@ func TestEditTabEditsInterfaceNameAndAddress(t *testing.T) {
 	if len(enabled) != 2 || enabled[0].Key != "page" || enabled[0].Value != "2" || enabled[1].Key != "size" || enabled[1].Value != "10" {
 		t.Fatalf("params not synced from edited address: %+v", item.Request.Params)
 	}
-	// The URL bar above reflects the edited address.
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -3343,7 +3396,7 @@ func TestEditTabEditsInterfaceNameAndAddress(t *testing.T) {
 	m.flushSave()
 	reloaded := newModel(m.path, store.NewMemorySecrets())
 	rit := reloaded.ws.ActiveRequest()
-	if rit == nil || rit.Name != "查询订单" || rit.Request.URL != "https://example.test/orders?page=2&size=10" {
+	if rit == nil || rit.Request.URL != "https://example.test/orders?page=2&size=10" {
 		t.Fatalf("edits not persisted: %+v", rit)
 	}
 }
@@ -3359,7 +3412,9 @@ func TestURLPrefixInheritanceAndEditTabTag(t *testing.T) {
 	item := m.ws.AddRequest(mod.ID, folder.ID, "查询用户")
 	item.Request.URL = "/users?page=1"
 	m.openRequest(item.ID)
-	clickLabel(t, driver, "编辑")
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 
 	if !shows(driver, srv.URL) {
 		t.Fatalf("edit tab missing inherited URL prefix tag: %v", driver.Snapshot().Labels)
@@ -3367,11 +3422,8 @@ func TestURLPrefixInheritanceAndEditTabTag(t *testing.T) {
 	if !shows(driver, "/users?page=1") {
 		t.Fatalf("edit tab URL field should show the relative path only: %v", driver.Snapshot().Labels)
 	}
-	if !shows(driver, "模块「示例」") {
-		t.Fatalf("effective prefix source missing: %v", driver.Snapshot().Labels)
-	}
 	// Editing the path keeps the address relative and therefore inherits the prefix.
-	typeInto(t, driver, "接口地址", "/users?page=2")
+	typeInto(t, driver, "URL", "/users?page=2")
 	if item.Request.URL != "/users?page=2" {
 		t.Fatalf("relative path edit stored %q", item.Request.URL)
 	}
@@ -3520,6 +3572,10 @@ func TestVivaAPITextFieldsAvoidMonoSelectionMismatch(t *testing.T) {
 
 func TestParamsKeyColumnAdaptsWidth(t *testing.T) {
 	m, driver := openApp(t)
+	m.ws.UI.ReqLayout = "vertical"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	item := m.ws.ActiveRequest()
 	item.Request.Params = []store.KV{
 		{ID: "p1", Key: "a", Value: "1", Enabled: true},

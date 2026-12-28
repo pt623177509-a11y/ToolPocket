@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"runtime"
+	"sort"
 	"strings"
 
 	"toolpocket/internal/store"
@@ -48,6 +49,16 @@ func ParseCurl(command string) (store.Request, error) {
 	addHeader := func(line string) {
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
+			// cURL's "Key;" form sends a header with an empty value.
+			key = strings.TrimSpace(line)
+			if key == "" || !strings.HasSuffix(key, ";") {
+				return
+			}
+			key = strings.TrimSpace(strings.TrimSuffix(key, ";"))
+			if key == "" {
+				return
+			}
+			headers = append(headers, store.KV{ID: store.NewID("kv"), Key: key, Enabled: true})
 			return
 		}
 		key = strings.TrimSpace(key)
@@ -346,7 +357,7 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 				headers = append(headers, [2]string{"Content-Type", "application/x-www-form-urlencoded"})
 			}
 			if encoded := values.Encode(); encoded != "" {
-				bodyArgs = append(bodyArgs, [2]string{"-d", encoded})
+				bodyArgs = append(bodyArgs, [2]string{"--data-raw", encoded})
 			}
 		case store.BodyMultipart:
 			for _, kv := range req.Body.Form {
@@ -354,10 +365,17 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 					continue
 				}
 				if kv.IsFile {
-					bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=@" + kv.Value})
+					bodyArgs = append(bodyArgs, [2]string{"--form", kv.Key + "=@" + kv.Value})
 				} else {
-					bodyArgs = append(bodyArgs, [2]string{"-F", kv.Key + "=" + kv.Value})
+					bodyArgs = append(bodyArgs, [2]string{"--form-string", kv.Key + "=" + kv.Value})
 				}
+			}
+		case store.BodyGraphQL:
+			if !hasContentType {
+				headers = append(headers, [2]string{"Content-Type", "application/json"})
+			}
+			if payload, err := GraphQLPayload(req.Body.Query, req.Body.Variables); err == nil {
+				bodyArgs = append(bodyArgs, [2]string{"--data-raw", string(payload)})
 			}
 		case store.BodyBinary:
 			if req.Body.File != "" {
@@ -372,12 +390,25 @@ func ExportCurl(req store.Request, resolver *Resolver) string {
 				raw = store.FilterJSONBody(raw, req.Body.DisabledJSON)
 			}
 			if raw != "" {
-				bodyArgs = append(bodyArgs, [2]string{"-d", raw})
+				bodyArgs = append(bodyArgs, [2]string{"--data-raw", raw})
 			}
 		}
 	}
+	sortHeaderPairs(headers)
 
 	return formatCurl(runtime.GOOS, method, target, headers, bodyArgs)
+}
+
+// sortHeaderPairs orders headers by name, then value, as Reva's generated
+// cURL does, so the same request always prints the same command.
+func sortHeaderPairs(headers [][2]string) {
+	sort.SliceStable(headers, func(i, j int) bool {
+		a, b := strings.ToLower(headers[i][0]), strings.ToLower(headers[j][0])
+		if a != b {
+			return a < b
+		}
+		return headers[i][1] < headers[j][1]
+	})
 }
 
 func formatCurl(goos, method, target string, headers, body [][2]string) string {
@@ -389,7 +420,11 @@ func formatCurl(goos, method, target string, headers, body [][2]string) string {
 	var b strings.Builder
 	b.WriteString(program + " -X " + method + " " + quote(target))
 	for _, h := range headers {
-		b.WriteString(continuation + "-H " + quote(h[0]+": "+h[1]))
+		line := h[0] + ": " + h[1]
+		if h[1] == "" {
+			line = h[0] + ";"
+		}
+		b.WriteString(continuation + "-H " + quote(line))
 	}
 	for _, arg := range body {
 		b.WriteString(continuation + arg[0] + " " + quote(arg[1]))
@@ -401,8 +436,10 @@ func basicToken(user, pass string) string {
 	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 }
 
+// shellQuote quotes a POSIX shell argument using Reva's style: a single quote
+// inside the text is written as '"'"' so the command stays readable.
 func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
 // shellSplit splits a shell command into words, honoring single quotes,

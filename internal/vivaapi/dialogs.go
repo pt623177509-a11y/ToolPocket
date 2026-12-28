@@ -20,6 +20,14 @@ func (m *model) dialogs(theme gfx.Theme) {
 	m.envDialog(theme)
 	m.authDialog(theme)
 	m.urlPrefixDialog(theme)
+	m.previewDialog(theme)
+	m.responseCompareDialog(theme)
+	m.responseFilterDialog(theme)
+	m.graphQLSchemaDialog(theme)
+	m.importReviewDialog(theme)
+	m.quickOpenDialog(theme)
+	m.cookieManagerDialog(theme)
+	m.certManagerDialog(theme)
 	// Confirmation sits above any dialog that asked for it.
 	m.confirmDialog(theme)
 }
@@ -148,11 +156,25 @@ func (m *model) settingsDialog(theme gfx.Theme) {
 // the standalone settings dialog and by ToolPocket's VivaAPI settings tab.
 func (m *model) vivaapiSettingsView(theme gfx.Theme) {
 	ui.Column().Gap(14).Children(func() {
-		ui.Column().Gap(4).Children(func() {
-			ui.Text("默认超时（秒）").Muted().FontSize(12)
-			if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Changed() {
-				m.onSettingsChanged()
-			}
+		ui.Row().Gap(18).Children(func() {
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("请求/响应布局").Muted().FontSize(12)
+				layout := m.reqLayout()
+				if ui.Choice(&layout, []string{"horizontal", "vertical"}, func(v string) string {
+					if v == "vertical" {
+						return "上下排列"
+					}
+					return "左右并排"
+				}).Label("请求/响应布局").Changed() {
+					m.setReqLayout(layout)
+				}
+			})
+			ui.Column().Gap(4).Children(func() {
+				ui.Text("默认超时（秒）").Muted().FontSize(12)
+				if ui.TextField(&m.timeoutText, "默认超时（秒）", "30").Width(160).Changed() {
+					m.onSettingsChanged()
+				}
+			})
 		})
 		ui.Column().Gap(4).Children(func() {
 			ui.Text("默认 User-Agent").Muted().FontSize(12)
@@ -409,6 +431,30 @@ func (m *model) envVarsToolbar(theme gfx.Theme, vars *[]store.Var, addLabel stri
 	})
 }
 
+// modulesUsingBaseURL returns the modules whose effective URL prefix is key.
+func (m *model) modulesUsingBaseURL(key string) []string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	var names []string
+	for pi := range m.ws.Projects {
+		for mi := range m.ws.Projects[pi].Modules {
+			mod := &m.ws.Projects[pi].Modules[mi]
+			if mod.URLPrefix == key {
+				names = append(names, mod.Name)
+				continue
+			}
+			if mod.URLPrefix == "" || mod.URLPrefix == store.URLPrefixInherit {
+				if name, _ := dominantModuleURLPrefix(mod); name == key {
+					names = append(names, mod.Name)
+				}
+			}
+		}
+	}
+	return names
+}
+
 func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section string, onChange func()) {
 	q := strings.ToLower(strings.TrimSpace(filter))
 	ui.Column().Gap(2).Children(func() {
@@ -417,6 +463,9 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 			ui.Text("启用").FontSize(10).Color(muted).Width(24).TextCenter()
 			ui.Text("变量名").FontSize(11).Color(muted).Width(220)
 			ui.Text("变量值").FontSize(11).Color(muted).Grow(1)
+			if section == "base" {
+				ui.Text("使用模块").FontSize(11).Color(muted).Width(180)
+			}
 			ui.Text("保密").FontSize(11).Color(muted).Width(38).TextCenter()
 			ui.Text("操作").FontSize(11).Color(muted).Width(40).TextCenter()
 		})
@@ -458,6 +507,15 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 				}
 				if keyField.Changed() || valField.Changed() {
 					changed = true
+				}
+				if section == "base" {
+					usedName := "未使用"
+					usedColor := theme.MutedForeground
+					if names := m.modulesUsingBaseURL(v.Key); len(names) > 0 {
+						usedName = strings.Join(names, "、")
+						usedColor = theme.Foreground
+					}
+					ui.Text(usedName).FontSize(11).Color(usedColor).Width(180).Ellipsis()
 				}
 				if toggleChip(theme, v.Secret, "变量保密", "保密").Tooltip("值存入系统钥匙串，不写入工作区文件").Clicked() {
 					v.Secret = !v.Secret

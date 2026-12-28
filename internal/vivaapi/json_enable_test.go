@@ -28,6 +28,10 @@ func TestJSONStructureEnableCheckbox(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	m, driver := openApp(t)
+	m.ws.UI.ReqLayout = "vertical"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	clickLabel(t, driver, "接口 POST 示例")
 	item := m.ws.ActiveRequest()
 	item.Request.URL = srv.URL + "/api"
