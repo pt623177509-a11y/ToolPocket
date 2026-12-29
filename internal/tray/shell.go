@@ -27,6 +27,7 @@ const (
 	ToolAPI     = "vivaapi"
 	ToolPDMA    = "pdma"
 	ToolHistory = "history"
+	ToolELK     = "elk"
 )
 
 // Tool is one entry of the quick-window tool picker.
@@ -42,6 +43,7 @@ var SuiteTools = []Tool{
 	{ToolAPI, "VivaAPI"},
 	{ToolPDMA, "Pdma"},
 	{ToolHistory, "AI 历史"},
+	{ToolELK, "Elk"},
 }
 
 // Theme mode values, matching the workspace settings.
@@ -60,6 +62,8 @@ func DefaultSize(tool string) appconfig.QuickSize {
 		return appconfig.QuickSize{Width: 640, Height: 700}
 	case ToolHistory:
 		return appconfig.QuickSize{Width: 1100, Height: 700}
+	case ToolELK:
+		return appconfig.QuickSize{Width: 1200, Height: 760}
 	default:
 		return appconfig.QuickSize{Width: 960, Height: 680}
 	}
@@ -348,6 +352,8 @@ func (s *Shell) toolTitle(id string) string {
 		return "Pdma"
 	case ToolHistory:
 		return "AI 历史"
+	case ToolELK:
+		return "Elk"
 	}
 	return "ToolPocket"
 }

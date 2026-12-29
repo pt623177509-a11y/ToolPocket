@@ -12,6 +12,7 @@ import (
 
 	"toolpocket/internal/appconfig"
 	"toolpocket/internal/appdir"
+	"toolpocket/internal/elk"
 	"toolpocket/internal/history"
 	"toolpocket/internal/ignite"
 	"toolpocket/internal/pdmaner"
@@ -27,16 +28,17 @@ const (
 	tabAPI     = "vivaapi"
 	tabPDMA    = "pdma"
 	tabHistory = "history"
+	tabELK     = "elk"
 	tabToolbox = "toolbox"
 )
 
 type settings = appconfig.Settings
 
-var defaultTabOrder = []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox}
+var defaultTabOrder = []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK, tabToolbox}
 
 func validTab(tab string) bool {
 	switch tab {
-	case tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox:
+	case tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK, tabToolbox:
 		return true
 	default:
 		return false
@@ -53,13 +55,36 @@ func normalizeTabOrder(saved []string) []string {
 		order = append(order, tab)
 		seen[tab] = true
 	}
-	for _, tab := range defaultTabOrder {
-		if !seen[tab] {
-			order = append(order, tab)
-			seen[tab] = true
+	// Insert a tab missing from saved settings at its default position: right
+	// after the nearest earlier default tab that is already in the order, so
+	// a new tab (Elk) lands to the right of AI 历史 instead of at the
+	// far right of an existing user's saved layout.
+	for i, tab := range defaultTabOrder {
+		if seen[tab] {
+			continue
 		}
+		pos := 0
+		for j := i - 1; j >= 0; j-- {
+			if idx := indexTab(order, defaultTabOrder[j]); idx >= 0 {
+				pos = idx + 1
+				break
+			}
+		}
+		order = append(order, "")
+		copy(order[pos+1:], order[pos:])
+		order[pos] = tab
+		seen[tab] = true
 	}
 	return order
+}
+
+func indexTab(order []string, tab string) int {
+	for i, t := range order {
+		if t == tab {
+			return i
+		}
+	}
+	return -1
 }
 
 type paths struct {
@@ -70,6 +95,7 @@ type paths struct {
 	historyPrefs string
 	toolboxPrefs string
 	settingsPath string
+	elkConfig    string
 	claudeRoot   string
 	codexRoot    string
 	geminiRoot   string
@@ -97,6 +123,7 @@ type model struct {
 	ignite  *ignite.App
 	api     *vivaapi.App
 	hist    *history.Model
+	elk     *elk.Model
 	pdma    *pdmaner.Model
 	toolbox *toolbox.Model
 	tray    *tray.Shell
@@ -126,6 +153,7 @@ func defaultPaths() paths {
 		historyPrefs: p.HistoryPrefs,
 		toolboxPrefs: p.ToolboxPrefs,
 		settingsPath: p.SettingsPath,
+		elkConfig:    p.ElkConfig,
 		claudeRoot:   p.ClaudeRoot,
 		codexRoot:    p.CodexRoot,
 		geminiRoot:   p.GeminiRoot,
@@ -185,6 +213,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 	}, p.historyCache, p.historyPrefs, post, api.Repaint)
 	pd := pdmaner.NewWithPrefs(filepath.Join(p.dataRoot, "pdma-files.json"))
 	box := toolbox.NewWithPrefs(p.toolboxPrefs)
+	elkM := elk.New(p.elkConfig, post)
 	s := *sh.Settings()
 	tab := s.LastTab
 	if !validTab(tab) {
@@ -198,6 +227,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 		ignite:     ign,
 		api:        api,
 		hist:       hist,
+		elk:        elkM,
 		pdma:       pd,
 		toolbox:    box,
 		tray:       sh,
@@ -302,6 +332,8 @@ func (m *model) quickView(tool string) {
 		m.pdma.View()
 	case tabHistory:
 		m.hist.View()
+	case tabELK:
+		m.elk.View()
 	case tabToolbox:
 		m.toolbox.View()
 	default:
@@ -337,6 +369,8 @@ func (m *model) page() {
 				m.pdma.View()
 			case tabHistory:
 				m.hist.View()
+			case tabELK:
+				m.elk.View()
 			case tabToolbox:
 				m.toolbox.View()
 			default:
@@ -357,6 +391,8 @@ func tabLabel(tab string) string {
 		return "Pdma"
 	case tabHistory:
 		return "AI 历史"
+	case tabELK:
+		return "Elk"
 	default:
 		return "工具箱"
 	}

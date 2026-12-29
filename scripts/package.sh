@@ -2,7 +2,7 @@
 # 打包一个或全部应用，产物统一输出到 build/。
 #
 # 用法：
-#   scripts/package.sh [suite|ignite|vivaapi|pdma|history|all] [viva package 的其他参数]
+#   scripts/package.sh [suite|ignite|vivaapi|pdma|history|elk|all] [viva package 的其他参数]
 #
 # 示例：
 #   scripts/package.sh all
@@ -37,13 +37,16 @@ pdma)
 history)
 	package history "$@"
 	;;
+elk)
+	package elk "$@"
+	;;
 all)
-	for app in toolpocket ignite vivaapi pdma history; do
+	for app in toolpocket ignite vivaapi pdma history elk; do
 		package "$app" "$@"
 	done
 	;;
 *)
-	echo "用法: $0 [suite|ignite|vivaapi|pdma|history|all] [viva package 参数]" >&2
+	echo "用法: $0 [suite|ignite|vivaapi|pdma|history|elk|all] [viva package 参数]" >&2
 	exit 2
 	;;
 esac

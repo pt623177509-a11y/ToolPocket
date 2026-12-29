@@ -38,6 +38,9 @@ type Paths struct {
 	ToolboxPrefs string
 	// SettingsPath is the suite's own settings (last tab).
 	SettingsPath string
+	// ElkConfig is the ELK page's connection and default query config
+	// (URL, account, default field and filters), kept in the synced folder.
+	ElkConfig string
 	// ClaudeRoot is the local ~/.claude/projects folder.
 	ClaudeRoot string
 	// CodexRoot is the local ~/.codex/sessions folder.
@@ -79,6 +82,7 @@ func Default() Paths {
 		HistoryPrefs:     filepath.Join(root, "history.json"),
 		ToolboxPrefs:     filepath.Join(root, "toolbox.json"),
 		SettingsPath:     filepath.Join(root, "settings.json"),
+		ElkConfig:        filepath.Join(root, "elk.json"),
 		ClaudeRoot:       filepath.Join(home, ".claude", "projects"),
 		CodexRoot:        filepath.Join(home, ".codex", "sessions"),
 		GeminiRoot:       filepath.Join(home, ".gemini", "tmp"),

@@ -1,11 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +19,7 @@ import (
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 
+	"toolpocket/internal/elk"
 	"toolpocket/internal/skin"
 	"toolpocket/internal/store"
 )
@@ -65,6 +71,7 @@ func fixturePaths(t *testing.T) paths {
 		historyPrefs: filepath.Join(data, "history.json"),
 		toolboxPrefs: filepath.Join(data, "toolbox.json"),
 		settingsPath: filepath.Join(data, "settings.json"),
+		elkConfig:    filepath.Join(data, "elk.json"),
 		claudeRoot:   claude,
 		codexRoot:    filepath.Join(root, "codex", "sessions"),
 		geminiRoot:   filepath.Join(root, "gemini", "tmp"),
@@ -869,8 +876,8 @@ func TestTopTabsDefaultOrderAndLegacySettings(t *testing.T) {
 	if m.tab != tabPDMA {
 		t.Fatalf("legacy lastTab opened %q, want %q", m.tab, tabPDMA)
 	}
-	assertOrderEqual(t, "default order", m.tabOrder, []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox})
-	assertTopTabVisualOrder(t, driver, []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "工具箱"})
+	assertOrderEqual(t, "default order", m.tabOrder, []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK, tabToolbox})
+	assertTopTabVisualOrder(t, driver, []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "Elk", "工具箱"})
 	rootWaitFor(t, driver, "从左侧文件列表选择文件", 2*time.Second)
 
 	// Unknown, duplicate, and partial saved orders are repaired safely.
@@ -882,7 +889,20 @@ func TestTopTabsDefaultOrderAndLegacySettings(t *testing.T) {
 	if m2.tab != tabAPI {
 		t.Fatalf("invalid lastTab = %q, want %q", m2.tab, tabAPI)
 	}
-	assertOrderEqual(t, "repaired order", m2.tabOrder, []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory})
+	assertOrderEqual(t, "repaired order", m2.tabOrder, []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK})
+
+	// A saved layout from before ELK existed keeps its order, and ELK lands to
+	// the right of AI 历史 rather than at the far right after 工具箱.
+	legacy := []string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabToolbox}
+	assertOrderEqual(t, "legacy order gains ELK after history", normalizeTabOrder(legacy),
+		[]string{tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK, tabToolbox})
+	if err := os.WriteFile(p.settingsPath,
+		[]byte(`{"lastTab":"pdma","tabOrder":["pdma","ignite","vivaapi","history","toolbox"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m3 := newModelWith(p, store.NewMemorySecrets())
+	assertOrderEqual(t, "custom order gains ELK after history", m3.tabOrder,
+		[]string{tabPDMA, tabIgnite, tabAPI, tabHistory, tabELK, tabToolbox})
 }
 
 func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
@@ -895,12 +915,12 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 
 	// Drag the last tab onto the first one. The active tab stays VivaAPI.
 	dragTopTab(t, driver, "工具箱", "Ignite")
-	want := []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory}
+	want := []string{tabToolbox, tabIgnite, tabAPI, tabPDMA, tabHistory, tabELK}
 	assertOrderEqual(t, "order after drag", m.tabOrder, want)
 	if m.tab != tabAPI {
 		t.Fatalf("drag changed active tab to %q, want %q", m.tab, tabAPI)
 	}
-	assertTopTabVisualOrder(t, driver, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史"})
+	assertTopTabVisualOrder(t, driver, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史", "Elk"})
 	saved := loadSettings(p.settingsPath)
 	assertOrderEqual(t, "saved tabOrder", saved.TabOrder, want)
 	if saved.LastTab != tabAPI {
@@ -930,14 +950,14 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 	if err := driver2.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史"})
+	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "Ignite", "VivaAPI", "Pdma", "AI 历史", "Elk"})
 
 	// Dragging a tab past the last tab moves it to the end (the old drop logic
 	// could never place a tab after the last one).
 	igniteHit := topTabHit(t, driver2, "Ignite")
-	histHit := topTabHit(t, driver2, "AI 历史")
+	lastHit := topTabHit(t, driver2, "Elk")
 	sx, sy := igniteHit.Bounds.X+igniteHit.Bounds.Width/2, igniteHit.Bounds.Y+igniteHit.Bounds.Height/2
-	tx, ty := histHit.Bounds.X+histHit.Bounds.Width+2, histHit.Bounds.Y+histHit.Bounds.Height/2
+	tx, ty := lastHit.Bounds.X+lastHit.Bounds.Width+2, lastHit.Bounds.Y+lastHit.Bounds.Height/2
 	if err := driver2.Press(sx, sy, gfx.PointerButtonPrimary); err != nil {
 		t.Fatalf("press Ignite: %v", err)
 	}
@@ -950,11 +970,11 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 	if err := driver2.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	wantEnd := []string{tabToolbox, tabAPI, tabPDMA, tabHistory, tabIgnite}
+	wantEnd := []string{tabToolbox, tabAPI, tabPDMA, tabHistory, tabELK, tabIgnite}
 	assertOrderEqual(t, "order after drag to end", m2.tabOrder, wantEnd)
-	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "VivaAPI", "Pdma", "AI 历史", "Ignite"})
+	assertTopTabVisualOrder(t, driver2, []string{"工具箱", "VivaAPI", "Pdma", "AI 历史", "Elk", "Ignite"})
 
-	// Cmd/Ctrl+1..5 follow the current tab order after reordering.
+	// Cmd/Ctrl+1..6 follow the current tab order after reordering.
 	shortcuts := []struct {
 		key  rune
 		want string
@@ -963,7 +983,8 @@ func TestTopTabsDragReorderPersistsAndKeepsShortcuts(t *testing.T) {
 		{'2', tabAPI},
 		{'3', tabPDMA},
 		{'4', tabHistory},
-		{'5', tabIgnite},
+		{'5', tabELK},
+		{'6', tabIgnite},
 	}
 	for _, tc := range shortcuts {
 		if _, err := driver2.ShortcutChord(ui.Primary, tc.key); err != nil {
@@ -1105,7 +1126,7 @@ func TestTabShortcutBadgesShowWhileModifierHeldWithoutShift(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	labels := []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "工具箱"}
+	labels := []string{"Ignite", "VivaAPI", "Pdma", "AI 历史", "Elk", "工具箱"}
 	before := make([]gfx.Rect, len(labels))
 	for i, label := range labels {
 		before[i] = topTabHit(t, driver, label).Bounds
@@ -1113,7 +1134,7 @@ func TestTabShortcutBadgesShowWhileModifierHeldWithoutShift(t *testing.T) {
 	badgeTexts := func() map[string]gfx.Text {
 		found := map[string]gfx.Text{}
 		for _, text := range driver.Snapshot().Texts {
-			if text.Bounds.Y < 62 && text.Style.Size < 10 && text.Value >= "1" && text.Value <= "5" && len(text.Value) == 1 {
+			if text.Bounds.Y < 62 && text.Style.Size < 10 && text.Value >= "1" && text.Value <= "6" && len(text.Value) == 1 {
 				found[text.Value] = text
 			}
 		}
@@ -1128,17 +1149,17 @@ func TestTabShortcutBadgesShowWhileModifierHeldWithoutShift(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := badgeTexts()
-	if len(got) != 5 {
-		t.Fatalf("badge digits = %d, want 5: %v", len(got), got)
+	if len(got) != 6 {
+		t.Fatalf("badge digits = %d, want 6: %v", len(got), got)
 	}
 	drawn := map[string]bool{}
 	for _, label := range driver.Snapshot().Labels {
-		if label.Bounds.Y < 62 && label.FontSize < 10 && label.Value >= "1" && label.Value <= "5" && len(label.Value) == 1 {
+		if label.Bounds.Y < 62 && label.FontSize < 10 && label.Value >= "1" && label.Value <= "6" && len(label.Value) == 1 {
 			drawn[label.Value] = true
 		}
 	}
-	if len(drawn) != 5 {
-		t.Fatalf("badge digits actually drawn = %d, want 5: %v", len(drawn), drawn)
+	if len(drawn) != 6 {
+		t.Fatalf("badge digits actually drawn = %d, want 6: %v", len(drawn), drawn)
 	}
 	// The badge overlays the tab without changing its size or the tab's font.
 	for i, label := range labels {
@@ -1202,4 +1223,502 @@ func TestCustomTitlebarKeepsTabsAndWindowControlsOnOneRow(t *testing.T) {
 	if tab.Bounds.Y+tab.Bounds.Height > cfg.TitlebarHeight+2 {
 		t.Fatalf("tabs fall below the titlebar row: tab=%+v height=%v", tab.Bounds, cfg.TitlebarHeight)
 	}
+}
+
+func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
+	var mu sync.Mutex
+	var searches []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "reader" || pass != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"statusCode":401,"error":"Unauthorized","message":"unable to authenticate"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/status":
+			_, _ = io.WriteString(w, `{"version":{"number":"8.16.6"}}`)
+		case r.URL.Path == "/api/data_views":
+			_, _ = io.WriteString(w, `{"data_view":[{"id":"v-log","title":"*log","name":"*log"},{"id":"v-order","title":"epur-fat_order-api","name":""}]}`)
+		case r.URL.Path == "/api/data_views/data_view/v-log":
+			_, _ = io.WriteString(w, `{"data_view":{"id":"v-log","title":"*log","timeFieldName":"@timestamp","fields":{
+				"@timestamp":{"name":"@timestamp","type":"date","esTypes":["date"]},
+				"message":{"name":"message","type":"string","esTypes":["text"]},
+				"level":{"name":"level","type":"string","esTypes":["keyword"]}}}}`)
+		case r.URL.Path == "/internal/search/es":
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			mu.Lock()
+			searches = append(searches, body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"rawResponse":{"took":9,"hits":{"total":{"value":1,"relation":"eq"},"hits":[
+				{"_index":"*log-2026.12.28","_id":"doc-1","_source":{"@timestamp":"2026-12-29T01:00:04.682Z","message":"订单创建失败 ERROR","level":"ERROR","traceId":"trace-9"}}]}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p := fixturePaths(t)
+	cfg := `{"passwordKey":"0123456789abcdef","url":"` + srv.URL + `","username":"reader","password":"secret","defaultField":"message","defaultDataView":"*log","defaultFilters":[{"field":"level","op":"=","value":"ERROR"}]}`
+	if err := os.WriteFile(p.elkConfig, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, driver := openAppForTest(t, p)
+	rootClick(t, driver, "Elk")
+	rootWaitFor(t, driver, "Kibana 8.16.6", 3*time.Second)
+	// The default data view, configured filter and result are on screen.
+	// Groups start collapsed, and all views here are unmatched → 未定义.
+	rootWaitFor(t, driver, "未定义", 3*time.Second)
+	if !m.elk.GroupCollapsed("") {
+		t.Fatal("sidebar groups should start collapsed")
+	}
+	rootWaitFor(t, driver, "level 等于 ERROR", 3*time.Second)
+	rootWaitFor(t, driver, "订单创建失败 ERROR", 3*time.Second)
+	// The result table's message cell is selectable text.
+	if text := m.elk.SelectRowTextAll(0); !strings.Contains(text, "订单创建失败 ERROR") {
+		t.Fatalf("selectable message cell = %q", text)
+	}
+	if m.elk.CurrentField() != "message" {
+		t.Fatalf("default query field = %q, want message", m.elk.CurrentField())
+	}
+	mu.Lock()
+	first := searches[0]
+	mu.Unlock()
+	boolq := first["params"].(map[string]any)["body"].(map[string]any)["query"].(map[string]any)["bool"].(map[string]any)
+	filters := boolq["filter"].([]any)
+	foundLevel := false
+	for _, f := range filters {
+		if term, ok := f.(map[string]any)["term"].(map[string]any); ok && term["level"] == "ERROR" {
+			foundLevel = true
+		}
+	}
+	if !foundLevel {
+		t.Fatalf("configured default filter level=ERROR not sent: %v", filters)
+	}
+	if len(filters) < 2 {
+		t.Fatalf("default time range filter missing: %v", filters)
+	}
+	rng := filters[0].(map[string]any)["range"].(map[string]any)["@timestamp"].(map[string]any)
+	if rng["gte"] != "now-15m" {
+		t.Fatalf("default time range = %v, want now-15m", rng["gte"])
+	}
+	if _, has := boolq["must"]; has {
+		t.Fatalf("empty search box must not send a query: %v", boolq)
+	}
+
+	// Typing searches the message field by default.
+	rootTypeInto(t, driver, "搜索内容", "订单")
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		n := len(searches)
+		var last map[string]any
+		if n > 1 {
+			last = searches[n-1]
+		}
+		mu.Unlock()
+		if last != nil {
+			b := last["params"].(map[string]any)["body"].(map[string]any)["query"].(map[string]any)["bool"].(map[string]any)
+			if must, ok := b["must"].([]any); ok && len(must) == 1 {
+				qs := must[0].(map[string]any)["query_string"].(map[string]any)
+				if qs["query"] == "订单" && qs["default_field"] == "message" {
+					break
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("search with default field message was not sent; searches=%v", searches)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	rootWaitFor(t, driver, "字段 message", 2*time.Second)
+
+	// Opening a hit shows its fields; closing hides the detail pane.
+	// Right-click the first result row to open its detail pane.
+	rowBounds, ok := rootFindHit(driver, func(l string) bool { return l == "日志 doc-1" })
+	if !ok {
+		t.Fatalf("result row not found; have: %s", rootLabels(driver))
+	}
+	if err := driver.ClickButton(rowBounds.X+rowBounds.Width/2, rowBounds.Y+rowBounds.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatalf("right-click result row: %v", err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	rootClick(t, driver, "查看日志详情")
+	rootWaitFor(t, driver, "日志详情", 2*time.Second)
+	// The detail pane is selectable text: select all and read it back.
+	selected := m.elk.SelectDetailAll()
+	for _, want := range []string{"订单创建失败 ERROR", "traceId: trace-9", "*log-2026.12.28"} {
+		if !strings.Contains(selected, want) {
+			t.Fatalf("detail text %q missing %q", selected, want)
+		}
+	}
+	rootClick(t, driver, "关闭详情")
+	rootWaitGone(t, driver, "日志详情", 2*time.Second)
+
+	// Type in the search box without searching: the list on screen is still
+	// the old query, so around-documents must keep using that snapshot.
+	rootTypeInto(t, driver, "搜索内容", "未提交的修改")
+
+	// Around documents: default 5 before and 5 after, count can be changed.
+	if err := driver.ClickButton(rowBounds.X+rowBounds.Width/2, rowBounds.Y+rowBounds.Height/2, gfx.PointerButtonSecondary); err != nil {
+		t.Fatalf("right-click result row for around: %v", err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	rootClick(t, driver, "查看周围文档")
+	rootWaitHit(t, driver, "前后条数", 2*time.Second)
+	rootWaitFor(t, driver, "取消周围文档", 2*time.Second)
+	if m.elk.AroundCount() != 5 {
+		t.Fatalf("default around count = %d, want 5", m.elk.AroundCount())
+	}
+	deadline1 := time.Now().Add(3 * time.Second)
+	for {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		sawDefault := false
+		for _, s := range searches {
+			body := s["params"].(map[string]any)["body"].(map[string]any)
+			if int(body["size"].(float64)) == 11 && int(body["from"].(float64)) == 0 {
+				q := body["query"].(map[string]any)["bool"].(map[string]any)
+				must, _ := q["must"].([]any)
+				if len(must) == 1 {
+					qs := must[0].(map[string]any)["query_string"].(map[string]any)
+					if qs["query"] == "订单" {
+						sawDefault = true
+					}
+				}
+			}
+		}
+		mu.Unlock()
+		if sawDefault {
+			break
+		}
+		if time.Now().After(deadline1) {
+			t.Fatalf("around request with 5 before/5 after (from 0, size 11) using the shown list's query was not sent")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	rootTypeInto(t, driver, "前后条数", "3")
+	rootClick(t, driver, "刷新周围")
+	deadline2 := time.Now().Add(3 * time.Second)
+	sawSize := false
+	for {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		for _, s := range searches {
+			body := s["params"].(map[string]any)["body"].(map[string]any)
+			if int(body["size"].(float64)) == 7 && int(body["from"].(float64)) == 0 {
+				sawSize = true
+			}
+		}
+		mu.Unlock()
+		if sawSize && m.elk.AroundCount() == 3 && len(m.elk.AroundHits()) == 1 {
+			break
+		}
+		if time.Now().After(deadline2) {
+			t.Fatalf("around request with 3 before/after not applied: count=%d hits=%d sawSize=%v", m.elk.AroundCount(), len(m.elk.AroundHits()), sawSize)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !m.elk.AroundMode() {
+		t.Fatal("results should be replaced by the around view without a dialog")
+	}
+	// Cancelling the around item restores the original list.
+	rootClick(t, driver, "取消周围文档")
+	if m.elk.AroundMode() {
+		t.Fatal("around mode should end after cancelling")
+	}
+	if text := m.elk.SelectRowTextAll(0); !strings.Contains(text, "订单创建失败 ERROR") {
+		t.Fatalf("restored list row = %q", text)
+	}
+	rootWaitGone(t, driver, "取消周围文档", 2*time.Second)
+}
+
+func TestELKTabWithoutConfigShowsSetup(t *testing.T) {
+	p := fixturePaths(t)
+	m, driver := openAppForTest(t, p)
+	rootClick(t, driver, "Elk")
+	rootWaitFor(t, driver, "尚未配置 ELK 连接", 2*time.Second)
+	if m.elk.CurrentField() != "message" {
+		t.Fatalf("default field = %q, want message", m.elk.CurrentField())
+	}
+	rootClick(t, driver, "ELK 设置")
+	rootWaitFor(t, driver, "默认搜索字段", 2*time.Second)
+}
+
+func TestELKConnectionsNotesGroupsAndFilterBuilder(t *testing.T) {
+	newServer := func(version, message string, hits *int) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/api/status":
+				_, _ = io.WriteString(w, `{"version":{"number":"`+version+`"}}`)
+			case r.URL.Path == "/api/data_views":
+				_, _ = io.WriteString(w, `{"data_view":[{"id":"v-log","title":"*log","name":"*log"},{"id":"v-order","title":"epur-fat_order-api","name":""},{"id":"v-pur","title":"epur-fat_crcc-purchase-registry-manage","name":""}]}`)
+			case strings.HasPrefix(r.URL.Path, "/api/data_views/data_view/"):
+				_, _ = io.WriteString(w, `{"data_view":{"id":"v-log","title":"*log","timeFieldName":"@timestamp","fields":{
+					"@timestamp":{"name":"@timestamp","type":"date","esTypes":["date"]},
+					"message":{"name":"message","type":"string","esTypes":["text"]}}}}`)
+			case r.URL.Path == "/internal/search/es":
+				*hits++
+				_, _ = io.WriteString(w, `{"rawResponse":{"took":5,"hits":{"total":{"value":1,"relation":"eq"},"hits":[
+					{"_index":"*log-2026.12.28","_id":"doc-1","_source":{"@timestamp":"2026-12-29T01:00:04.682Z","message":"`+message+`"}}]}}}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	hits1, hits2 := 0, 0
+	srv1 := newServer("8.16.6", "FAT 日志", &hits1)
+	srv2 := newServer("8.15.0", "UAT 日志", &hits2)
+
+	// A tiny epur repo: the grandchild folder epur-supplier-registry declares
+	// spring.application.name crcc-purchase-registry-manage.
+	repo := t.TempDir()
+	boot := filepath.Join(repo, "EPUR-GYS", "epur-supplier-registry", "svc", "src", "main", "resources", "bootstrap.yml")
+	if err := os.MkdirAll(filepath.Dir(boot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boot, []byte("spring:\n  application:\n    name: crcc-purchase-registry-manage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := fixturePaths(t)
+	cfg := `{
+		"passwordKey":"0123456789abcdef",
+		"repoDir":"` + repo + `",
+		"activeConnection":"fat",
+		"connections":[
+			{"name":"fat","url":"` + srv1.URL + `","username":"reader","password":"secret"},
+			{"name":"uat","url":"` + srv2.URL + `","username":"reader","password":"secret"}
+		],
+		"defaultField":"message",
+		"defaultDataView":"*log",
+		"defaultTimeRange":"15m",
+		"viewNotes":{"*log":"全部日志"},
+		"viewGroups":{"*log":"公共"}
+	}`
+	if err := os.WriteFile(p.elkConfig, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, driver := openAppForTest(t, p)
+	rootClick(t, driver, "Elk")
+	rootWaitFor(t, driver, "Kibana 8.16.6", 3*time.Second)
+	rootWaitFor(t, driver, "FAT 日志", 3*time.Second)
+
+	// Groups start collapsed; their data views are hidden until expanded.
+	rootWaitHit(t, driver, "分组 公共", 2*time.Second)
+	rootWaitHit(t, driver, "分组 epur-supplier-registry", 3*time.Second)
+	rootWaitHit(t, driver, "分组 未定义", 2*time.Second)
+	if !m.elk.GroupCollapsed("公共") || !m.elk.GroupCollapsed("epur-supplier-registry") {
+		t.Fatal("sidebar groups should start collapsed")
+	}
+	if _, ok := rootFindHit(driver, func(l string) bool { return l == "数据视图 *log" }); ok {
+		t.Fatal("data view rows must stay hidden while their group is collapsed")
+	}
+	// Data views grouped automatically by spring.application.name: the
+	// matching one under its project folder, unmatched ones under 未定义.
+	if g := m.elk.GroupOf("epur-fat_crcc-purchase-registry-manage"); g != "epur-supplier-registry" {
+		t.Fatalf("auto group = %q, want epur-supplier-registry", g)
+	}
+	if g := m.elk.GroupOf("epur-fat_order-api"); g != "" {
+		t.Fatalf("unmatched group = %q, want empty (未定义)", g)
+	}
+	// Expand 公共: a data view with a note shows the note instead of the
+	// index name.
+	rootClick(t, driver, "分组 公共")
+	rootWaitFor(t, driver, "全部日志", 2*time.Second)
+	rootWaitHit(t, driver, "数据视图 *log", 2*time.Second)
+	// Expand the automatic project group for its data view.
+	rootClick(t, driver, "分组 epur-supplier-registry")
+	rootWaitHit(t, driver, "数据视图 epur-fat_crcc-purchase-registry-manage", 2*time.Second)
+
+	// Edit the note through the row's right-click menu (there is no edit
+	// button): the editor shows the group currently in effect, and the
+	// sidebar shows the new note right away.
+	rightClick := func(label string) {
+		t.Helper()
+		hit, ok := rootFindHit(driver, func(l string) bool { return l == label })
+		if !ok {
+			t.Fatalf("no control labeled %q for right-click; have: %s", label, rootLabels(driver))
+		}
+		if err := driver.ClickButton(hit.X+hit.Width/2, hit.Y+hit.Height/2, gfx.PointerButtonSecondary); err != nil {
+			t.Fatalf("right-click %q: %v", label, err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rightClick("数据视图 *log")
+	rootClick(t, driver, "编辑备注与分组…")
+	rootWaitFor(t, driver, "索引备注与分组", 2*time.Second)
+	if m.elk.NoteGroupValue() != "公共" {
+		t.Fatalf("editor shows group %q, want configured 公共", m.elk.NoteGroupValue())
+	}
+	rootTypeInto(t, driver, "备注名称", "公共日志")
+	rootClick(t, driver, "保存")
+	rootWaitGone(t, driver, "索引备注与分组", 2*time.Second)
+	rootWaitFor(t, driver, "公共日志", 2*time.Second)
+	saved, err := elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ViewNote("*log") != "公共日志" || saved.ViewGroup("*log") != "公共" {
+		t.Fatalf("saved note/group = %q %q", saved.ViewNote("*log"), saved.ViewGroup("*log"))
+	}
+	// Editing an automatically grouped view also shows its current group.
+	rightClick("数据视图 epur-fat_crcc-purchase-registry-manage")
+	rootClick(t, driver, "编辑备注与分组…")
+	rootWaitFor(t, driver, "索引备注与分组", 2*time.Second)
+	if m.elk.NoteGroupValue() != "epur-supplier-registry" {
+		t.Fatalf("auto-grouped editor shows %q, want epur-supplier-registry", m.elk.NoteGroupValue())
+	}
+	rootClick(t, driver, "取消")
+	rootWaitGone(t, driver, "索引备注与分组", 2*time.Second)
+
+	// Rename a manual group from its right-click menu; the new name reaches
+	// panel and elk.json.
+	rightClick("分组 公共")
+	rootClick(t, driver, "重命名分组…")
+	rootWaitFor(t, driver, "重命名分组", 2*time.Second)
+	rootTypeInto(t, driver, "分组名称", "核心分组")
+	rootClick(t, driver, "保存")
+	rootWaitHit(t, driver, "分组 核心分组", 2*time.Second)
+	saved, err = elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ViewGroup("*log") != "核心分组" {
+		t.Fatalf("renamed manual group = %q, want 核心分组", saved.ViewGroup("*log"))
+	}
+
+	// Rename an automatic project group: it becomes an alias for the project
+	// folder, so every view of that project follows.
+	rightClick("分组 epur-supplier-registry")
+	rootClick(t, driver, "重命名分组…")
+	rootWaitFor(t, driver, "重命名分组", 2*time.Second)
+	rootTypeInto(t, driver, "分组名称", "供应商管理")
+	rootClick(t, driver, "保存")
+	rootWaitHit(t, driver, "分组 供应商管理", 2*time.Second)
+	saved, err = elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.GroupAliases["epur-supplier-registry"] != "供应商管理" {
+		t.Fatalf("group alias = %q, want 供应商管理", saved.GroupAliases["epur-supplier-registry"])
+	}
+
+	// Drag the 未定义 group header onto 供应商管理: it moves to the top and
+	// the order is saved for the next start.
+	srcHit, ok := rootFindHit(driver, func(l string) bool { return l == "分组 未定义" })
+	if !ok {
+		t.Fatalf("未定义 group header not found; have: %s", rootLabels(driver))
+	}
+	dstHit, ok := rootFindHit(driver, func(l string) bool { return l == "分组 供应商管理" })
+	if !ok {
+		t.Fatalf("供应商管理 group header not found; have: %s", rootLabels(driver))
+	}
+	sx, sy := srcHit.X+srcHit.Width/2, srcHit.Y+srcHit.Height/2
+	dx, dy := dstHit.X+dstHit.Width/2, dstHit.Y+dstHit.Height/2
+	if err := driver.Press(sx, sy, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range [][2]float32{{sx, sy - 6}, {sx, sy - 18}, {(sx + dx) / 2, (sy + dy) / 2}, {dx, dy}} {
+		if err := driver.Move(pt[0], pt[1]); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := driver.Release(dx, dy, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.GroupOrder) == 0 || saved.GroupOrder[0] != "" {
+		t.Fatalf("groupOrder after drag = %v, want 未定义 first", saved.GroupOrder)
+	}
+
+	// Collapse and expand a group.
+	rootClick(t, driver, "分组 核心分组")
+	if !m.elk.GroupCollapsed("核心分组") {
+		t.Fatal("group should collapse after a click on its header")
+	}
+	rootClick(t, driver, "分组 核心分组")
+	if m.elk.GroupCollapsed("核心分组") {
+		t.Fatal("group should expand after a second click")
+	}
+
+	// The add-filter builder is folded at rest; its field picker filters as
+	// you type.
+	rootClick(t, driver, "添加过滤")
+	rootWaitHit(t, driver, "过滤字段", 2*time.Second)
+	rootTypeInto(t, driver, "过滤字段", "mess")
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.elk.DraftField() != "message" {
+		t.Fatalf("fuzzy field picker chose %q, want message", m.elk.DraftField())
+	}
+
+	// Switching the ELK connection from the header dropdown loads the other
+	// server and remembers the choice.
+	rootClick(t, driver, "ELK 连接")
+	rootWaitHit(t, driver, "uat", 2*time.Second)
+	rootClick(t, driver, "uat")
+	rootWaitFor(t, driver, "Kibana 8.15.0", 4*time.Second)
+	rootWaitFor(t, driver, "UAT 日志", 3*time.Second)
+	saved, err = elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ActiveConnection != "uat" {
+		t.Fatalf("active connection = %q, want uat", saved.ActiveConnection)
+	}
+	if hits2 == 0 {
+		t.Fatal("the uat connection was not searched")
+	}
+
+	// Choosing "管理连接…" in the same dropdown opens the settings instead of
+	// switching; the dropdown keeps showing the connected one.
+	rootClick(t, driver, "ELK 连接")
+	rootClick(t, driver, "管理连接…")
+	rootWaitHit(t, driver, "连接名称", 2*time.Second)
+	if !m.elk.SettingsOpen() || m.elk.ActiveConnection() != "uat" {
+		t.Fatalf("manage entry: showSettings=%v activeConn=%q, want true/uat", m.elk.SettingsOpen(), m.elk.ActiveConnection())
+	}
+	rootClick(t, driver, "取消")
+	rootWaitGone(t, driver, "连接与默认查询保存在", 2*time.Second)
 }

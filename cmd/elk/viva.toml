@@ -1,0 +1,13 @@
+[app]
+name = "Elk"
+id = "io.toolpocket.elk"
+version = "0.1.0"
+executable = "elk"
+package = "."
+icon = "../../assets/icons/elk.png"
+
+[build]
+out = "../../build"
+
+[mac]
+category = "public.app-category.developer-tools"
