@@ -3,7 +3,6 @@ package elk
 import (
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -377,8 +376,8 @@ func (m *Model) queryCard(t gfx.Theme) {
 				ui.After(func() { m.Search() })
 			}
 		})
-		// Row 2: the applied filters as chips in a quiet strip, with the
-		// add-filter toggle and "save as default" at the end.
+		// Row 2: the applied filters as chips in a quiet strip, each with an
+		// on/off checkbox, edit and remove, and "save as default" at the end.
 		ui.Row().FillWidth().Pad(6).Radius(skin.Radius(8)).Background(t.Muted.WithAlpha(0.35)).Gap(6).Items(ui.Center).Children(func() {
 			// Around-documents mode adds one removable item here: the table is
 			// showing the surrounding window; cancel restores the old list.
@@ -402,14 +401,32 @@ func (m *Model) queryCard(t gfx.Theme) {
 						ui.After(func() { m.CancelAround() })
 					}
 				})
+				ui.Text("周围文档不应用搜索过滤条件").FontSize(11).Muted().Grow(1).Ellipsis()
+				return
 			}
 			ui.Text("过滤").FontSize(11).Color(t.MutedForeground).Shrink(0)
 			for i, f := range m.filters {
-				i, f := i, f
+				label := filterText(f)
+				bg, color := accentSoft(t, 0.14), t.Foreground
+				if f.Disabled {
+					bg, color = t.Muted, t.MutedForeground
+				}
 				ui.Key("elkfilter:" + strconv.Itoa(i))
-				ui.Row().PadSides(8, 4, 4, 8).Radius(skin.Radius(8)).Background(accentSoft(t, 0.14)).Gap(4).Items(ui.Center).Children(func() {
-					ui.Text(filterText(f)).FontSize(11).Color(t.Foreground)
-					if ui.Button("移除过滤 " + filterText(f)).XSmall().Ghost().Icon(closeIcon).IconOnly().Clicked() {
+				// The 1px padding keeps the edit outline clear of the buttons' own backgrounds.
+				chip := ui.Row().Pad(1).Radius(skin.Radius(8)).Background(bg).Gap(4).Items(ui.Center)
+				if i == m.editFilter {
+					chip = chip.Stroke(1, t.Primary)
+				}
+				chip.Children(func() {
+					enabled := !f.Disabled
+					if ui.Checkbox(&enabled, label).FontSize(11).Color(color).HitExact().Changed() {
+						m.filters[i].Disabled = !enabled
+						ui.After(m.Search)
+					}
+					if ui.Button("编辑过滤 " + label).XSmall().Ghost().Icon(editIcon).IconOnly().Clicked() {
+						ui.After(func() { m.EditFilter(i) })
+					}
+					if ui.Button("移除过滤 " + label).XSmall().Ghost().Icon(closeIcon).IconOnly().Clicked() {
 						ui.After(func() { m.RemoveFilter(i) })
 					}
 				})
@@ -422,48 +439,46 @@ func (m *Model) queryCard(t gfx.Theme) {
 				ui.Text("暂无过滤条件").FontSize(11).Color(t.MutedForeground)
 			}
 			ui.Spacer()
-			toggle := "添加过滤"
-			if m.addOpen {
-				toggle = "收起过滤"
-			}
-			if ui.Button(toggle).XSmall().Outline().Disabled(m.detail.Title == "").Clicked() {
-				ui.After(func() { m.addOpen = !m.addOpen })
-			}
 			if ui.Button("保存为默认").XSmall().Ghost().Disabled(m.detail.Title == "").Clicked() {
 				ui.After(func() { m.SaveAsDefault() })
 			}
 		})
-		// Row 3 (when open): structured filter builder; the field picker
-		// filters as you type.
-		if m.addOpen {
-			ui.Row().FillWidth().Pad(6).Radius(skin.Radius(8)).Background(t.Muted.WithAlpha(0.25)).Gap(6).Items(ui.Center).Children(func() {
-				ui.Combobox(&m.draftField, m.DraftFieldNames(), nil, "过滤字段").
-					Width(220).Empty("没有匹配的字段")
-				ui.Select(&m.draftOp, filterOps, filterOpLabel).Width(110).Label("过滤条件")
-				if m.draftOp == "exists" {
-					ui.Spacer()
-				} else {
-					ui.TextField(&m.draftValue, "过滤值", "过滤值").Small().Grow(1)
+		// Row 3: the filter builder, always open; it adds a filter, or edits
+		// the one whose edit button was pressed. The field picker filters as
+		// you type.
+		ui.Row().FillWidth().Pad(6).Radius(skin.Radius(8)).Background(t.Muted.WithAlpha(0.25)).Gap(6).Items(ui.Center).Children(func() {
+			ui.Combobox(&m.draftField, m.DraftFieldNames(), nil, "过滤字段").
+				Width(220).Empty("没有匹配的字段")
+			ui.Select(&m.draftOp, filterOps, filterOpLabel).Width(110).Label("过滤条件")
+			if m.draftOp == "exists" {
+				ui.Spacer()
+			} else {
+				ui.TextField(&m.draftValue, "过滤值", "过滤值").Small().Grow(1)
+			}
+			f := Filter{Field: m.draftField, Op: m.draftOp, Value: m.draftValue}
+			if m.editFilter >= 0 {
+				if ui.Button("取消").Small().Outline().Clicked() {
+					ui.After(m.CancelEditFilter)
 				}
-				if ui.Button("添加").Small().Primary().Clicked() {
-					f := Filter{Field: m.draftField, Op: m.draftOp, Value: strings.TrimSpace(m.draftValue)}
-					ui.After(func() {
-						if f.Op != "exists" && f.Value == "" {
-							return
-						}
+				if ui.Button("保存修改").Small().Primary().Clicked() {
+					i := m.editFilter
+					ui.After(func() { m.UpdateFilter(i, f) })
+				}
+			} else if ui.Button("添加").Small().Primary().Clicked() {
+				ui.After(func() {
+					if m.AddFilter(f) {
 						m.draftValue = ""
-						m.AddFilter(f)
-					})
-				}
-			})
-		}
+					}
+				})
+			}
+		})
 	})
 }
 
 func (m *Model) resultsCard(t gfx.Theme) {
 	islandCard(t).Grow(1).Shrink(1).FillHeight().Children(func() {
 		ui.Row().FillWidth().PadSides(12, 10, 8, 12).Gap(8).Items(ui.Center).Children(func() {
-			if m.loading {
+			if m.loading || m.aroundLoading {
 				ui.Spinner()
 			}
 			if m.aroundMode {

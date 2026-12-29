@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigMissingUsesDefaults(t *testing.T) {
@@ -177,7 +178,11 @@ func TestConfigNormalizeFixesUnknownTimeRangeAndDuplicateNames(t *testing.T) {
 			t.Fatalf("time range %q should be valid", key)
 		}
 	}
-	if timeRangeFrom("all") != "" || timeRangeFrom("15m") != "now-15m" {
-		t.Fatalf("timeRangeFrom wrong")
+	now := time.Date(2026, time.December, 29, 3, 1, 2, 0, time.FixedZone("UTC+8", 8*60*60))
+	if timeRangeFrom("all", now) != "" || timeRangeFrom("15m", now) != "now-15m" {
+		t.Fatal("原有时间范围的下限不应改变")
+	}
+	if got := timeRangeFrom("today", now); got != "2026-12-29T00:00:00+08:00" {
+		t.Fatalf("当日起点 = %q，预期为本地时区的当天零点", got)
 	}
 }

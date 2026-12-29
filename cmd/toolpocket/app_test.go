@@ -1253,8 +1253,12 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 			mu.Lock()
 			searches = append(searches, body)
 			mu.Unlock()
+			if body["params"].(map[string]any)["body"].(map[string]any)["search_after"] != nil {
+				_, _ = io.WriteString(w, `{"rawResponse":{"took":3,"hits":{"hits":[]}}}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"rawResponse":{"took":9,"hits":{"total":{"value":1,"relation":"eq"},"hits":[
-				{"_index":"*log-2026.12.28","_id":"doc-1","_source":{"@timestamp":"2026-12-29T01:00:04.682Z","message":"订单创建失败 ERROR","level":"ERROR","traceId":"trace-9"}}]}}}`)
+				{"_index":"*log-2026.12.28","_id":"doc-1","sort":[1798506004682,"*log-2026.12.28",42],"_source":{"@timestamp":"2026-12-29T01:00:04.682Z","message":"订单创建失败 ERROR","level":"ERROR","traceId":"trace-9"}}]}}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -1284,10 +1288,31 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 	if m.elk.CurrentField() != "message" {
 		t.Fatalf("default query field = %q, want message", m.elk.CurrentField())
 	}
-	mu.Lock()
-	first := searches[0]
-	mu.Unlock()
-	boolq := first["params"].(map[string]any)["body"].(map[string]any)["query"].(map[string]any)["bool"].(map[string]any)
+	waitSearch := func() map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			if len(searches) > 0 {
+				last := searches[0]["params"].(map[string]any)["body"].(map[string]any)
+				searches = searches[1:]
+				mu.Unlock()
+				return last
+			}
+			mu.Unlock()
+			if time.Now().After(deadline) {
+				t.Fatal("等待 ELK 查询超时")
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	searchBool := func(body map[string]any) map[string]any {
+		return body["query"].(map[string]any)["bool"].(map[string]any)
+	}
+	boolq := searchBool(waitSearch())
 	filters := boolq["filter"].([]any)
 	foundLevel := false
 	for _, f := range filters {
@@ -1309,36 +1334,42 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 		t.Fatalf("empty search box must not send a query: %v", boolq)
 	}
 
-	// Typing searches the message field by default.
+	rootClick(t, driver, "时间范围")
+	rootClick(t, driver, "当日")
+	filters = searchBool(waitSearch())["filter"].([]any)
+	rng = filters[0].(map[string]any)["range"].(map[string]any)["@timestamp"].(map[string]any)
+	now := time.Now()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if rng["gte"] != midnight.Format(time.RFC3339) || rng["lte"] != "now" {
+		t.Fatalf("当日查询范围错误：%v", rng)
+	}
+
+	rootClick(t, driver, "level 等于 ERROR")
+	if filters := searchBool(waitSearch())["filter"].([]any); len(filters) != 1 {
+		t.Fatalf("取消勾选后应只剩时间过滤：%v", filters)
+	}
+	rootClick(t, driver, "保存为默认")
+	saved, err := elk.LoadConfig(p.elkConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.DefaultTimeRange != "today" || len(saved.DefaultFilters) != 1 || !saved.DefaultFilters[0].Disabled {
+		t.Fatalf("默认时间或过滤开关未保存：%s %+v", saved.DefaultTimeRange, saved.DefaultFilters)
+	}
+	rootClick(t, driver, "level 等于 ERROR")
+	if filters := searchBool(waitSearch())["filter"].([]any); len(filters) != 2 {
+		t.Fatalf("重新勾选后应恢复字段过滤：%v", filters)
+	}
+
+	// 输入关键字后仍按默认字段 message 搜索。
 	rootTypeInto(t, driver, "搜索内容", "订单")
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		mu.Lock()
-		n := len(searches)
-		var last map[string]any
-		if n > 1 {
-			last = searches[n-1]
-		}
-		mu.Unlock()
-		if last != nil {
-			b := last["params"].(map[string]any)["body"].(map[string]any)["query"].(map[string]any)["bool"].(map[string]any)
-			if must, ok := b["must"].([]any); ok && len(must) == 1 {
-				qs := must[0].(map[string]any)["query_string"].(map[string]any)
-				if qs["query"] == "订单" && qs["default_field"] == "message" {
-					break
-				}
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("search with default field message was not sent; searches=%v", searches)
-		}
-		time.Sleep(15 * time.Millisecond)
+	must := searchBool(waitSearch())["must"].([]any)
+	qs := must[0].(map[string]any)["query_string"].(map[string]any)
+	if qs["query"] != "订单" || qs["default_field"] != "message" {
+		t.Fatalf("默认关键字查询不正确：%v", qs)
 	}
 	rootWaitFor(t, driver, "字段 message", 2*time.Second)
 
@@ -1366,8 +1397,7 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 	rootClick(t, driver, "关闭详情")
 	rootWaitGone(t, driver, "日志详情", 2*time.Second)
 
-	// Type in the search box without searching: the list on screen is still
-	// the old query, so around-documents must keep using that snapshot.
+	// 查看周围文档不使用已提交或尚未提交的关键字。
 	rootTypeInto(t, driver, "搜索内容", "未提交的修改")
 
 	// Around documents: default 5 before and 5 after, count can be changed.
@@ -1383,58 +1413,28 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 	if m.elk.AroundCount() != 5 {
 		t.Fatalf("default around count = %d, want 5", m.elk.AroundCount())
 	}
-	deadline1 := time.Now().Add(3 * time.Second)
-	for {
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		mu.Lock()
-		sawDefault := false
-		for _, s := range searches {
-			body := s["params"].(map[string]any)["body"].(map[string]any)
-			if int(body["size"].(float64)) == 11 && int(body["from"].(float64)) == 0 {
-				q := body["query"].(map[string]any)["bool"].(map[string]any)
-				must, _ := q["must"].([]any)
-				if len(must) == 1 {
-					qs := must[0].(map[string]any)["query_string"].(map[string]any)
-					if qs["query"] == "订单" {
-						sawDefault = true
-					}
-				}
+	checkAroundSearches := func(size int) {
+		t.Helper()
+		for _, order := range []string{"desc", "asc"} {
+			body := waitSearch()
+			q := searchBool(body)
+			cursor, _ := body["search_after"].([]any)
+			if len(q) != 1 || len(q["filter"].([]any)) != 0 || len(cursor) != 3 || cursor[2] != float64(42) || body["size"] != float64(size) {
+				t.Fatalf("周围文档应围绕锚点且不应用任何搜索过滤：%v", body)
+			}
+			if got := body["sort"].([]any)[2].(map[string]any)["_doc"]; got != order {
+				t.Fatalf("周围文档排序方向 = %v，预期 %s", got, order)
 			}
 		}
-		mu.Unlock()
-		if sawDefault {
-			break
-		}
-		if time.Now().After(deadline1) {
-			t.Fatalf("around request with 5 before/5 after (from 0, size 11) using the shown list's query was not sent")
-		}
-		time.Sleep(15 * time.Millisecond)
 	}
+	checkAroundSearches(5)
+	rootWaitFor(t, driver, "周围文档不应用搜索过滤条件", 2*time.Second)
+	rootWaitGone(t, driver, "level 等于 ERROR", 2*time.Second)
 	rootTypeInto(t, driver, "前后条数", "3")
 	rootClick(t, driver, "刷新周围")
-	deadline2 := time.Now().Add(3 * time.Second)
-	sawSize := false
-	for {
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		mu.Lock()
-		for _, s := range searches {
-			body := s["params"].(map[string]any)["body"].(map[string]any)
-			if int(body["size"].(float64)) == 7 && int(body["from"].(float64)) == 0 {
-				sawSize = true
-			}
-		}
-		mu.Unlock()
-		if sawSize && m.elk.AroundCount() == 3 && len(m.elk.AroundHits()) == 1 {
-			break
-		}
-		if time.Now().After(deadline2) {
-			t.Fatalf("around request with 3 before/after not applied: count=%d hits=%d sawSize=%v", m.elk.AroundCount(), len(m.elk.AroundHits()), sawSize)
-		}
-		time.Sleep(15 * time.Millisecond)
+	checkAroundSearches(3)
+	if m.elk.AroundCount() != 3 || len(m.elk.AroundHits()) != 1 {
+		t.Fatalf("周围文档条数错误：前后各 %d 条，结果 %d 条", m.elk.AroundCount(), len(m.elk.AroundHits()))
 	}
 	if !m.elk.AroundMode() {
 		t.Fatal("results should be replaced by the around view without a dialog")
@@ -1448,6 +1448,11 @@ func TestELKTabLoadsDiscoverAndSearchesMessageField(t *testing.T) {
 		t.Fatalf("restored list row = %q", text)
 	}
 	rootWaitGone(t, driver, "取消周围文档", 2*time.Second)
+	rootWaitHit(t, driver, "level 等于 ERROR", 2*time.Second)
+	rootClick(t, driver, "搜索")
+	if filters := searchBool(waitSearch())["filter"].([]any); len(filters) != 2 {
+		t.Fatalf("退出周围文档后应恢复时间与字段过滤：%v", filters)
+	}
 }
 
 func TestELKTabWithoutConfigShowsSetup(t *testing.T) {
@@ -1678,9 +1683,8 @@ func TestELKConnectionsNotesGroupsAndFilterBuilder(t *testing.T) {
 		t.Fatal("group should expand after a second click")
 	}
 
-	// The add-filter builder is folded at rest; its field picker filters as
-	// you type.
-	rootClick(t, driver, "添加过滤")
+	// The filter builder is open from the start and stays open after adding;
+	// its field picker filters as you type and a new filter defaults to 包含.
 	rootWaitHit(t, driver, "过滤字段", 2*time.Second)
 	rootTypeInto(t, driver, "过滤字段", "mess")
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
@@ -1692,6 +1696,30 @@ func TestELKConnectionsNotesGroupsAndFilterBuilder(t *testing.T) {
 	if m.elk.DraftField() != "message" {
 		t.Fatalf("fuzzy field picker chose %q, want message", m.elk.DraftField())
 	}
+	rootTypeInto(t, driver, "过滤值", "超时")
+	rootClick(t, driver, "添加")
+	rootWaitHit(t, driver, "message 包含 超时", 2*time.Second)
+	rootWaitHit(t, driver, "添加", 2*time.Second)
+	rootWaitHit(t, driver, "过滤字段", 2*time.Second)
+
+	// Editing a chip loads it into the builder; saving replaces it in place
+	// and returns the builder to adding.
+	rootClick(t, driver, "编辑过滤 message 包含 超时")
+	rootWaitHit(t, driver, "保存修改", 2*time.Second)
+	rootTypeInto(t, driver, "过滤值", "异常")
+	rootClick(t, driver, "保存修改")
+	rootWaitHit(t, driver, "message 包含 异常", 2*time.Second)
+	rootWaitHit(t, driver, "添加", 2*time.Second)
+	if _, ok := rootFindHit(driver, func(l string) bool { return l == "message 包含 超时" }); ok {
+		t.Fatal("修改前的过滤条件仍在列表中")
+	}
+	// Cancelling an edit leaves the filter as it was.
+	rootClick(t, driver, "编辑过滤 message 包含 异常")
+	rootWaitHit(t, driver, "保存修改", 2*time.Second)
+	rootTypeInto(t, driver, "过滤值", "放弃")
+	rootClick(t, driver, "取消")
+	rootWaitHit(t, driver, "添加", 2*time.Second)
+	rootWaitHit(t, driver, "message 包含 异常", 2*time.Second)
 
 	// Switching the ELK connection from the header dropdown loads the other
 	// server and remembers the choice.

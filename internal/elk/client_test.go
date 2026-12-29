@@ -129,6 +129,7 @@ func TestClientSearchBuildsQueryAndParsesHits(t *testing.T) {
 			{Field: "statusCode", Op: "=", Value: "500"},
 			{Field: "message", Op: "!=", Value: "debug"},
 			{Field: "service.name", Op: "exists"},
+			{Field: "level", Op: "!=", Value: "INFO", Disabled: true},
 		},
 		From:   50,
 		Size:   50,
@@ -190,6 +191,9 @@ func TestClientSearchBuildsQueryAndParsesHits(t *testing.T) {
 		t.Fatalf("exists = %v", got)
 	}
 	mustNot := boolq["must_not"].([]any)
+	if len(mustNot) != 1 {
+		t.Fatalf("停用的排除条件不应发送：%v", mustNot)
+	}
 	if got := mustNot[0].(map[string]any)["match_phrase"].(map[string]any)["message"]; got != "debug" {
 		t.Fatalf("must_not = %v", mustNot)
 	}
@@ -205,10 +209,10 @@ func TestClientAuthErrorIsReadable(t *testing.T) {
 }
 
 func TestSearchResponseErrorsAndTimeRanges(t *testing.T) {
-	// Time range "all" sends no range filter; absent time field sends no sort.
+	// 全部时间不加范围过滤；没有时间字段时保留用于定位周围文档的排序值。
 	body := BuildSearchBody(SearchRequest{Index: "x", QueryField: "message", QueryText: "a"})
-	if _, has := body["sort"]; has {
-		t.Fatalf("no time field must send no sort: %v", body)
+	if got := len(body["sort"].([]any)); got != 2 {
+		t.Fatalf("没有时间字段时应只按索引、文档排序：%v", body["sort"])
 	}
 	boolq := body["query"].(map[string]any)["bool"].(map[string]any)
 	if len(boolq["filter"].([]any)) != 0 {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -230,7 +231,7 @@ func fieldType(f rawField) string {
 type SearchRequest struct {
 	Index      string
 	TimeField  string
-	TimeFrom   string // Elasticsearch date math, e.g. "now-24h"; empty = no bound
+	TimeFrom   string // Elasticsearch 日期表达式或时间戳；留空则不限时间。
 	TimeTo     string
 	QueryField string
 	QueryText  string
@@ -238,6 +239,9 @@ type SearchRequest struct {
 	From       int
 	Size       int
 	Fields     map[string]Field
+
+	searchAfter []json.RawMessage
+	ascending   bool
 }
 
 // Hit is one log document.
@@ -246,6 +250,7 @@ type Hit struct {
 	Index     string
 	Source    map[string]any
 	Timestamp string
+	sort      []json.RawMessage
 }
 
 // SearchResult is a page of hits with the total match count.
@@ -272,7 +277,7 @@ func BuildSearchBody(req SearchRequest) map[string]any {
 	}
 	mustNot := make([]any, 0)
 	for _, f := range req.Filters {
-		if f.Field == "" {
+		if f.Disabled || f.Field == "" {
 			continue
 		}
 		switch normalizeOp(f.Op) {
@@ -311,25 +316,30 @@ func BuildSearchBody(req SearchRequest) map[string]any {
 	if size <= 0 {
 		size = 50
 	}
-	sortSpec := []any{}
-	if req.TimeField != "" {
-		// Time desc plus stable tiebreakers (_index, _doc) so the order of
-		// documents sharing a timestamp stays the same between the main
-		// search and the surrounding-documents requests.
-		sortSpec = append(sortSpec,
-			map[string]any{req.TimeField: map[string]any{"order": "desc", "unmapped_type": "date"}},
-			map[string]any{"_index": map[string]any{"order": "desc", "unmapped_type": "keyword"}},
-			map[string]any{"_doc": "desc"},
-		)
+	order, missing := "desc", "_last"
+	if req.ascending {
+		order, missing = "asc", "_first"
 	}
+	sortSpec := make([]any, 0, 3)
+	if req.TimeField != "" {
+		sortSpec = append(sortSpec, map[string]any{req.TimeField: map[string]any{
+			"order": order, "unmapped_type": "date", "missing": missing,
+		}})
+	}
+	// 普通搜索与周围文档必须使用相同的排序字段，才能复用锚点的 sort 值。
+	sortSpec = append(sortSpec,
+		map[string]any{"_index": map[string]any{"order": order}},
+		map[string]any{"_doc": order},
+	)
 	body := map[string]any{
 		"size":             size,
 		"from":             req.From,
-		"track_total_hits": true,
+		"track_total_hits": len(req.searchAfter) == 0,
 		"query":            map[string]any{"bool": boolQuery},
+		"sort":             sortSpec,
 	}
-	if len(sortSpec) > 0 {
-		body["sort"] = sortSpec
+	if len(req.searchAfter) > 0 {
+		body["search_after"] = req.searchAfter
 	}
 	return body
 }
@@ -388,6 +398,27 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (SearchResult, e
 	return parseSearchResponse(out.RawResponse)
 }
 
+// searchAround 按锚点两侧分别查询，不使用原查询的过滤条件或分页偏移。
+func (c *Client) searchAround(ctx context.Context, index, timeField string, anchor Hit, count int) (SearchResult, int, error) {
+	if len(anchor.sort) == 0 {
+		return SearchResult{}, 0, fmt.Errorf("当前日志缺少排序信息，无法定位周围文档")
+	}
+	req := SearchRequest{Index: index, TimeField: timeField, Size: count, searchAfter: anchor.sort}
+	after, err := c.Search(ctx, req)
+	if err != nil {
+		return SearchResult{}, 0, err
+	}
+	req.ascending = true
+	before, err := c.Search(ctx, req)
+	if err != nil {
+		return SearchResult{}, 0, err
+	}
+	slices.Reverse(before.Hits)
+	hits := append(before.Hits, anchor)
+	hits = append(hits, after.Hits...)
+	return SearchResult{Hits: hits, Took: before.Took + after.Took}, len(before.Hits), nil
+}
+
 func parseSearchResponse(raw []byte) (SearchResult, error) {
 	var resp struct {
 		Took   int `json:"took"`
@@ -397,9 +428,10 @@ func parseSearchResponse(raw []byte) (SearchResult, error) {
 		Hits struct {
 			Total json.RawMessage `json:"total"`
 			Hits  []struct {
-				Index  string         `json:"_index"`
-				ID     string         `json:"_id"`
-				Source map[string]any `json:"_source"`
+				Index  string            `json:"_index"`
+				ID     string            `json:"_id"`
+				Source map[string]any    `json:"_source"`
+				Sort   []json.RawMessage `json:"sort"`
 			} `json:"hits"`
 		} `json:"hits"`
 	}
@@ -426,7 +458,7 @@ func parseSearchResponse(raw []byte) (SearchResult, error) {
 		if src == nil {
 			src = map[string]any{}
 		}
-		res.Hits = append(res.Hits, Hit{ID: h.ID, Index: h.Index, Source: src, Timestamp: timestampOf(src)})
+		res.Hits = append(res.Hits, Hit{ID: h.ID, Index: h.Index, Source: src, Timestamp: timestampOf(src), sort: h.Sort})
 	}
 	return res, nil
 }

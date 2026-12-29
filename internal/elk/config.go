@@ -19,9 +19,10 @@ import (
 
 // Filter is one filter condition. Op is "=", "!=", "contains" or "exists".
 type Filter struct {
-	Field string `json:"field"`
-	Op    string `json:"op"`
-	Value string `json:"value,omitempty"`
+	Field    string `json:"field"`
+	Op       string `json:"op"`
+	Value    string `json:"value,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 // Connection is one ELK/Kibana connection in elk.json. The password is

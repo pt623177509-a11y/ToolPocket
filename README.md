@@ -5,7 +5,7 @@
 <h1 align="center">ToolPocket</h1>
 
 <p align="center">
-  把五个开发工具放进一个更轻、更快、原生绘制的桌面 App。
+  把六个开发工具放进一个更轻、更快、原生绘制的桌面 App。
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌面工具箱：界面全部由 Go 声明，并直接调用系统窗口与 GPU 接口绘制（macOS 用 Metal，Windows 用 Direct3D 11，Linux 用 Vulkan），不使用 WebView，不打包浏览器或运行时。交付物就是一个 Go 程序。
 
-它把 **Ignite、VivaAPI、Pdma、AI 历史、工具箱** 五个开发工具集中在同一个窗口中，用顶部标签切换；Ignite、VivaAPI、Pdma、AI 历史也能各自打包成独立 App。所有页面共享同一套浅/深色主题、圆角岛屿卡片分栏和系统托盘，切换标签会保留各页状态，重启后恢复上次所在的位置。
+它把 **Ignite、VivaAPI、Pdma、AI 历史、Elk、工具箱** 六个开发工具集中在同一个窗口中，用顶部标签切换；Ignite、VivaAPI、Pdma、AI 历史、Elk 也能各自打包成独立 App。所有页面共享同一套浅/深色主题、圆角岛屿卡片分栏和系统托盘，切换标签会保留各页状态，重启后恢复上次所在的位置。
 
 ## 应用
 
@@ -87,6 +87,17 @@ ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌�
 - 「大纲与用量」抽屉展示 token 用量分项统计和消息大纲，点击可跳转到对应消息
 - 记住上次会话、分栏宽度、项目/工具筛选和类型显隐；会话索引按文件 mtime/size 缓存到 `history-index.json`
 
+### Elk
+
+通过 Kibana REST API 查看 ELK 日志的原生界面，不嵌入 Kibana 网页。
+
+- 多个 ELK 连接在顶部下拉切换，连接、默认查询和数据视图的备注与分组保存在 `elk.json`，密码按 SM4 加密保存
+- 左侧数据视图按分组展示：可手动分组、填写备注名称，配置仓库目录后按 `spring.application.name` 自动匹配项目分组，匹配不到的归入「未定义」；分组和数据视图都可拖动排序
+- 关键字搜索（默认 message 字段，支持 `field:value`）；时间范围可选最近 15 分钟 / 1 小时 / 4 小时 / 当日 / 24 小时 / 7 天 / 30 天 / 全部时间，「当日」为本机时区的今天零点至今
+- 结构化过滤条件（等于 / 不等于 / 包含 / 存在）始终展开的编辑行添加，默认「包含」；每条条件可勾选启用或停用、编辑、移除，修改后立即重新查询；当前数据视图、时间范围、搜索字段和过滤条件可保存为默认
+- 结果列表分页浏览，右键可查看日志详情、复制日志内容、查看周围文档；详情面板的文本可选中复制
+- 周围文档以所选日志为中心显示前后各 N 条（1–50，默认 5），查看时忽略时间范围、关键字和过滤条件，退出后恢复原来的列表
+
 ### 工具箱
 
 左侧工具列表（可拖动排序、可拖拽调宽），右侧为工具内容。
@@ -100,7 +111,7 @@ ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌�
 | | |
 | --- | --- |
 | **界面** | 浅/深色主题与 7 套皮肤（经典、Linear、Vercel、GitHub、Stripe、Supabase、Cursor，每套含浅/深色与圆角、间距、阴影、字号造型），圆角岛屿卡片分栏，统一的列表悬停与恢复动效 |
-| **合并版** | 顶部标签切换五个工具，标签可鼠标拖动排序并记住顺序；切换标签保留各页状态 |
+| **合并版** | 顶部标签切换六个工具，标签可鼠标拖动排序并记住顺序；切换标签保留各页状态 |
 | **托盘与设置** | 系统托盘图标与菜单、设置面板（主题、皮肤、点击托盘图标行为、关闭主窗口行为、快速窗口显示的工具）；皮肤在「基本」页选择并保存到共享设置，合并版与独立 App 共用 |
 | **快捷键** | 可配置的窗口全局快捷键（打开主窗口或快速窗口，默认 `⌘⇧X` / `Ctrl+Shift+X`）与关闭窗口快捷键（默认 `⌘W` / `Ctrl+W`，优先关闭当前标签）；在设置「快捷键」页管理 |
 | **状态恢复** | 各工具记住上次的标签、文件、筛选条件、栏宽、分栏宽度等界面状态 |
@@ -126,6 +137,7 @@ ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌�
 - **AI 历史**：读取 Windows 用户目录下的 Claude Code、Codex、Gemini CLI、Qwen Code 历史；恢复命令生成 PowerShell `Set-Location -LiteralPath '…' -ErrorAction Stop; … --resume '…'`
 - **VivaAPI**：HTTP 请求使用 Go `net/http`，JavaScript 脚本使用纯 Go 引擎；cURL 导入支持 `curl ` 与 `curl.exe `，导出按平台生成 POSIX shell 或 PowerShell 语法
 - **Pdma / 工具箱**：`.pdma.json` 读写与纯计算，不依赖外部命令
+- **Elk**：通过 HTTP 访问 Kibana REST API，配置与查询不依赖平台特性
 - **快捷键提示**：绑定使用 `ui.Primary`（macOS 为 `⌘`，Windows / Linux 为 `Ctrl`），界面提示按系统显示
 
 ## 快速开始
@@ -133,7 +145,7 @@ ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌�
 要求 Go 1.26 或更新；Viva 作为 Go 工具依赖由 `go tool viva` 调用。
 
 ```sh
-# 热重载运行合并版（独立版换成 ./cmd/ignite、./cmd/vivaapi、./cmd/pdma、./cmd/history）
+# 热重载运行合并版（独立版换成 ./cmd/ignite、./cmd/vivaapi、./cmd/pdma、./cmd/history、./cmd/elk）
 go tool viva dev ./cmd/toolpocket
 
 # 静态检查与测试
@@ -149,10 +161,11 @@ go tool viva package -C cmd/ignite         # build/Ignite.app
 go tool viva package -C cmd/vivaapi        # build/VivaAPI.app
 go tool viva package -C cmd/pdma           # build/Pdma.app
 go tool viva package -C cmd/history        # build/AI 历史.app
+go tool viva package -C cmd/elk            # build/Elk.app
 
 # macOS / POSIX 一键打包
 scripts/package.sh all                     # 打包全部 App
-scripts/package.sh ignite                  # 只打包指定 App（suite / ignite / vivaapi / pdma / history）
+scripts/package.sh ignite                  # 只打包指定 App（suite / ignite / vivaapi / pdma / history / elk）
 scripts/package.sh suite --sign-identity "Ignite Local Sign"   # 本地固定签名，避免重装后重复授权
 
 # Windows 本地直接编译为无控制台窗口、带应用图标的 GUI 可执行文件（输出到 build\）
@@ -184,7 +197,7 @@ go test ./... -count=1
 
 | 场景 | macOS | Windows / Linux | 作用 |
 | --- | --- | --- | --- |
-| 合并版 | `⌘1`–`⌘5` | `Ctrl+1`–`Ctrl+5` | 切换到 Ignite / VivaAPI / Pdma / AI 历史 / 工具箱 |
+| 合并版 | `⌘1`–`⌘6` | `Ctrl+1`–`Ctrl+6` | 按当前标签顺序切换 Ignite / VivaAPI / Pdma / AI 历史 / Elk / 工具箱 |
 | AI 历史 | `⌘F` | `Ctrl+F` | 会话内查找 |
 | Pdma | `⌘Z` | `Ctrl+Z` | 撤回上一操作 |
 | VivaAPI | `⌘↵` | `Ctrl+Enter` | 发送请求 |
@@ -206,6 +219,7 @@ go test ./... -count=1
 | `settings.json` | 合并版上次所在标签、标签顺序、主题、托盘与快捷键设置等 |
 | `toolbox.json` | 工具箱的工具顺序与左侧栏宽度 |
 | `pdma-files.json` | Pdma 最近打开的文件列表 |
+| `elk.json` | Elk 的连接（密码 SM4 加密）、默认查询与过滤条件、数据视图备注、分组与排序 |
 
 VivaAPI 中标为「保密」的变量值不写入工作区，只存放在本机 `os.UserConfigDir()` 下的 `VivaAPI/`（macOS 为 `~/Library/Application Support/VivaAPI/`，Windows 为 `%AppData%\VivaAPI`，Linux 为 `~/.config/VivaAPI`；`secrets.key` 与 `secrets.vault`）。
 
@@ -218,12 +232,14 @@ cmd/
   vivaapi/       VivaAPI 独立 App 入口
   pdma/          Pdma 独立 App 入口
   history/       AI 历史独立 App 入口
+  elk/           Elk 独立 App 入口
 internal/
   appconfig/     合并版与独立 App 共享的设置
   appdir/        统一的数据目录解析与旧数据迁移
   ignite/        Ignite 实现（独立入口 Run() 与套件嵌入的 New()/View() 共用同一份代码）
   vivaapi/       VivaAPI 实现
   history/       AI 历史实现
+  elk/           Elk 实现（Kibana REST 客户端、查询与界面）
   pdmaner/       Pdma 实现（.pdma.json 读写与实体/字段/字典/域编辑，含 4.7 空白模板）
   toolbox/       工具箱实现（Base64 编解码、身份证生成、通用信息，含嵌入的 regions.json 行政区划数据）
   httpclient/    共享 HTTP 客户端
@@ -234,7 +250,7 @@ internal/
   uistyle/       跨 App 共享的界面样式与悬停动效
   modkey/        跨平台修饰键处理
 assets/
-  icons/         各 App 图标（toolpocket / ignite / vivaapi / pdma / claude-history）
+  icons/         各 App 图标（toolpocket / ignite / vivaapi / pdma / claude-history / elk）
 docs/
   VivaAPI.md     VivaAPI 模块完整功能说明
 scripts/

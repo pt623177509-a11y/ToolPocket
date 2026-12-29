@@ -2,10 +2,10 @@ package elk
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,27 +227,45 @@ func TestRenameKeepsGroupOrder(t *testing.T) {
 }
 
 func TestAroundCountKeepsClickedDocumentCentered(t *testing.T) {
+	sortValues := func(i int) []json.RawMessage {
+		return []json.RawMessage{json.RawMessage(`1798506000000`), json.RawMessage(`"idx"`), json.RawMessage(strconv.Itoa(29 - i))}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var body struct {
 			Params struct {
 				Body struct {
-					From int `json:"from"`
-					Size int `json:"size"`
+					From        int                                   `json:"from"`
+					Size        int                                   `json:"size"`
+					SearchAfter []json.RawMessage                     `json:"search_after"`
+					Sort        []map[string]any                      `json:"sort"`
+					Query       map[string]map[string]json.RawMessage `json:"query"`
 				} `json:"body"`
 			} `json:"params"`
 		}
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		from, size := body.Params.Body.From, body.Params.Body.Size
-		if size <= 0 {
-			size = 50
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		q := body.Params.Body
+		b := q.Query["bool"]
+		if len(q.SearchAfter) != 3 || len(q.Sort) != 3 || q.From != 0 || len(b) != 1 || string(b["filter"]) != "[]" {
+			t.Errorf("应从锚点开始且不应用原查询条件：%+v", q)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		doc, _ := strconv.Atoi(string(q.SearchAfter[2]))
+		step := 1
+		if q.Sort[2]["_doc"] == "asc" {
+			step = -1
 		}
 		var hits []map[string]any
-		for i := from; i < from+size && i < 30; i++ {
+		for i := 29 - doc + step; i >= 0 && i < 30 && len(hits) < q.Size; i += step {
 			hits = append(hits, map[string]any{
 				"_index": "idx",
 				"_id":    "doc-" + strconv.Itoa(i),
+				"sort":   sortValues(i),
 				"_source": map[string]any{
 					"@timestamp": "2026-12-29T01:00:00.000Z",
 					"message":    "m-" + strconv.Itoa(i),
@@ -269,22 +287,21 @@ func TestAroundCountKeepsClickedDocumentCentered(t *testing.T) {
 	m := New(filepath.Join(t.TempDir(), "elk.json"), func(fn func()) { ch <- fn })
 	m.client = NewClient(Connection{URL: srv.URL})
 	m.detail = DataViewDetail{Title: "idx", TimeField: "@timestamp"}
-	m.resultReq = SearchRequest{Index: "idx", TimeField: "@timestamp", QueryField: "message", Fields: m.detail.ByName}
-	m.page, m.resultPage, m.pageSize = 0, 0, 50
-	m.hits = make([]Hit, 30)
-	m.rowViews = make([]textview.View, 30)
-	for i := range m.hits {
-		m.hits[i] = Hit{ID: "doc-" + strconv.Itoa(i), Index: "idx", Source: map[string]any{"message": "m-" + strconv.Itoa(i)}}
-	}
+	m.queryText = "关键字"
+	m.filters = []Filter{{Field: "level", Op: "=", Value: "ERROR"}}
+	m.page = 20 // 原列表页码与取消过滤后的文档位置无关。
+	m.hits = []Hit{{ID: "doc-10", Index: "idx", sort: sortValues(10)}}
+	m.rowViews = make([]textview.View, len(m.hits))
 	drain := func() {
 		t.Helper()
-		for {
-			select {
-			case fn := <-ch:
-				fn()
-			case <-time.After(150 * time.Millisecond):
-				return
-			}
+		select {
+		case fn := <-ch:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("等待周围文档请求超时")
+		}
+		if m.aroundErr != "" {
+			t.Fatal(m.aroundErr)
 		}
 	}
 	centerID := func() string {
@@ -293,7 +310,7 @@ func TestAroundCountKeepsClickedDocumentCentered(t *testing.T) {
 		}
 		return m.hits[m.aroundCenter].ID
 	}
-	m.OpenAround(10) // click doc-10? hits index 10 is doc-10
+	m.OpenAround(0)
 	drain()
 	if !m.AroundMode() || centerID() != "doc-10" {
 		t.Fatalf("after open: center=%s hits=%d", centerID(), len(m.hits))
@@ -311,9 +328,14 @@ func TestAroundCountKeepsClickedDocumentCentered(t *testing.T) {
 	if centerID() != "doc-10" || len(m.hits) != 17 || m.hits[0].ID != "doc-2" || m.hits[16].ID != "doc-18" {
 		t.Fatalf("after count=8: center=%s len=%d range=%s..%s", centerID(), len(m.hits), m.hits[0].ID, m.hits[len(m.hits)-1].ID)
 	}
+	m.OpenAround(0) // 将一条原查询未命中的日志作为新锚点。
+	drain()
+	if centerID() != "doc-2" || m.aroundCenter != 2 || len(m.hits) != 11 {
+		t.Fatalf("重选锚点后范围错误：锚点 %s，位置 %d，结果 %d 条", centerID(), m.aroundCenter, len(m.hits))
+	}
 	m.CancelAround()
-	if m.AroundMode() || len(m.hits) != 30 || m.hits[10].ID != "doc-10" {
-		t.Fatalf("cancel restore: mode=%v len=%d", m.AroundMode(), len(m.hits))
+	if m.AroundMode() || len(m.hits) != 1 || m.hits[0].ID != "doc-10" || m.page != 20 || m.filters[0].Disabled || m.queryText != "关键字" {
+		t.Fatalf("退出后未恢复列表：mode=%v hits=%v page=%d", m.AroundMode(), m.hits, m.page)
 	}
 }
 
@@ -323,5 +345,53 @@ func TestUnmatchedViewsSitInUndefinedGroup(t *testing.T) {
 	groups := m.GroupedViews()
 	if len(groups) != 1 || groups[0].Key != "" || groups[0].Name != ungroupedName || len(groups[0].Views) != 2 {
 		t.Fatalf("unmatched views groups = %+v, want one %s group with 2 views", groups, ungroupedName)
+	}
+}
+
+func TestEditingFilterReplacesItInPlace(t *testing.T) {
+	m := New(filepath.Join(t.TempDir(), "elk.json"), nil)
+	if m.draftOp != "contains" || m.editFilter != -1 {
+		t.Fatalf("新增过滤的初始状态：条件 %q，编辑序号 %d", m.draftOp, m.editFilter)
+	}
+	m.filters = []Filter{
+		{Field: "a", Op: "=", Value: "1"},
+		{Field: "b", Op: "=", Value: "2", Disabled: true},
+		{Field: "c", Op: "contains", Value: "3"},
+	}
+	m.EditFilter(1)
+	if m.editFilter != 1 || m.draftField != "b" || m.draftOp != "=" || m.draftValue != "2" {
+		t.Fatalf("编辑时应载入原条件：序号 %d，字段 %q，条件 %q，值 %q", m.editFilter, m.draftField, m.draftOp, m.draftValue)
+	}
+	if !m.UpdateFilter(1, Filter{Field: " b ", Op: "contains", Value: " 22 "}) {
+		t.Fatal("完整的条件应能保存")
+	}
+	want := []Filter{
+		{Field: "a", Op: "=", Value: "1"},
+		{Field: "b", Op: "contains", Value: "22", Disabled: true},
+		{Field: "c", Op: "contains", Value: "3"},
+	}
+	if !reflect.DeepEqual(m.filters, want) {
+		t.Fatalf("保存后条件列表 = %+v", m.filters)
+	}
+	if m.editFilter != -1 || m.draftField != m.queryField || m.draftOp != "contains" || m.draftValue != "" {
+		t.Fatal("保存后应回到新增状态")
+	}
+	// An incomplete draft changes nothing and keeps the filter being edited.
+	m.EditFilter(0)
+	if m.UpdateFilter(0, Filter{Field: "a", Op: "=", Value: " "}) || m.AddFilter(Filter{Op: "=", Value: "x"}) {
+		t.Fatal("不完整的条件不应生效")
+	}
+	if m.editFilter != 0 || !reflect.DeepEqual(m.filters, want) {
+		t.Fatalf("不完整的条件不应改变列表：%+v", m.filters)
+	}
+	// Removing a filter before the one being edited keeps the edit on it.
+	m.EditFilter(2)
+	m.RemoveFilter(0)
+	if m.editFilter != 1 || m.draftField != "c" || len(m.filters) != 2 {
+		t.Fatalf("删除前面的条件后：序号 %d，字段 %q", m.editFilter, m.draftField)
+	}
+	m.RemoveFilter(1)
+	if m.editFilter != -1 {
+		t.Fatalf("删除正在编辑的条件后序号 = %d", m.editFilter)
 	}
 }

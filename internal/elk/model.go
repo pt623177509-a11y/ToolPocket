@@ -16,9 +16,7 @@ import (
 	"toolpocket/internal/tray"
 )
 
-// timeRanges are the time range choices; the key is the Elasticsearch date
-// math suffix after "now-".
-var timeRanges = []string{"15m", "1h", "4h", "24h", "7d", "30d", "all"}
+var timeRanges = []string{"15m", "1h", "4h", "today", "24h", "7d", "30d", "all"}
 
 func timeRangeLabel(key string) string {
 	switch key {
@@ -28,6 +26,8 @@ func timeRangeLabel(key string) string {
 		return "最近 1 小时"
 	case "4h":
 		return "最近 4 小时"
+	case "today":
+		return "当日"
 	case "24h":
 		return "最近 24 小时"
 	case "7d":
@@ -40,11 +40,16 @@ func timeRangeLabel(key string) string {
 	return key
 }
 
-func timeRangeFrom(key string) string {
-	if key == "all" || key == "" {
+func timeRangeFrom(key string, now time.Time) string {
+	switch key {
+	case "all", "":
 		return ""
+	case "today":
+		year, month, day := now.Date()
+		return time.Date(year, month, day, 0, 0, 0, 0, now.Location()).Format(time.RFC3339)
+	default:
+		return "now-" + key
 	}
-	return "now-" + key
 }
 
 // filterOps are the filter operators in display order.
@@ -132,10 +137,10 @@ type Model struct {
 	queryText  string
 	timeRange  string
 	filters    []Filter
-	addOpen    bool
 	draftField string
 	draftOp    string
 	draftValue string
+	editFilter int // 正在编辑的过滤条件序号；-1 表示新增
 
 	hits        []Hit
 	total       int64
@@ -155,7 +160,6 @@ type Model struct {
 	// holds the list on screen so cancelling restores it.
 	aroundMode      bool
 	aroundTarget    Hit
-	aroundPos       int
 	aroundCenter    int
 	aroundCount     int
 	aroundCountText string
@@ -164,12 +168,6 @@ type Model struct {
 	aroundSaved     listSnapshot
 	aroundSeq       int
 	aroundCancel    context.CancelFunc
-
-	// resultReq is the query that produced the hits currently shown; the
-	// around view always queries with this snapshot, never with edits the
-	// user has typed but not searched yet.
-	resultReq  SearchRequest
-	resultPage int
 
 	// Repository scan for automatic grouping by spring.application.name.
 	repoDir      string
@@ -224,7 +222,8 @@ func New(cfgPath string, post func(func())) *Model {
 		post:        post,
 		pageSize:    pageSize,
 		selectedHit: -1,
-		draftOp:     "=",
+		draftOp:     "contains",
+		editFilter:  -1,
 	}
 	m.cfg, _ = LoadConfig(cfgPath)
 	m.activeConn = m.cfg.ActiveConnection
@@ -241,7 +240,7 @@ func New(cfgPath string, post func(func())) *Model {
 		m.timeRange = DefaultTimeRange
 	}
 	m.filters = append([]Filter(nil), m.cfg.DefaultFilters...)
-	m.draftField = m.queryField
+	m.CancelEditFilter()
 	return m
 }
 
@@ -278,7 +277,7 @@ func (m *Model) Reload() {
 		m.timeRange = DefaultTimeRange
 	}
 	m.filters = append([]Filter(nil), m.cfg.DefaultFilters...)
-	m.draftField = m.queryField
+	m.CancelEditFilter()
 	m.ensureRepoIndex()
 	m.connectActive()
 }
@@ -295,6 +294,8 @@ func (m *Model) connectActive() {
 	if m.searchCancel != nil {
 		m.searchCancel()
 	}
+	m.searchSeq++
+	m.clearAround()
 	m.views = nil
 	m.detail = DataViewDetail{}
 	m.hits = nil
@@ -310,7 +311,6 @@ func (m *Model) connectActive() {
 	m.searchErr = ""
 	m.selectedHit = -1
 	m.version = ""
-	m.clearAround()
 	conn := m.cfg.ActiveConn()
 	m.connected = m.cfg.ActiveConnection
 	if conn.URL == "" {
@@ -494,7 +494,7 @@ func (m *Model) selectView(id string) {
 				return
 			}
 			m.detail = detail
-			m.draftField = m.queryField
+			m.CancelEditFilter()
 			m.selectedHit = -1
 			m.search(0)
 		})
@@ -510,16 +510,7 @@ func (m *Model) search(page int) {
 	if m.client == nil || m.detail.Title == "" {
 		return
 	}
-	if m.aroundMode || m.aroundSaved.hits != nil {
-		m.aroundSeq++
-		if m.aroundCancel != nil {
-			m.aroundCancel()
-		}
-		m.aroundMode = false
-		m.aroundSaved = listSnapshot{}
-		m.aroundLoading = false
-		m.aroundErr = ""
-	}
+	m.clearAround()
 	if page < 0 {
 		page = 0
 	}
@@ -537,7 +528,7 @@ func (m *Model) search(page int) {
 	req := SearchRequest{
 		Index:      m.detail.Title,
 		TimeField:  m.detail.TimeField,
-		TimeFrom:   timeRangeFrom(m.timeRange),
+		TimeFrom:   timeRangeFrom(m.timeRange, time.Now()),
 		TimeTo:     "now",
 		QueryField: m.queryField,
 		QueryText:  m.queryText,
@@ -568,8 +559,6 @@ func (m *Model) search(page int) {
 			m.took = res.Took
 			m.selectedHit = -1
 			m.rowViews = make([]textview.View, len(res.Hits))
-			m.resultReq = req
-			m.resultPage = page
 		})
 	}()
 }
@@ -600,19 +589,60 @@ func (m *Model) hasNext() bool {
 	return int64(shown) < m.total && len(m.hits) == m.pageSize
 }
 
-// AddFilter appends a filter chip and searches from the first page.
-func (m *Model) AddFilter(f Filter) {
+// cleanFilter trims a draft and reports whether it is complete.
+func cleanFilter(f Filter) (Filter, bool) {
 	f.Field = strings.TrimSpace(f.Field)
 	f.Op = normalizeOp(f.Op)
-	if f.Field == "" {
-		return
+	f.Value = strings.TrimSpace(f.Value)
+	if f.Field == "" || (f.Op != "exists" && f.Value == "") {
+		return Filter{}, false
 	}
-	if f.Op != "exists" && strings.TrimSpace(f.Value) == "" {
-		return
+	return f, true
+}
+
+// AddFilter appends a filter chip and searches from the first page. It
+// reports whether the filter was complete enough to add.
+func (m *Model) AddFilter(f Filter) bool {
+	f, ok := cleanFilter(f)
+	if !ok {
+		return false
 	}
 	m.filters = append(m.filters, f)
-	m.addOpen = false
 	m.search(0)
+	return true
+}
+
+// EditFilter loads filter i into the builder; 保存修改 then replaces it.
+func (m *Model) EditFilter(i int) {
+	if i < 0 || i >= len(m.filters) {
+		return
+	}
+	f := m.filters[i]
+	m.editFilter = i
+	m.draftField, m.draftOp, m.draftValue = f.Field, normalizeOp(f.Op), f.Value
+}
+
+// CancelEditFilter returns the builder to adding a new filter.
+func (m *Model) CancelEditFilter() {
+	m.editFilter = -1
+	m.draftField, m.draftOp, m.draftValue = m.queryField, "contains", ""
+}
+
+// UpdateFilter replaces filter i in place (keeping its enabled state) and
+// searches from the first page. It reports whether the filter was complete.
+func (m *Model) UpdateFilter(i int, f Filter) bool {
+	if i < 0 || i >= len(m.filters) {
+		return false
+	}
+	f, ok := cleanFilter(f)
+	if !ok {
+		return false
+	}
+	f.Disabled = m.filters[i].Disabled
+	m.filters[i] = f
+	m.CancelEditFilter()
+	m.search(0)
+	return true
 }
 
 // RemoveFilter removes one chip and searches from the first page.
@@ -621,6 +651,12 @@ func (m *Model) RemoveFilter(i int) {
 		return
 	}
 	m.filters = append(m.filters[:i:i], m.filters[i+1:]...)
+	switch {
+	case m.editFilter == i:
+		m.CancelEditFilter()
+	case m.editFilter > i:
+		m.editFilter--
+	}
 	m.search(0)
 }
 
@@ -629,6 +665,7 @@ func (m *Model) ClearFilters() {
 		return
 	}
 	m.filters = nil
+	m.CancelEditFilter()
 	m.search(0)
 }
 
@@ -781,7 +818,7 @@ func (m *Model) SaveSettings() {
 	m.queryField = cfg.DefaultField
 	m.timeRange = cfg.DefaultTimeRange
 	m.filters = append([]Filter(nil), cfg.DefaultFilters...)
-	m.draftField = m.queryField
+	m.CancelEditFilter()
 	m.connectActive()
 }
 
@@ -822,19 +859,12 @@ func rowMessage(h Hit) string {
 	return strings.Join(strings.Fields(hitMessage(h)), " ")
 }
 
-// OpenAround replaces the results table with the documents around hit n in
-// the current result order (aroundCount before and after), remembering the
-// list so CancelAround restores it.
+// OpenAround 以选中的日志为锚点；退出时恢复进入前的列表。
 func (m *Model) OpenAround(n int) {
-	if n < 0 || n >= len(m.hits) {
+	if m.loading || n < 0 || n >= len(m.hits) {
 		return
 	}
-	abs := m.resultPage*m.pageSize + n
-	if m.aroundMode {
-		// Re-center from a row already inside the around view: map it back to
-		// its position in the original result set.
-		abs = m.aroundPos - m.aroundCenter + n
-	} else {
+	if !m.aroundMode {
 		m.aroundSaved = listSnapshot{
 			hits:        m.hits,
 			rowViews:    m.rowViews,
@@ -847,7 +877,6 @@ func (m *Model) OpenAround(n int) {
 		}
 	}
 	m.aroundTarget = m.hits[n]
-	m.aroundPos = abs
 	if m.aroundCount <= 0 {
 		m.aroundCount = 5
 	}
@@ -883,17 +912,6 @@ func (m *Model) fetchAround() {
 	if n <= 0 {
 		n = 5
 	}
-	start := m.aroundPos - n
-	if start < 0 {
-		start = 0
-	}
-	size := 2*n + 1
-	if start+size > 10000 {
-		start = 10000 - size
-		if start < 0 {
-			start = 0
-		}
-	}
 	m.aroundLoading = true
 	m.aroundErr = ""
 	m.aroundSeq++
@@ -904,27 +922,9 @@ func (m *Model) fetchAround() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.aroundCancel = cancel
 	client := m.client
-	// Use the exact criteria of the list on screen (the snapshot taken when
-	// those hits arrived), not unsent edits in the search box or draft filters.
-	req := m.resultReq
-	if req.Index == "" {
-		req = SearchRequest{
-			Index:      m.detail.Title,
-			TimeField:  m.detail.TimeField,
-			TimeFrom:   timeRangeFrom(m.timeRange),
-			TimeTo:     "now",
-			QueryField: m.queryField,
-			Filters:    append([]Filter(nil), m.filters...),
-			Fields:     m.detail.ByName,
-		}
-	}
-	req.Filters = append([]Filter(nil), req.Filters...)
-	req.From = start
-	req.Size = size
-	abs := m.aroundPos
-	targetID, targetIndex := m.aroundTarget.ID, m.aroundTarget.Index
+	index, timeField, target := m.detail.Title, m.detail.TimeField, m.aroundTarget
 	go func() {
-		res, err := client.Search(ctx, req)
+		res, center, err := client.searchAround(ctx, index, timeField, target, n)
 		m.deliver(func() {
 			if seq != m.aroundSeq {
 				return
@@ -941,24 +941,7 @@ func (m *Model) fetchAround() {
 			m.selectedHit = -1
 			m.searchErr = ""
 			m.took = res.Took
-			m.aroundCenter = abs - start
-			// Prefer the clicked document itself when it is in the window
-			// (identical timestamps can reorder between two requests).
-			for i, h := range res.Hits {
-				if h.ID == targetID && h.Index == targetIndex {
-					m.aroundCenter = i
-					// Remember the clicked document's verified absolute position so
-					// later count changes keep it in the middle.
-					m.aroundPos = start + i
-					break
-				}
-			}
-			if m.aroundCenter < 0 {
-				m.aroundCenter = 0
-			}
-			if m.aroundCenter >= len(res.Hits) {
-				m.aroundCenter = len(res.Hits) - 1
-			}
+			m.aroundCenter = center
 		})
 	}()
 }
