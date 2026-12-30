@@ -138,6 +138,17 @@ func redactRequest(req *store.Request) {
 		return
 	}
 	req.URL = redactURL(req.URL)
+	for i := range req.PathParams {
+		kv := &req.PathParams[i]
+		if kv.Secret {
+			kv.Value = "{{" + sanitizeVarName(kv.Key) + "}}"
+			kv.Secret = false
+			continue
+		}
+		if strings.TrimSpace(kv.Key) != "" && !strings.Contains(kv.Value, "{{") {
+			kv.Value = "{{" + sanitizeVarName(kv.Key) + "}}"
+		}
+	}
 	for i := range req.Params {
 		kv := &req.Params[i]
 		if kv.Secret {

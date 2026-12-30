@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -186,4 +187,162 @@ func BuildURLFromParams(req *Request) {
 
 func escapeQuery(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
+}
+
+var pathParamPattern = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
+
+// pathRange returns the byte range of the path part of rawURL: after the
+// scheme and host when there is one, and before the query and fragment.
+func pathRange(rawURL string) (int, int) {
+	end := len(rawURL)
+	if i := strings.IndexAny(rawURL, "?#"); i >= 0 {
+		end = i
+	}
+	if i := strings.Index(rawURL[:end], "://"); i >= 0 {
+		after := i + 3
+		j := strings.IndexByte(rawURL[after:end], '/')
+		if j < 0 {
+			return end, end
+		}
+		return after + j, end
+	}
+	j := strings.IndexByte(rawURL[:end], '/')
+	if j < 0 {
+		return end, end
+	}
+	return j, end
+}
+
+// PathParameterNames returns the distinct path parameter names written as
+// {{name}} in the path part of rawURL, in order of appearance. The scheme,
+// host, query and fragment are not part of the path, and dynamic variables
+// ({{$timestamp}} and the like) are not path parameters.
+func PathParameterNames(rawURL string) []string {
+	start, end := pathRange(rawURL)
+	if start >= end {
+		return nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, m := range pathParamPattern.FindAllStringSubmatch(rawURL[start:end], -1) {
+		name := strings.TrimSpace(m[1])
+		if name == "" || strings.HasPrefix(name, "$") || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
+// ParseURLIntoPathParams refreshes req.PathParams from the {{name}}
+// placeholders in the path of req.URL. Existing rows keep their value and
+// flags by name; disabled rows are kept, and enabled rows whose placeholder
+// left the path are dropped.
+func ParseURLIntoPathParams(req *Request) {
+	if req == nil {
+		return
+	}
+	names := PathParameterNames(req.URL)
+	inURL := make(map[string]bool, len(names))
+	for _, n := range names {
+		inURL[n] = true
+	}
+	existing := map[string]KV{}
+	var leftovers []KV
+	for _, kv := range req.PathParams {
+		key := strings.TrimSpace(kv.Key)
+		if key == "" {
+			continue
+		}
+		if _, dup := existing[key]; dup {
+			continue
+		}
+		kv.Key = key
+		existing[key] = kv
+		if !kv.Enabled && !inURL[key] {
+			leftovers = append(leftovers, kv)
+		}
+	}
+	out := make([]KV, 0, len(names)+len(leftovers))
+	for _, name := range names {
+		if row, ok := existing[name]; ok {
+			out = append(out, row)
+			continue
+		}
+		out = append(out, KV{ID: NewID("kv"), Key: name, Enabled: true})
+	}
+	out = append(out, leftovers...)
+	req.PathParams = out
+}
+
+// ApplyPathParams replaces {{name}} placeholders in the path part of rawURL
+// with the values of the enabled rows whose value is not empty. Placeholders
+// without a value and the query, fragment and host of the URL are left alone.
+func ApplyPathParams(rawURL string, kvs []KV) string {
+	if len(kvs) == 0 || !strings.Contains(rawURL, "{{") {
+		return rawURL
+	}
+	start, end := pathRange(rawURL)
+	if start >= end {
+		return rawURL
+	}
+	values := map[string]string{}
+	for _, kv := range kvs {
+		if !kv.Enabled {
+			continue
+		}
+		key := strings.TrimSpace(kv.Key)
+		if key == "" || strings.TrimSpace(kv.Value) == "" {
+			continue
+		}
+		if _, ok := values[key]; !ok {
+			values[key] = kv.Value
+		}
+	}
+	if len(values) == 0 {
+		return rawURL
+	}
+	path := rawURL[start:end]
+	replaced := pathParamPattern.ReplaceAllStringFunc(path, func(match string) string {
+		name := strings.TrimSpace(pathParamPattern.FindStringSubmatch(match)[1])
+		if v, ok := values[name]; ok {
+			return v
+		}
+		return match
+	})
+	if replaced == path {
+		return rawURL
+	}
+	return rawURL[:start] + replaced + rawURL[end:]
+}
+
+// RemovePathParam removes the {{name}} placeholders of name from the path part
+// of rawURL, collapsing the double slashes a removed segment leaves behind.
+func RemovePathParam(rawURL, name string) string {
+	start, end := pathRange(rawURL)
+	if start >= end {
+		return rawURL
+	}
+	path := rawURL[start:end]
+	var b strings.Builder
+	last := 0
+	changed := false
+	for _, loc := range pathParamPattern.FindAllStringSubmatchIndex(path, -1) {
+		if strings.TrimSpace(path[loc[2]:loc[3]]) != name {
+			continue
+		}
+		b.WriteString(path[last:loc[0]])
+		last = loc[1]
+		changed = true
+	}
+	if !changed {
+		return rawURL
+	}
+	b.WriteString(path[last:])
+	cleaned := strings.ReplaceAll(b.String(), "//", "/")
+	if len(cleaned) > 1 && strings.HasSuffix(cleaned, "/") {
+		cleaned = strings.TrimSuffix(cleaned, "/")
+	}
+	return rawURL[:start] + cleaned + rawURL[end:]
 }

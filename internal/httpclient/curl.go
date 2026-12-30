@@ -244,6 +244,7 @@ func ParseCurl(command string) (store.Request, error) {
 		headOnly = true
 	}
 	store.ParseURLIntoParams(&req)
+	store.ParseURLIntoPathParams(&req)
 	return req, nil
 }
 

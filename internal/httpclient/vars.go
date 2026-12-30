@@ -126,7 +126,12 @@ func (r *Resolver) Missing(values ...string) []string {
 // RequestStrings lists every string of a request that is sent, so Missing can
 // check them all.
 func RequestStrings(req store.Request) []string {
-	out := []string{req.URL}
+	out := []string{store.ApplyPathParams(req.URL, req.PathParams)}
+	for _, kv := range req.PathParams {
+		if kv.Enabled && kv.Key != "" && strings.TrimSpace(kv.Value) != "" {
+			out = append(out, kv.Value)
+		}
+	}
 	for _, kv := range req.Params {
 		if kv.Enabled {
 			out = append(out, kv.Key, kv.Value)
@@ -169,8 +174,9 @@ func (r *Resolver) MissingInRequest(req store.Request) []string {
 // ResolveRequest returns a copy of req with all strings resolved.
 func (r *Resolver) ResolveRequest(req store.Request) store.Request {
 	out := req
-	out.URL = r.Resolve(req.URL)
+	out.URL = r.Resolve(store.ApplyPathParams(req.URL, req.PathParams))
 	out.Params = resolveKVs(r, req.Params)
+	out.PathParams = resolveKVs(r, req.PathParams)
 	out.Headers = resolveKVs(r, req.Headers)
 	out.Body = req.Body
 	out.Body.Raw = r.Resolve(req.Body.Raw)

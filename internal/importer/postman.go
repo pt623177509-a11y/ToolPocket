@@ -404,6 +404,7 @@ func parsePMRequest(raw json.RawMessage) (store.Request, error) {
 		}
 		req.URL = u
 		store.ParseURLIntoParams(&req)
+		store.ParseURLIntoPathParams(&req)
 		return req, nil
 	}
 	var pm pmRequest
@@ -433,6 +434,7 @@ func parsePMRequest(raw json.RawMessage) (store.Request, error) {
 	}
 	// Query rows come from the URL itself, so the Params table matches it.
 	store.ParseURLIntoParams(&req)
+	store.ParseURLIntoPathParams(&req)
 
 	if pm.Body != nil {
 		switch pm.Body.Mode {

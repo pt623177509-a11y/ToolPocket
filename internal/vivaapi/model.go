@@ -310,6 +310,11 @@ type model struct {
 	respLines textview.Strings
 	respKey   string
 
+	// Decoded detailMessage viewer: selectable text tied to one tab response.
+	detailView    textview.View
+	detailLines   textview.Strings
+	detailViewKey string
+
 	// Dialogs.
 	inputOpen   bool
 	inputKind   string
@@ -1525,6 +1530,7 @@ func (m *model) applyHistory(h store.HistoryEntry) {
 		req.Method = h.Method
 		req.URL = h.URL
 		store.ParseURLIntoParams(req)
+		store.ParseURLIntoPathParams(req)
 	}
 	delete(m.runs, m.activeTabKey())
 	m.resetRequestView()
@@ -1627,6 +1633,7 @@ func (m *model) pasteCurlInto(reqItem *store.Item, command string) bool {
 	reqItem.Request.Method = parsed.Method
 	reqItem.Request.URL = parsed.URL
 	reqItem.Request.Params = parsed.Params
+	reqItem.Request.PathParams = parsed.PathParams
 	reqItem.Request.Headers = parsed.Headers
 	reqItem.Request.Body = parsed.Body
 	reqItem.Request.Auth = parsed.Auth

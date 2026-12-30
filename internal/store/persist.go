@@ -181,12 +181,14 @@ func walkSecrets(ws *Workspace, fn func(account string, secret bool, value *stri
 				}
 				req := it.Request
 				visitKV(it.ID, "params", req.Params)
+				visitKV(it.ID, "pathParams", req.PathParams)
 				visitKV(it.ID, "headers", req.Headers)
 				visitKV(it.ID, "form", req.Body.Form)
 				visitAuth("item:"+it.ID, &req.Auth)
 				for ci := range it.Cases {
 					cs := &it.Cases[ci]
 					visitKV("case:"+cs.ID, "params", cs.Request.Params)
+					visitKV("case:"+cs.ID, "pathParams", cs.Request.PathParams)
 					visitKV("case:"+cs.ID, "headers", cs.Request.Headers)
 					visitKV("case:"+cs.ID, "form", cs.Request.Body.Form)
 					visitAuth("case:"+cs.ID, &cs.Request.Auth)
@@ -308,6 +310,9 @@ func remapRequestIDs(r *Request) {
 	}
 	for k := range r.Params {
 		r.Params[k].ID = NewID("kv")
+	}
+	for k := range r.PathParams {
+		r.PathParams[k].ID = NewID("kv")
 	}
 	for k := range r.Headers {
 		r.Headers[k].ID = NewID("kv")

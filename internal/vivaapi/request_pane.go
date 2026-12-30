@@ -27,6 +27,9 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 	if req == nil {
 		return
 	}
+	if pathParamsNeedSync(req) {
+		store.ParseURLIntoPathParams(req)
+	}
 	// Keep the URL field visible: when the pane is narrower than the method,
 	// prefix, send and URL controls need, URL moves to its own line.
 	compact := m.requestPaneWidth() < 720
@@ -238,6 +241,34 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 	})
 }
 
+// pathParamsNeedSync reports whether the request's path parameter rows do not
+// match the {{name}} placeholders in its URL path (for example a URL set by an
+// older workspace, an import or a test).
+func pathParamsNeedSync(req *store.Request) bool {
+	names := store.PathParameterNames(req.URL)
+	inURL := make(map[string]bool, len(names))
+	for _, n := range names {
+		inURL[n] = true
+	}
+	have := make(map[string]bool, len(req.PathParams))
+	for _, kv := range req.PathParams {
+		key := strings.TrimSpace(kv.Key)
+		if key == "" {
+			continue
+		}
+		if kv.Enabled && !inURL[key] {
+			return true
+		}
+		have[key] = true
+	}
+	for _, n := range names {
+		if !have[n] {
+			return true
+		}
+	}
+	return false
+}
+
 // baseRest returns the editable part of the request URL after its prefix.
 func baseRest(item *store.Item, req *store.Request, m *model) string {
 	_, _, rest, _ := m.urlPrefixState(item, req)
@@ -377,7 +408,7 @@ func (m *model) requestSectionTabs(theme gfx.Theme, req *store.Request) {
 	hasSettings := opts.TimeoutMs != 0 || opts.FollowRedirects != "" || opts.VerifyTLS != "" ||
 		opts.ProxyURL != "" || opts.NoProxy != "" || opts.CookieSession
 	sections := []section{
-		{name: "参数", count: countRows(req.Params)},
+		{name: "参数", count: countRows(req.PathParams) + countRows(req.Params)},
 		{name: "请求头", count: countRows(req.Headers)},
 		{name: "请求体", dot: requestHasBody(req)},
 		{name: "认证"},
@@ -476,16 +507,38 @@ func splitBaseURLPrefix(raw string) (token, name, rest string) {
 
 func (m *model) paramsTab(theme gfx.Theme, req *store.Request) {
 	ui.Scroll().Grow(1).PadSides(8, 12, 10, 12).Children(func() {
-		m.kvEditor(theme, &req.Params, kvOpts{
-			prefix:           "参数",
-			keyPlaceholder:   "参数名",
-			valuePlaceholder: "参数值",
-			addLabel:         "＋ 添加参数",
-			showType:         true,
-			onChange: func() {
-				store.BuildURLFromParams(req)
-				m.persist()
-			},
+		ui.Column().Gap(8).FillWidth().Children(func() {
+			if len(req.PathParams) > 0 {
+				ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					ui.Text("路径参数").FontSize(12).Bold()
+					ui.Text("路径中的 {{参数名}} 在此填写值，发送时替换到接口路径").FontSize(11).Muted().Grow(1).Ellipsis()
+				})
+				m.kvEditor(theme, &req.PathParams, kvOpts{
+					prefix:           "路径参数",
+					keyPlaceholder:   "路径参数名",
+					valuePlaceholder: "路径参数值",
+					keyReadOnly:      true,
+					noAdd:            true,
+					onRemove: func(kv store.KV) {
+						req.URL = store.RemovePathParam(req.URL, kv.Key)
+						store.ParseURLIntoPathParams(req)
+					},
+					onChange: func() { m.persist() },
+				})
+				ui.Divider()
+				ui.Text("查询参数").FontSize(12).Bold()
+			}
+			m.kvEditor(theme, &req.Params, kvOpts{
+				prefix:           "参数",
+				keyPlaceholder:   "参数名",
+				valuePlaceholder: "参数值",
+				addLabel:         "＋ 添加参数",
+				showType:         true,
+				onChange: func() {
+					store.BuildURLFromParams(req)
+					m.persist()
+				},
+			})
 		})
 	})
 }
@@ -510,10 +563,13 @@ type kvOpts struct {
 	valuePlaceholder string
 	addLabel         string
 	onChange         func()
+	onRemove         func(store.KV)
 	allowFile        bool
 	requestID        string
 	showType         bool
 	keyChoices       []string
+	keyReadOnly      bool
+	noAdd            bool
 }
 
 var chevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
@@ -668,6 +724,9 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			}
 			keyControl := func() {
 				keyField := ui.TextField(&kv.Key, opts.prefix+"名", opts.keyPlaceholder).Small()
+				if opts.keyReadOnly {
+					keyField = keyField.ReadOnly(true)
+				}
 				if narrow {
 					keyField = keyField.Grow(1)
 				} else {
@@ -745,7 +804,11 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 			}
 			removeControl := func() {
 				m.deleteButton("kv:"+kvID, "删除这一行", func() {
+					removed := *kv
 					removeKVByID(kvs, kvID)
+					if opts.onRemove != nil {
+						opts.onRemove(removed)
+					}
 					if opts.onChange != nil {
 						opts.onChange()
 					}
@@ -791,6 +854,9 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 				})
 			}
 			finish()
+		}
+		if opts.noAdd {
+			return
 		}
 		ui.Row().PadSides(6, 4, 0, 4).Children(func() {
 			if ui.Button(opts.addLabel).Small().Ghost().Clicked() {
@@ -963,6 +1029,7 @@ func (m *model) commitURLEdit(item *store.Item, req *store.Request) bool {
 		if !m.pasteCurlInto(item, trimmed) {
 			m.toaster.Show("cURL 解析失败", "请检查命令格式", ui.ToastError)
 			store.ParseURLIntoParams(req)
+			store.ParseURLIntoPathParams(req)
 			m.persist()
 		}
 		return oldToken != "" || oldInherited
@@ -987,6 +1054,7 @@ func (m *model) commitURLEdit(item *store.Item, req *store.Request) bool {
 		m.alignItemURLPrefix(mod, it)
 	}
 	store.ParseURLIntoParams(req)
+	store.ParseURLIntoPathParams(req)
 	m.persist()
 	return token != oldToken || inherited != oldInherited
 }

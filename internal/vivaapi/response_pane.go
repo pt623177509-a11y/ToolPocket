@@ -302,10 +302,46 @@ func (m *model) responsePane(theme gfx.Theme, item *store.Item) {
 							m.detailClosed = detailKey
 						}
 					})
-					ui.Scroll().Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).PadSides(8, 10, 8, 10).Radius(skin.Radius(8)).
-						Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.3)).Children(func() {
-						ui.Wrap(decoded).Mono().FontSize(12).OverflowWrap(ui.OverflowWrapAnywhere)
-					})
+					if m.detailViewKey != detailKey {
+						m.detailViewKey = detailKey
+						m.detailLines = textview.Strings(strings.Split(decoded, "\n"))
+						m.detailView = textview.View{}
+					}
+					clipboard := ui.CurrentPage().Clipboard()
+					copyText := func(text string) {
+						if clipboard != nil {
+							_ = clipboard.SetClipboardText(text)
+						}
+					}
+					spec := textview.Spec{
+						Label:      "detailMessage 解码内容",
+						Source:     m.detailLines,
+						Font:       gfx.TextStyle{Size: 12, Mono: true, Color: theme.Foreground},
+						LineHeight: 18,
+						PadX:       10,
+						PadY:       8,
+						Selection:  theme.Selection,
+						Scroll:     true,
+						Wrap:       true,
+						Copy:       copyText,
+						Menu: func(menu *ui.MenuItems) {
+							if menu.Item("复制").Disabled(!m.detailView.Has()).Clicked() {
+								if selected := m.detailView.Text(); selected != "" {
+									copyText(selected)
+									m.toaster.Show("已复制所选内容", "", ui.ToastSuccess)
+								}
+							}
+							if menu.Item("全选").Clicked() {
+								m.detailView.SelectAll()
+							}
+							if menu.Item("复制全部").Clicked() {
+								copyText(decoded)
+								m.toaster.Show("已复制解码后的 detailMessage", "", ui.ToastSuccess)
+							}
+						},
+					}
+					m.detailView.Declare(spec).Grow(1).FillWidth().MaxWidth(m.responseMaxWidth()).Radius(skin.Radius(8)).
+						Border(1, theme.Border).Background(theme.Muted.WithAlpha(0.3))
 				})
 			}
 		}

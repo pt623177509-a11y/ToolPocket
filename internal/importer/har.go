@@ -71,7 +71,11 @@ func convertHAR(root map[string]any, ctx *parseCtx) (store.Module, []Warning) {
 		} else {
 			req.URL = rawURL
 			store.ParseURLIntoParams(&req)
+			store.ParseURLIntoPathParams(&req)
 			ctx.row(len(req.Params), q+".queryString")
+		}
+		if len(req.PathParams) == 0 {
+			store.ParseURLIntoPathParams(&req)
 		}
 
 		if v, ok := r["cookies"]; ok {

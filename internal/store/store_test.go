@@ -800,3 +800,58 @@ func TestSnapshotBytesMatchFile(t *testing.T) {
 		t.Fatal("secret value stayed in the file")
 	}
 }
+
+func TestPathParamsFromURLAndApply(t *testing.T) {
+	req := &Request{
+		URL: "{{baseUrl}}/api/supInfo/info/{{supId}}/items/{{itemId}}?q={{supId}}",
+		PathParams: []KV{
+			{ID: "p1", Key: "supId", Value: "S-1", Enabled: true, Secret: true},
+			{ID: "p2", Key: "gone", Value: "x", Enabled: true},
+		},
+	}
+	ParseURLIntoPathParams(req)
+	if len(req.PathParams) != 2 {
+		t.Fatalf("path params = %+v", req.PathParams)
+	}
+	if req.PathParams[0].Key != "supId" || req.PathParams[0].Value != "S-1" || req.PathParams[0].ID != "p1" || !req.PathParams[0].Secret {
+		t.Fatalf("existing row not kept: %+v", req.PathParams[0])
+	}
+	if req.PathParams[1].Key != "itemId" || !req.PathParams[1].Enabled || req.PathParams[1].Value != "" {
+		t.Fatalf("new row = %+v", req.PathParams[1])
+	}
+	// Path parameters are only replaced in the path, not in the query.
+	got := ApplyPathParams(req.URL, req.PathParams)
+	want := "{{baseUrl}}/api/supInfo/info/S-1/items/{{itemId}}?q={{supId}}"
+	if got != want {
+		t.Fatalf("ApplyPathParams = %q, want %q", got, want)
+	}
+	// Disabled and empty rows leave their placeholder alone.
+	req.PathParams[0].Enabled = false
+	if got := ApplyPathParams(req.URL, req.PathParams); !strings.Contains(got, "/info/{{supId}}/") {
+		t.Fatalf("disabled row replaced: %q", got)
+	}
+	req.PathParams[0].Enabled = true
+	req.PathParams[0].Value = ""
+	if got := ApplyPathParams(req.URL, req.PathParams); !strings.Contains(got, "/info/{{supId}}/") {
+		t.Fatalf("empty row replaced: %q", got)
+	}
+	// Removing a placeholder rewrites the path.
+	if got := RemovePathParam("/api/supInfo/info/{{supId}}", "supId"); got != "/api/supInfo/info" {
+		t.Fatalf("RemovePathParam = %q", got)
+	}
+}
+
+func TestPathParamNamesSkipHostQueryAndDynamic(t *testing.T) {
+	for _, raw := range []string{
+		"https://example.com/api/{{supId}}",
+		"http://{{host}}/api/{{supId}}?x={{y}}",
+	} {
+		names := PathParameterNames(raw)
+		if len(names) != 1 || names[0] != "supId" {
+			t.Fatalf("%q names = %v", raw, names)
+		}
+	}
+	if names := PathParameterNames("/api/{{$timestamp}}/x"); len(names) != 0 {
+		t.Fatalf("dynamic name parsed as path param: %v", names)
+	}
+}

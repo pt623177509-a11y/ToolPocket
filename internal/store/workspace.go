@@ -175,6 +175,7 @@ func (it *Item) FindCase(id string) *Case {
 func CloneRequest(in Request) Request {
 	out := in
 	out.Params = append([]KV(nil), in.Params...)
+	out.PathParams = append([]KV(nil), in.PathParams...)
 	out.Headers = append([]KV(nil), in.Headers...)
 	out.Body = in.Body
 	out.Body.Form = append([]KV(nil), in.Body.Form...)
@@ -193,12 +194,14 @@ func CloneRequest(in Request) Request {
 
 // Request describes one HTTP request.
 type Request struct {
-	Method  string `json:"method"`
-	URL     string `json:"url"`
-	Params  []KV   `json:"params,omitempty"`
-	Headers []KV   `json:"headers,omitempty"`
-	Body    Body   `json:"body"`
-	Auth    Auth   `json:"auth"`
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	Params []KV   `json:"params,omitempty"`
+	// PathParams are the values for {{name}} placeholders in the URL path.
+	PathParams []KV `json:"pathParams,omitempty"`
+	Headers    []KV `json:"headers,omitempty"`
+	Body       Body `json:"body"`
+	Auth       Auth `json:"auth"`
 	// PreOps run before the request is sent; PostOps run after the response.
 	PreOps  []PreOperation  `json:"preOps,omitempty"`
 	PostOps []PostOperation `json:"postOps,omitempty"`
@@ -534,6 +537,9 @@ func (w *Workspace) Normalize() {
 						if it.Request.Auth.Type == "" || (oldVersion < 3 && it.Request.Auth.Type == AuthNone) {
 							it.Request.Auth.Type = AuthInherit
 						}
+						// Older workspaces did not store path parameters; pick
+						// them up from the {{name}} placeholders in the path.
+						ParseURLIntoPathParams(it.Request)
 					}
 					for ci := range it.Cases {
 						cs := &it.Cases[ci]
@@ -549,6 +555,7 @@ func (w *Workspace) Normalize() {
 						if cs.Request.Body.Type == "" {
 							cs.Request.Body.Type = BodyNone
 						}
+						ParseURLIntoPathParams(&cs.Request)
 					}
 				}
 			}

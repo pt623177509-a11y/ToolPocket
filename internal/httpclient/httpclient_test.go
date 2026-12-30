@@ -419,3 +419,39 @@ func TestBuildRequestOmitsDisabledJSONFields(t *testing.T) {
 		t.Fatalf("cURL export kept the disabled field: %s", curl)
 	}
 }
+
+func TestResolveRequestUsesPathParams(t *testing.T) {
+	r := NewResolver(nil, nil)
+	req := store.Request{
+		URL: "https://api.example.test/api/supInfo/info/{{supId}}?q={{envOnly}}",
+		PathParams: []store.KV{
+			{ID: "p1", Key: "supId", Value: "{{tenant}}-42", Enabled: true},
+		},
+		Params: []store.KV{{ID: "q1", Key: "q", Value: "{{envOnly}}", Enabled: true}},
+	}
+	r.Env["tenant"] = "T"
+	r.Env["envOnly"] = "v"
+	if missing := r.MissingInRequest(req); len(missing) != 0 {
+		t.Fatalf("missing = %v", missing)
+	}
+	got := r.ResolveRequest(req).URL
+	want := "https://api.example.test/api/supInfo/info/T-42?q=v"
+	if got != want {
+		t.Fatalf("resolved URL = %q, want %q", got, want)
+	}
+	// Path parameter value wins over an environment variable of the same name.
+	r.Env["supId"] = "env-id"
+	if got := r.ResolveRequest(req).URL; !strings.Contains(got, "/info/T-42?") {
+		t.Fatalf("path param did not win: %q", got)
+	}
+	// Without a path param value the environment variable is the fallback.
+	req.PathParams[0].Value = ""
+	if got := r.ResolveRequest(req).URL; !strings.Contains(got, "/info/env-id?") {
+		t.Fatalf("env fallback failed: %q", got)
+	}
+	// A missing variable inside the value is still reported.
+	req.PathParams[0].Value = "{{nope}}"
+	if missing := r.MissingInRequest(req); len(missing) != 1 || missing[0] != "nope" {
+		t.Fatalf("missing in path param value = %v", missing)
+	}
+}

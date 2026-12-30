@@ -50,9 +50,10 @@ ToolPocket 是基于 [Viva](https://github.com/vivaui/viva) 构建的原生桌�
 
 - 多项目、模块与接口树，多标签请求/响应区；标签支持固定、关闭其他、关闭左右侧、多开用例
 - 参数、请求头、多种请求体（JSON / 文本 / XML / HTML / 表单 / 文件上传 / 二进制）、认证继承（Bearer / Basic / API Key）
+- 路径参数：接口路径中的 `{{name}}`（如 `/api/supInfo/info/{{supId}}`）自动识别为路径参数，在「参数」页签的路径参数表中填写值，发送/预览时替换到接口路径（未填写时仍按环境/全局变量解析）
 - 接口用例、前置/后置操作（变量设置、断言、提取、JavaScript 脚本）
 - 多环境与全局变量、`{{var}}` 替换、动态变量；标为「保密」的值使用本机 AES-256-GCM 加密存储，不写入工作区
-- 响应美化与语法高亮、原始响应、响应头、Cookies、实际请求、断言/提取/测试结果，支持图片预览、复制与保存
+- 响应美化与语法高亮、原始响应、响应头、Cookies、实际请求、断言/提取/测试结果，支持图片预览、复制与保存；detailMessage Base64 解码面板支持拖选复制
 - 历史记录、cURL / Postman / 项目 JSON 导入导出、可复制的 cURL 命令
 - 右侧工作区对齐 Reva：请求区 参数/请求头/请求体/认证/脚本/设置 分区、上下/左右布局切换、发送前请求预览；响应区 美化/原始/预览、JSON/XML 折叠、正文查找、JSONPath 筛选、Timeline/Trace/对比基准/失败诊断；支持 SSE、WebSocket、GraphQL 协议
 - 传输与脚本：请求级超时/重定向/TLS/代理覆盖、临时 Cookie 会话、持久 Cookie 与按主机 mTLS 客户端证书（本机 0600 存储）、跨域重定向剥离凭据；脚本沙箱支持完整 pm 作用域、`pm.sendRequest`、`pm.visualizer`、`pm.vault` 与 require 内置库（lodash、crypto-js、jsonpath、handlebars 等）

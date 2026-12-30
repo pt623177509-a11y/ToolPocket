@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+
 	"toolpocket/internal/httpclient"
 )
 
@@ -247,5 +249,56 @@ func TestDetailDecodeCloseAndResize(t *testing.T) {
 	clickLabel(t, driver, "显示 detailMessage 解码")
 	if !shows(driver, "detailMessage 解码（Base64）") {
 		t.Fatal("decoded pane did not reopen")
+	}
+}
+
+// The decoded detailMessage text can be dragged to select and copied.
+func TestDecodedDetailMessageSelectable(t *testing.T) {
+	trace := "com.demo.BizException: 物料分类不存在\n\tat com.demo.Foo.bar(Foo.java:164)"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":          500,
+			"detailMessage": base64.StdEncoding.EncodeToString([]byte(trace)),
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	m, driver := openApp(t)
+	typeInto(t, driver, "URL", srv.URL+"/api")
+	clickLabel(t, driver, "发送")
+	waitFor(t, driver, "500", 3*time.Second)
+	b, ok := findHit(driver, func(l string) bool { return l == "detailMessage 解码内容" })
+	if !ok {
+		t.Fatalf("decoded detailMessage text view missing: %s", hitLabels(driver))
+	}
+	if err := driver.Press(b.X+12, b.Y+12, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(b.X+16, b.Y+14); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(b.X+140, b.Y+34); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(b.X+140, b.Y+34, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.detailView.Has() {
+		t.Fatal("drag did not select decoded detailMessage")
+	}
+	selected := m.detailView.Text()
+	if !strings.Contains(selected, "BizException") && !strings.Contains(selected, "Foo.java") {
+		t.Fatalf("selected text = %q", selected)
 	}
 }
