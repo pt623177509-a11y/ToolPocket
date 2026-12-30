@@ -605,6 +605,7 @@ func (m *Model) resultRow(t gfx.Theme, i int, h Hit) {
 		if i < len(m.rowViews) {
 			idx := i
 			msg := rowMessage(h)
+			terms := m.highlightTerms
 			m.rowViews[i].Declare(textview.Spec{
 				Label:      "日志内容 " + h.ID,
 				Source:     textview.Strings{msg},
@@ -615,6 +616,9 @@ func (m *Model) resultRow(t gfx.Theme, i int, h Hit) {
 				PadY:       6,
 				Selection:  accentSoft(t, 0.24),
 				Menu:       func(menu *ui.MenuItems) { m.hitMenu(menu, idx) },
+				Spans: func(_ int, text string, dst []textview.Span) []textview.Span {
+					return highlightSpans(t, terms, text, dst)
+				},
 			}).Grow(1).MinWidth(0)
 		}
 	})
@@ -672,6 +676,7 @@ func (m *Model) detailPane(t gfx.Theme, h Hit) {
 		ui.Divider()
 		// Selectable read-only text: drag to select (double-click a word,
 		// triple-click a line), Cmd/Ctrl+C to copy, Cmd/Ctrl+A for all.
+		terms := m.highlightTerms
 		m.detailText.Declare(textview.Spec{
 			Label:      "日志内容",
 			Source:     textview.Strings(hitDetailLines(h)),
@@ -682,6 +687,9 @@ func (m *Model) detailPane(t gfx.Theme, h Hit) {
 			PadX:       12,
 			PadY:       10,
 			Selection:  accentSoft(t, 0.24),
+			Spans: func(_ int, text string, dst []textview.Span) []textview.Span {
+				return highlightSpans(t, terms, text, dst)
+			},
 		}).Grow(1).FillWidth()
 	})
 }

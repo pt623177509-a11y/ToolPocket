@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,8 +67,9 @@ type scanJob struct {
 }
 
 type scanOut struct {
-	meta SessionMeta
-	ce   cacheEntry
+	meta   SessionMeta
+	ce     cacheEntry
+	search searchCacheEntry
 }
 
 // Scan reads every project directory under a Claude Code root and returns the
@@ -82,6 +84,8 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 // tag and filter them.
 func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, error) {
 	cache := loadIndexCache(cachePath)
+	search, searchLoaded := loadSearchCache(cachePath)
+	var searchDirty atomic.Bool
 	var jobs []scanJob
 	var firstErr error
 	threadNames := map[string]map[string]string{}
@@ -200,7 +204,7 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 				next++
 				mu.Unlock()
 				j := jobs[i]
-				out, ok := scanOne(j, cache, threadNames[j.agent])
+				out, ok := scanOne(j, cache, search, threadNames[j.agent], &searchDirty)
 				if ok {
 					results[i] = out
 				}
@@ -224,12 +228,14 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 	// Group sessions by their real working directory, so one project holds
 	// Claude Code, Codex, Gemini, ... sessions from that same folder.
 	byProject := map[string][]SessionMeta{}
+	newSearch := &searchCache{Version: searchCacheVersion, Entries: make(map[string]searchCacheEntry, len(jobs))}
 	for i, j := range jobs {
 		out := results[i]
 		if out.meta.Path == "" {
 			continue
 		}
 		newCache.Entries[j.path] = out.ce
+		newSearch.Entries[j.path] = out.search
 		if out.meta.Agent == AgentCodex && codexSessions[out.meta.ID] != i {
 			continue
 		}
@@ -237,6 +243,9 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 		byProject[key] = append(byProject[key], out.meta)
 	}
 	saveIndexCache(cachePath, newCache)
+	if searchDirty.Load() || !searchLoaded || len(newSearch.Entries) != len(search.Entries) {
+		saveSearchCache(cachePath, newSearch)
+	}
 
 	var projects []Project
 	for dir, sessions := range byProject {
@@ -353,37 +362,54 @@ func decodeProjectDir(dir string) string {
 	return dir
 }
 
-func scanOne(j scanJob, cache *indexCache, threadNames map[string]string) (scanOut, bool) {
+func scanOne(j scanJob, cache *indexCache, search *searchCache, threadNames map[string]string, searchDirty *atomic.Bool) (scanOut, bool) {
 	st, err := os.Stat(j.path)
 	if err != nil {
 		return scanOut{}, false
 	}
-	if ce, ok := cache.Entries[j.path]; ok && ce.Size == st.Size() && ce.ModTime == st.ModTime().UnixNano() && ce.Meta.Agent == j.agent {
-		ce.Meta.Path = j.path
-		return scanOut{meta: ce.Meta, ce: ce}, true
-	}
 	var meta SessionMeta
-	switch j.agent {
-	case AgentClaude:
-		meta = parseIndex(j.project, j.path, st)
-		meta.Agent = AgentClaude
-	case AgentCodex:
-		meta = parseCodexIndex(j.path, st, threadNames)
-	case AgentGemini, AgentQwen:
-		meta = parseGeminiIndex(j.agent, j.path, st, j.project, j.projectPath)
-	default:
-		return scanOut{}, false
+	ce, cached := cache.Entries[j.path]
+	cached = cached && ce.Size == st.Size() && ce.ModTime == st.ModTime().UnixNano() && ce.Meta.Agent == j.agent
+	if cached {
+		ce.Meta.Path = j.path
+		meta = ce.Meta
 	}
-	if meta.Agent == "" {
-		meta.Agent = j.agent
+	if !cached {
+		switch j.agent {
+		case AgentClaude:
+			meta = parseIndex(j.project, j.path, st)
+			meta.Agent = AgentClaude
+		case AgentCodex:
+			meta = parseCodexIndex(j.path, st, threadNames)
+		case AgentGemini, AgentQwen:
+			meta = parseGeminiIndex(j.agent, j.path, st, j.project, j.projectPath)
+		default:
+			return scanOut{}, false
+		}
+		if meta.Agent == "" {
+			meta.Agent = j.agent
+		}
+		if meta.Path == "" {
+			return scanOut{}, false
+		}
+		if meta.ProjectDir == "" {
+			meta.ProjectDir = j.project
+		}
+		ce = cacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Meta: meta}
 	}
-	if meta.Path == "" {
-		return scanOut{}, false
+	var msgs []SearchMessage
+	if se, ok := search.Entries[j.path]; ok && se.Size == st.Size() && se.ModTime == st.ModTime().UnixNano() {
+		msgs = se.Messages
+	} else {
+		msgs = extractSearchMessages(j.agent, j.path)
+		searchDirty.Store(true)
 	}
-	if meta.ProjectDir == "" {
-		meta.ProjectDir = j.project
-	}
-	return scanOut{meta: meta, ce: cacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Meta: meta}}, true
+	meta.search = newSessionSearch(msgs)
+	return scanOut{
+		meta:   meta,
+		ce:     ce,
+		search: searchCacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Messages: msgs},
+	}, true
 }
 
 type indexMessage struct {

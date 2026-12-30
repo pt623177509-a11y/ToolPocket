@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -115,6 +116,7 @@ type Model struct {
 	searched      bool
 	searching     bool
 	searchGen     int
+	searchCancel  context.CancelFunc
 
 	findQuery    string
 	findMatches  []FindMatch
@@ -879,10 +881,19 @@ func (m *Model) filteredProjects() []Project {
 	return out
 }
 
+// cancelSearch stops an in-flight background search.
+func (m *Model) cancelSearch() {
+	if m.searchCancel != nil {
+		m.searchCancel()
+		m.searchCancel = nil
+	}
+}
+
 // SearchSync runs the global search synchronously (tests).
 func (m *Model) SearchSync(query string) {
 	m.searchQuery = query
 	m.searchGen++
+	m.cancelSearch()
 	q := strings.TrimSpace(query)
 	if q == "" {
 		m.searchResults = nil
@@ -898,6 +909,7 @@ func (m *Model) SearchSync(query string) {
 func (m *Model) onSearchChanged() {
 	m.searchGen++
 	gen := m.searchGen
+	m.cancelSearch()
 	q := strings.TrimSpace(m.searchQuery)
 	if q == "" {
 		m.searchResults = nil
@@ -908,13 +920,25 @@ func (m *Model) onSearchChanged() {
 	m.searching = true
 	m.searched = false
 	projects := m.filteredProjects()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.searchCancel = cancel
 	go func() {
-		time.Sleep(180 * time.Millisecond)
-		res := SearchAll(projects, q, 80)
+		timer := time.NewTimer(180 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		res := SearchAllContext(ctx, projects, q, 80)
+		if ctx.Err() != nil {
+			return
+		}
 		m.postUI(func() {
 			if m.searchGen != gen {
 				return
 			}
+			m.searchCancel = nil
 			m.searchResults = res
 			m.searched = true
 			m.searching = false

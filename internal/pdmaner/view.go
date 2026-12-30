@@ -48,6 +48,15 @@ func accentSoft(t gfx.Theme, alpha float32) gfx.Color {
 	return t.Primary.WithAlpha(alpha)
 }
 
+// Field search highlight, tinted with the active skin's accent so it belongs
+// to the same palette as selected rows: a soft wash, a hairline ring and a
+// short accent bar at the start of the row.
+func fieldHighlightTint(t gfx.Theme) gfx.Color { return accentSoft(t, 0.10) }
+
+func fieldHighlightRing(t gfx.Theme) gfx.Color { return t.Primary.WithAlpha(0.45) }
+
+func fieldHighlightBar(t gfx.Theme) gfx.Color { return t.Primary.WithAlpha(0.85) }
+
 func (m *Model) midSplitter(t gfx.Theme) {
 	// The divider is an invisible drag strip in the gap between the islands:
 	// no vertical line is drawn at rest, on hover or while dragging.
@@ -575,18 +584,85 @@ func (m *Model) tabsPane(t gfx.Theme) {
 			})
 		})
 		ui.Divider()
-		ui.Scroll().Grow(1).PadSides(16, 8, 12, 8).Gap(12).Sideways().Scrollbars().Children(func() {
-			m.tabDetail(t)
+		tab := m.activeTabRef()
+		ctxKey := tab.Kind + "|" + tab.ID + "|" + strings.TrimSpace(m.detailFieldQuery) + "|" + strings.TrimSpace(m.fieldQuery)
+		if ctxKey != m.fieldScrollCtx {
+			m.fieldScrollCtx = ctxKey
+			m.fieldScrollArmed = true
+		}
+		// Reading the Var ties this declaration to the repaint asked for when
+		// a measured field row has to be scrolled into view after this paint.
+		_ = m.fieldScrollRev.Get()
+		area := ui.Scroll().Grow(1).PadSides(16, 8, 12, 8).Gap(12).Sideways().Scrollbars()
+		scroll := &detailScroll{area: area.ScrollState()}
+		if m.fieldScrollPendingSet {
+			// The offset measured from the previous paint is applied now, before
+			// the layout places the rows.
+			scroll.area.ScrollTo(m.fieldScrollPending)
+			m.fieldScrollPendingSet = false
+		}
+		area = area.Draw(func(d *ui.DrawContext) {
+			scroll.rect = d.Rect
+			if m.revealFieldRow(scroll) {
+				// The rows are already laid out this paint: ask for another
+				// one, which applies the measured offset at declaration.
+				m.fieldScrollRev.Set(1)
+			}
+		})
+		area.Children(func() {
+			m.tabDetail(t, scroll)
 		})
 	})
 }
 
-func (m *Model) tabDetail(t gfx.Theme) {
+// detailScroll is the right pane's scroll area for one paint. The detail
+// builders hand it the first field row that matched the field search so the
+// row can be brought into view once the layout has placed it.
+type detailScroll struct {
+	area   *ui.ScrollState
+	rect   gfx.Rect
+	target *ui.Box
+}
+
+// revealFieldRow measures the matched field row against the detail viewport
+// and schedules the offset that brings it into view. It reports whether a
+// pending offset was set; the next declaration applies it before layout.
+func (m *Model) revealFieldRow(s *detailScroll) bool {
+	if s.target == nil || s.area == nil {
+		return false
+	}
+	return m.revealFieldRect(s.area, s.rect, s.target.Rect())
+}
+
+// revealFieldRect computes the offset that puts row inside the viewport with
+// a small margin. It runs at most once per armed search change.
+func (m *Model) revealFieldRect(area *ui.ScrollState, viewport, row gfx.Rect) bool {
+	if !m.fieldScrollArmed || viewport.Height <= 0 {
+		return false
+	}
+	m.fieldScrollArmed = false
+	top := row.Y - viewport.Y
+	margin := float32(10)
+	if top >= margin && top+row.Height <= viewport.Height-margin {
+		return false
+	}
+	next := area.Offset + top - margin
+	if next < 0 {
+		next = 0
+	}
+	if next == area.Offset {
+		return false
+	}
+	m.fieldScrollPending, m.fieldScrollPendingSet = next, true
+	return true
+}
+
+func (m *Model) tabDetail(t gfx.Theme, scroll *detailScroll) {
 	tab := m.activeTabRef()
 	switch tab.Kind {
 	case selEntity:
 		if e := m.entityByID(tab.ID); e != nil {
-			m.entityDetail(t, e)
+			m.entityDetail(t, e, scroll)
 			return
 		}
 	case selDict:
@@ -597,14 +673,14 @@ func (m *Model) tabDetail(t gfx.Theme) {
 	case selView:
 		for i := range m.views {
 			if m.views[i].ID == tab.ID {
-				m.viewDetail(t, m.views[i])
+				m.viewDetail(t, m.views[i], scroll)
 				return
 			}
 		}
 	case selLogic:
 		for i := range m.logic {
 			if m.logic[i].ID == tab.ID {
-				m.logicDetail(t, m.logic[i])
+				m.logicDetail(t, m.logic[i], scroll)
 				return
 			}
 		}
@@ -764,7 +840,7 @@ func entityFormRow(label string, body func()) {
 	})
 }
 
-func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
+func (m *Model) entityDetail(t gfx.Theme, e *Entity, scroll *detailScroll) {
 	entityFormRow("表名", func() {
 		m.detailTextField(&e.DefKey, "表名", "表名").Grow(1)
 	})
@@ -846,7 +922,11 @@ func (m *Model) entityDetail(t gfx.Theme, e *Entity) {
 			}
 			f := f
 			ui.Key("pdfield:" + f.ID)
-			m.fieldRow(t, e, f, typeW)
+			row := m.fieldRow(t, e, f, typeW)
+			if scroll != nil && scroll.target == nil && m.fieldHighlighted(f.DefKey, f.DefName) {
+				target := row
+				scroll.target = &target
+			}
 		}
 	})
 }
@@ -883,8 +963,21 @@ func (m *Model) typeSelectWidth(t gfx.Theme, label func(string) string, minimum 
 	return max(minimum, float32(math.Ceil(float64(widest))))
 }
 
-func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field, typeW float32) {
-	ui.Row().FillWidth().PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center).Children(func() {
+func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field, typeW float32) ui.Box {
+	highlighted := m.fieldHighlighted(f.DefKey, f.DefName)
+	row := ui.Row().FillWidth().PadSides(4, 2, 2, 2).Gap(2).Items(ui.Center)
+	if highlighted {
+		row = row.DrawOver(func(d *ui.DrawContext) {
+			// A row's inputs cover a row background, so the highlight is a
+			// soft wash, a hairline ring and an accent bar over them.
+			radius := skin.Radius(8)
+			r := d.Rect
+			d.Canvas.Rounded(r, radius, fieldHighlightTint(t))
+			d.Canvas.RoundedOutline(r, radius, 1, fieldHighlightRing(t))
+			d.Canvas.Rounded(ui.Rect{X: r.X + 1.5, Y: r.Y + 5, Width: 3, Height: r.Height - 10}, 1.5, fieldHighlightBar(t))
+		})
+	}
+	row = row.Children(func() {
 		m.detailTextField(&f.DefKey, "字段代码", "").Width(m.cols.Key)
 		m.detailTextField(&f.DefName, "字段名称", "").Width(m.cols.Name)
 		typeVal := f.BaseType
@@ -925,6 +1018,7 @@ func (m *Model) fieldRow(t gfx.Theme, e *Entity, f *Field, typeW float32) {
 		}
 		m.deleteButton("field:"+e.ID+":"+f.ID, "删除字段", "删除该字段", func() { m.removeField(e.ID, f.ID) })
 	})
+	return row
 }
 
 func (m *Model) dictDetail(t gfx.Theme, d *Dict) {
@@ -1005,7 +1099,7 @@ func (m *Model) readOnlyBadge(t gfx.Theme) {
 	ui.Text("只读").FontSize(10).Muted().PadX(6).PadY(2).Radius(skin.Radius(9)).Background(t.Muted)
 }
 
-func (m *Model) viewDetail(t gfx.Theme, v viewInfo) {
+func (m *Model) viewDetail(t gfx.Theme, v viewInfo, scroll *detailScroll) {
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 		ui.Text(v.DefName).FontSize(14).Bold().Color(t.Foreground)
 		ui.Text(v.DefKey).FontSize(12).Muted()
@@ -1015,10 +1109,10 @@ func (m *Model) viewDetail(t gfx.Theme, v viewInfo) {
 	if v.Comment != "" {
 		ui.Paragraph(v.Comment, 2).FontSize(12).Muted()
 	}
-	m.fieldListSummary(t, len(v.Fields), v.Fields, "这个多表透视没有字段")
+	m.fieldListSummary(t, len(v.Fields), v.Fields, "这个多表透视没有字段", scroll)
 }
 
-func (m *Model) logicDetail(t gfx.Theme, x logicInfo) {
+func (m *Model) logicDetail(t gfx.Theme, x logicInfo, scroll *detailScroll) {
 	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 		ui.Text(x.DefName).FontSize(14).Bold().Color(t.Foreground)
 		ui.Text(x.DefKey).FontSize(12).Muted()
@@ -1028,10 +1122,10 @@ func (m *Model) logicDetail(t gfx.Theme, x logicInfo) {
 	if x.Comment != "" {
 		ui.Paragraph(x.Comment, 2).FontSize(12).Muted()
 	}
-	m.fieldListSummary(t, len(x.Fields), x.Fields, "这个逻辑实体没有字段")
+	m.fieldListSummary(t, len(x.Fields), x.Fields, "这个逻辑实体没有字段", scroll)
 }
 
-func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, empty string) {
+func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, empty string, scroll *detailScroll) {
 	if n == 0 {
 		ui.Text(empty).FontSize(12).Muted()
 		return
@@ -1063,9 +1157,18 @@ func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, emp
 			}
 			f := f
 			ui.Key(fmt.Sprintf("pdfields:%d:%s", i, f.DefKey))
-			ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(6)).Border(1, t.Border).Gap(8).Items(ui.Center).Children(func() {
-				ui.Text(f.DefKey).FontSize(12).Width(150).Ellipsis()
-				ui.Text(f.DefName).FontSize(12).Grow(1).Ellipsis()
+			highlighted := m.fieldHighlighted(f.DefKey, f.DefName)
+			row := ui.Row().FillWidth().PadSides(8, 8, 8, 8).Radius(skin.Radius(8)).Border(1, t.Border).Gap(8).Items(ui.Center)
+			if highlighted {
+				row = row.Background(fieldHighlightTint(t)).Border(1, fieldHighlightRing(t))
+			}
+			row = row.Children(func() {
+				code := ui.Text(f.DefKey).FontSize(12).Width(150).Ellipsis()
+				name := ui.Text(f.DefName).FontSize(12).Grow(1).Ellipsis()
+				if highlighted {
+					code.Color(t.Primary).Weight(600)
+					name.Color(t.Foreground).Weight(600)
+				}
 				ui.Text(f.Type).FontSize(11).Muted().Width(90).Ellipsis()
 				if f.PrimaryKey {
 					ui.Text("PK").FontSize(10).Color(t.Primary).Bold()
@@ -1074,6 +1177,10 @@ func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, emp
 					ui.Text("可空").FontSize(10).Muted()
 				}
 			})
+			if scroll != nil && scroll.target == nil && highlighted {
+				target := row
+				scroll.target = &target
+			}
 		}
 	})
 }

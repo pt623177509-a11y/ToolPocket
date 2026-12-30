@@ -444,7 +444,7 @@ func (m *Model) searchResultsList(t gfx.Theme) {
 	if len(m.searchResults) == 0 {
 		ui.Column().Grow(1).FillWidth().Pad(16).Items(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
 			ui.Text("没有匹配的内容").FontSize(12).Bold()
-			ui.Text("已搜索标题、消息正文与工具入参/结果").FontSize(11).Muted()
+			ui.Text("已搜索标题与用户/助手消息（忽略大小写，空格分隔多关键词）").FontSize(11).Muted()
 		})
 		return
 	}

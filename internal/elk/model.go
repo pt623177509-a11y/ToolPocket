@@ -155,6 +155,12 @@ type Model struct {
 	detailText  textview.View
 	rowViews    []textview.View
 
+	// highlightTerms are the words of the applied search (query text and
+	// enabled filters), highlighted in the result rows and the detail pane.
+	// They are copied when a search runs, so typing in the search box does
+	// not change the highlights of the list still on screen.
+	highlightTerms []string
+
 	// Around-documents mode: the results table temporarily shows the window
 	// before/after the clicked hit instead of opening a dialog. aroundSaved
 	// holds the list on screen so cancelling restores it.
@@ -537,6 +543,7 @@ func (m *Model) search(page int) {
 		Size:       m.pageSize,
 		Fields:     m.detail.ByName,
 	}
+	terms := extractHighlightTerms(req.QueryText, req.Filters)
 	go func() {
 		res, err := client.Search(ctx, req)
 		m.deliver(func() {
@@ -559,6 +566,7 @@ func (m *Model) search(page int) {
 			m.took = res.Took
 			m.selectedHit = -1
 			m.rowViews = make([]textview.View, len(res.Hits))
+			m.highlightTerms = terms
 		})
 	}()
 }

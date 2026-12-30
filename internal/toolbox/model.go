@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	toolBase64 = "base64"
-	toolIDCard = "idcard"
-	toolCommon = "common"
+	toolBase64  = "base64"
+	toolIDCard  = "idcard"
+	toolCommon  = "common"
+	toolBastion = "bastion"
 )
 
 type toolDef struct {
@@ -30,6 +31,7 @@ var tools = []toolDef{
 	{toolBase64, "Base64 编解码", "编码 / 解码 / 变体解码"},
 	{toolIDCard, "中国身份证生成", "按地区、性别、出生日期生成"},
 	{toolCommon, "通用信息", "ID 转 IN 条件 / 数据备份 SQL"},
+	{toolBastion, "堡垒机连接状态", "OperationsClient 会话与 DBeaver 启动目标"},
 }
 
 // Model is the toolbox page (left tool list, right tool content).
@@ -78,6 +80,14 @@ type Model struct {
 	bakSQL               string
 	autoCopyAfterConvert bool
 
+	// Bastion status tool state.
+	bastion          bastionStatus
+	bastionLoaded    bool
+	bastionClient    string
+	bastionRefreshed time.Time
+	bastionPaths     *bastionPaths
+	bastionProbe     bastionProbe
+
 	toaster ui.Toaster
 }
 
@@ -90,17 +100,18 @@ func NewWithPrefs(prefsPath string) *Model {
 	regions := loadRegions()
 	now := time.Now()
 	m := &Model{
-		active:     tools[0].id,
-		sideSplit:  ui.SplitterState{Pos: 230},
-		toolList:   append([]toolDef(nil), tools...),
-		prefsPath:  prefsPath,
-		regions:    regions,
-		gender:     "男",
-		birthYear:  now.Year(),
-		birthMonth: int(now.Month()),
-		birthDay:   now.Day(),
-		qty:        10,
-		copied:     map[string]bool{},
+		active:        tools[0].id,
+		sideSplit:     ui.SplitterState{Pos: 230},
+		toolList:      append([]toolDef(nil), tools...),
+		prefsPath:     prefsPath,
+		regions:       regions,
+		gender:        "男",
+		birthYear:     now.Year(),
+		birthMonth:    int(now.Month()),
+		birthDay:      now.Day(),
+		qty:           10,
+		copied:        map[string]bool{},
+		bastionClient: clientLabelDBX,
 	}
 	m.provinceNames = make([]string, len(regions))
 	m.provinceChoices = make([]int, len(regions))
@@ -186,6 +197,9 @@ func (m *Model) loadPrefs() {
 	if len(ordered) > 0 {
 		m.toolList = ordered
 		m.active = ordered[0].id
+	}
+	if m.active == toolBastion {
+		m.refreshBastion()
 	}
 }
 
@@ -481,6 +495,47 @@ func (m *Model) copyText(text, success string) {
 		return
 	}
 	m.toaster.Show("已复制", success, ui.ToastSuccess)
+}
+
+// refreshBastion collects a fresh snapshot of the OperationsClient sessions
+// and the DBeaver launcher configuration. It runs only on demand.
+func (m *Model) refreshBastion() {
+	paths := defaultBastionPaths()
+	if m.bastionPaths != nil {
+		paths = *m.bastionPaths
+	}
+	probe := m.bastionProbe
+	if probe.Now == nil || probe.Processes == nil || probe.Listeners == nil {
+		def := defaultBastionProbe()
+		if probe.Now == nil {
+			probe.Now = def.Now
+		}
+		if probe.Processes == nil {
+			probe.Processes = def.Processes
+		}
+		if probe.Listeners == nil {
+			probe.Listeners = def.Listeners
+		}
+	}
+	m.bastion = collectBastion(paths, probe)
+	m.bastionLoaded = true
+	m.bastionRefreshed = m.bastion.CollectedAt
+	m.bastionClient = clientLabel(m.bastion.Client.Value)
+}
+
+// setBastionClient writes ~/.bastion_tns/client and reloads the panel.
+func (m *Model) setBastionClient(value string) {
+	value = clientValueFromLabel(value)
+	paths := defaultBastionPaths()
+	if m.bastionPaths != nil {
+		paths = *m.bastionPaths
+	}
+	if err := writeBastionClient(paths.clientFile, value); err != nil {
+		m.toaster.Show("切换失败", err.Error(), ui.ToastError)
+		return
+	}
+	m.refreshBastion()
+	m.toaster.Show("已切换为 "+clientLabel(value), "下次堡垒机会话生效", ui.ToastSuccess)
 }
 
 // copyAllIDs copies every generated ID and marks every row as copied.

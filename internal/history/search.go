@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,7 @@ type SearchHit struct {
 	Project    string
 	EntryIndex int // -1 for a title match
 	Role       string
-	Field      string // 标题 / 消息 / 工具
+	Field      string // 标题 / 用户 / 助手
 	Snippet    string
 }
 
@@ -24,6 +25,51 @@ type FindMatch struct {
 	EntryIndex int
 	BlockIndex int
 	Snippet    string
+}
+
+// maxHitsPerSession caps how many message hits one session contributes to a
+// global search, so a single long conversation does not flood the results.
+const maxHitsPerSession = 3
+
+// sessionSearch is the in-memory searchable text of one session: the original
+// message texts and their lowercased copies, built once and shared by every
+// search.
+type sessionSearch struct {
+	messages []SearchMessage
+	lower    []string
+	once     sync.Once
+}
+
+func newSessionSearch(messages []SearchMessage) *sessionSearch {
+	return &sessionSearch{messages: messages}
+}
+
+func (s *sessionSearch) lowerTexts() []string {
+	s.once.Do(func() {
+		s.lower = make([]string, len(s.messages))
+		for i, m := range s.messages {
+			s.lower[i] = strings.ToLower(m.Text)
+		}
+	})
+	return s.lower
+}
+
+// searchTerms splits a query into lowercase words. Every word must appear in
+// the matched text, so "登录 bug" matches "请帮我修复登录 bug".
+func searchTerms(query string) []string {
+	return strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+}
+
+func containsAllTerms(lower string, terms []string) bool {
+	if len(terms) == 1 {
+		return strings.Contains(lower, terms[0])
+	}
+	for _, term := range terms {
+		if !strings.Contains(lower, term) {
+			return false
+		}
+	}
+	return true
 }
 
 func snippetAround(text, lowerQuery string, radius int) string {
@@ -57,94 +103,78 @@ func snippetAround(text, lowerQuery string, radius int) string {
 	return s
 }
 
-// SearchAll scans every session for query (case-insensitive) across titles,
-// message text and tool inputs/results.
+// SearchAll scans every session for query (case-insensitive, all
+// whitespace-separated words) across titles and user/assistant messages.
 func SearchAll(projects []Project, query string, limit int) []SearchHit {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
+	return SearchAllContext(context.Background(), projects, query, limit)
+}
+
+// SearchAllContext is SearchAll with cancellation. It scans the cached message
+// text in memory and never touches session files on disk.
+func SearchAllContext(ctx context.Context, projects []Project, query string, limit int) []SearchHit {
+	terms := searchTerms(query)
+	if len(terms) == 0 {
 		return nil
 	}
 	if limit <= 0 {
 		limit = 80
 	}
-	type sess struct {
-		project Project
-		meta    SessionMeta
-	}
-	var all []sess
-	for _, p := range projects {
-		for _, s := range p.Sessions {
-			all = append(all, sess{project: p, meta: s})
-		}
-	}
-	hits := make([][]SearchHit, len(all))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
-	var mu sync.Mutex
-	remaining := limit
-	for i := range all {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			mu.Lock()
-			enough := remaining <= 0
-			mu.Unlock()
-			if enough {
-				return
-			}
-			s := all[idx]
-			var out []SearchHit
-			if strings.Contains(strings.ToLower(s.meta.DisplayTitle()), q) {
-				out = append(out, SearchHit{Agent: s.meta.Agent, ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(), Project: s.project.Name, EntryIndex: -1, Role: "标题", Field: "标题", Snippet: s.meta.DisplayTitle()})
-			}
-			tr, err := ParseSessionAgent(s.meta.Agent, s.meta.Path)
-			if err == nil {
-				perSession := 0
-				for _, e := range tr.Entries {
-					if perSession >= 3 {
-						break
-					}
-					lower := strings.ToLower(e.Search)
-					if !strings.Contains(lower, q) {
-						continue
-					}
-					role := e.Role
-					field := "消息"
-					for _, b := range e.Blocks {
-						if strings.Contains(strings.ToLower(b.Text+"\n"+b.ToolName+"\n"+b.Summary+"\n"+b.Input+"\n"+b.Result), q) {
-							if b.Kind == "tool_use" || b.Kind == "tool_result" {
-								field = "工具: " + b.ToolName
-							}
-							break
-						}
-					}
-					out = append(out, SearchHit{
-						Agent: s.meta.Agent, ProjectDir: s.meta.ProjectDir, SessionID: s.meta.ID, Title: s.meta.DisplayTitle(),
-						Project: s.project.Name, EntryIndex: e.Index, Role: role, Field: field,
-						Snippet: snippetAround(e.Search, q, 60),
-					})
-					perSession++
-				}
-			}
-			if len(out) > 0 {
-				mu.Lock()
-				if remaining > 0 {
-					if len(out) > remaining {
-						out = out[:remaining]
-					}
-					remaining -= len(out)
-					hits[idx] = out
-				}
-				mu.Unlock()
-			}
-		}(i)
-	}
-	wg.Wait()
 	var result []SearchHit
-	for _, h := range hits {
-		result = append(result, h...)
+	for pi := range projects {
+		p := &projects[pi]
+		for si := range p.Sessions {
+			if ctx != nil && ctx.Err() != nil {
+				return nil
+			}
+			meta := &p.Sessions[si]
+			if meta.search == nil {
+				meta.search = newSessionSearch(extractSearchMessages(meta.Agent, meta.Path))
+			}
+			search := meta.search
+			lower := search.lowerTexts()
+			title := meta.DisplayTitle()
+			var out []SearchHit
+			if containsAllTerms(strings.ToLower(title), terms) {
+				out = append(out, SearchHit{
+					Agent: meta.Agent, ProjectDir: meta.ProjectDir, SessionID: meta.ID,
+					Title: title, Project: p.Name, EntryIndex: -1, Role: "标题", Field: "标题",
+					Snippet: title,
+				})
+			}
+			perSession := 0
+			for i, m := range search.messages {
+				if perSession >= maxHitsPerSession {
+					break
+				}
+				if !containsAllTerms(lower[i], terms) {
+					continue
+				}
+				snippet := snippetAround(m.Text, terms[0], 60)
+				if snippet == "" {
+					snippet = firstLine(m.Text, 120)
+				}
+				field := "助手"
+				if m.Role == "user" {
+					field = "用户"
+				}
+				out = append(out, SearchHit{
+					Agent: meta.Agent, ProjectDir: meta.ProjectDir, SessionID: meta.ID,
+					Title: title, Project: p.Name, EntryIndex: m.Entry, Role: m.Role,
+					Field: field, Snippet: snippet,
+				})
+				perSession++
+			}
+			if len(out) == 0 {
+				continue
+			}
+			if remaining := limit - len(result); len(out) > remaining {
+				out = out[:remaining]
+			}
+			result = append(result, out...)
+			if len(result) >= limit {
+				return result
+			}
+		}
 	}
 	return result
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -1107,5 +1108,173 @@ func TestDetailFieldNameSearchFiltersRows(t *testing.T) {
 	}
 	if codes != 2 {
 		t.Fatalf("清空后应恢复 2 行字段，实际 %d", codes)
+	}
+}
+
+func TestFieldHighlightFollowsFieldSearch(t *testing.T) {
+	m := New()
+	if m.fieldHighlighted("USER_ID", "用户ID") {
+		t.Fatal("没有搜索词时不应高亮字段")
+	}
+	m.fieldQuery = "user_id"
+	if !m.fieldHighlighted("USER_ID", "用户ID") {
+		t.Fatal("中间栏搜索字段应高亮右侧代码匹配的字段")
+	}
+	m.fieldQuery = "Name"
+	if !m.fieldHighlighted("DefKey", "User_Name") {
+		t.Fatal("字段名称匹配也应高亮，且不区分大小写")
+	}
+	if m.fieldHighlighted("ORDER_NO", "订单号") {
+		t.Fatal("不匹配的字段不应高亮")
+	}
+	if !m.fieldNameMatches("ORDER_NO", "订单号") {
+		t.Fatal("中间栏搜索不应过滤右侧字段行，只应高亮")
+	}
+	m.detailFieldQuery = "name"
+	if m.fieldHighlighted("USER_ID", "用户ID") {
+		t.Fatal("右侧字段名称搜索优先于中间栏搜索")
+	}
+	if !m.fieldHighlighted("DefKey", "User_Name") {
+		t.Fatal("右侧字段名称搜索命中的字段应高亮")
+	}
+	m.detailFieldQuery = ""
+	m.fieldQuery = "  "
+	if m.fieldHighlighted("USER_ID", "用户ID") {
+		t.Fatal("清空搜索词后不应继续高亮")
+	}
+}
+
+func TestRevealFieldRectScrollsOnce(t *testing.T) {
+	m := New()
+	area := &ui.ScrollState{Offset: 40, Viewport: 300, Content: 3000}
+	viewport := gfx.Rect{X: 500, Y: 100, Width: 700, Height: 300}
+	row := gfx.Rect{Y: 700, Height: 36}
+	m.fieldScrollArmed = true
+	if !m.revealFieldRect(area, viewport, row) {
+		t.Fatal("视口下方的匹配字段应算出滚动偏移")
+	}
+	want := float32(40 + (700 - 100) - 10)
+	if !m.fieldScrollPendingSet || m.fieldScrollPending != want {
+		t.Fatalf("待应用偏移 = %v（set=%v），期望 %v", m.fieldScrollPending, m.fieldScrollPendingSet, want)
+	}
+	if m.fieldScrollArmed {
+		t.Fatal("滚动一次后应解除自动定位，保留用户后续滚动")
+	}
+	m.fieldScrollPendingSet = false
+	if m.revealFieldRect(area, viewport, row) || m.fieldScrollPendingSet {
+		t.Fatal("解除后不应再次自动滚动")
+	}
+	m.fieldScrollArmed = true
+	area.Offset = 600
+	if m.revealFieldRect(area, viewport, gfx.Rect{Y: 300, Height: 36}) || m.fieldScrollPendingSet {
+		t.Fatal("已在视口内的匹配字段不应改变滚动位置")
+	}
+	m.fieldScrollArmed = true
+	if !m.revealFieldRect(area, viewport, gfx.Rect{Y: 100, Height: 36}) {
+		t.Fatal("视口上方的匹配字段应向上滚动")
+	}
+	if m.fieldScrollPending >= 600 {
+		t.Fatalf("向上回滚的偏移 = %v，应小于 600", m.fieldScrollPending)
+	}
+}
+
+func TestFieldSearchHighlightsAndRevealsRightDetailField(t *testing.T) {
+	m, err := OpenPath(writeSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := m.proj.Entities[0]
+	base := *e.Fields[0]
+	for i := range 40 {
+		f := base
+		f.ID = fmt.Sprintf("FX%d", i)
+		f.DefKey = fmt.Sprintf("COL_%d", i)
+		f.DefName = fmt.Sprintf("字段%d", i)
+		e.Fields = append(e.Fields, &f)
+	}
+	target := base
+	target.ID, target.DefKey, target.DefName = "FXT", "TARGET_COL", "目标列"
+	e.Fields = append(e.Fields, &target)
+	m.openTab(selEntity, "E1")
+
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	closeColor := func(a, b float32) bool {
+		d := a - b
+		if d < 0 {
+			d = -d
+		}
+		return d <= 0.02
+	}
+	bar := fieldHighlightBar(gfx.LightTheme())
+	highlightBoxes := func() []gfx.Rect {
+		var boxes []gfx.Rect
+		for _, p := range driver.Snapshot().Primitives {
+			c := p.Color
+			if !closeColor(c.Red, bar.Red) || !closeColor(c.Green, bar.Green) || !closeColor(c.Blue, bar.Blue) || !closeColor(c.Alpha, bar.Alpha) {
+				continue
+			}
+			r := p.Bounds
+			if r.Width <= 0 || r.Height <= 0 {
+				minX, minY := p.Points[0].X, p.Points[0].Y
+				maxX, maxY := minX, minY
+				for _, pt := range p.Points[1:] {
+					minX, maxX = min(minX, pt.X), max(maxX, pt.X)
+					minY, maxY = min(minY, pt.Y), max(maxY, pt.Y)
+				}
+				r = gfx.Rect{X: minX, Y: minY, Width: maxX - minX, Height: maxY - minY}
+			}
+			boxes = append(boxes, r)
+		}
+		return boxes
+	}
+	if got := highlightBoxes(); len(got) != 0 {
+		t.Fatalf("未搜索字段时右侧不应有高亮，实际 %d 个高亮图元", len(got))
+	}
+	var search gfx.Hit
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == "搜索字段" {
+			search = h
+			break
+		}
+	}
+	if search.ID.IsZero() {
+		t.Fatal("中间栏没有「搜索字段」输入框")
+	}
+	if err := driver.Click(search.Bounds.X+search.Bounds.Width/2, search.Bounds.Y+search.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("TARGET_COL"); err != nil {
+		t.Fatal(err)
+	}
+	// Scrolling the pane asks for the next frame, as the window would show.
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if m.fieldQuery != "TARGET_COL" {
+		t.Fatalf("中间栏搜索词未写入：%q", m.fieldQuery)
+	}
+	snapshot := driver.Snapshot()
+	found := false
+	for _, r := range highlightBoxes() {
+		// The matched field sits at the bottom of a long table: its accent bar
+		// only paints (and so is in the frame) once the pane scrolled to it.
+		if r.Height > 20 && r.Y >= 0 && r.Y+r.Height <= float32(snapshot.Height) && r.X > 300 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("搜索字段后右侧未定位并高亮匹配字段（可能未滚动到可见区域）")
 	}
 }

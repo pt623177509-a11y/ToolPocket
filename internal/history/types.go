@@ -41,6 +41,10 @@ type SessionMeta struct {
 	Models         []string   `json:"models"`
 	Subagents      int        `json:"subagents"`
 	SubagentUsage  TokenUsage `json:"subagentUsage"`
+
+	// search holds the session's searchable user/assistant text in memory; it
+	// is rebuilt from the search cache on every scan and never serialized.
+	search *sessionSearch
 }
 
 func (s SessionMeta) DisplayTitle() string {

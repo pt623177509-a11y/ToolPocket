@@ -137,27 +137,84 @@ func TestScanAndSearch(t *testing.T) {
 	if err != nil || len(projects2[0].Sessions) != 1 || projects2[0].Sessions[0].Title != "修复登录 bug" {
 		t.Fatalf("cached scan = %+v err=%v", projects2, err)
 	}
+	if _, err := os.Stat(searchCachePath(cache)); err != nil {
+		t.Fatalf("search cache not written: %v", err)
+	}
 	hits := SearchAll(projects, "登录", 20)
 	if len(hits) == 0 {
 		t.Fatal("no search hits for 登录")
 	}
 	found := false
 	for _, h := range hits {
-		if h.EntryIndex == 0 {
+		if h.EntryIndex == 0 && h.Field == "用户" {
 			found = true
 		}
 	}
 	if !found {
 		t.Fatalf("hits = %+v", hits)
 	}
-	toolHits := SearchAll(projects, "login.go", 20)
-	if len(toolHits) == 0 {
-		t.Fatal("no tool input search hits")
+	// Assistant message text is searched too, and comes from the cache on the
+	// second scan.
+	assistantHits := SearchAll(projects2, "修好了", 20)
+	if len(assistantHits) != 1 || assistantHits[0].EntryIndex != 3 || assistantHits[0].Field != "助手" {
+		t.Fatalf("assistant hits = %+v", assistantHits)
+	}
+	// Whitespace-separated words are fuzzy AND terms, not an exact phrase.
+	multi := SearchAll(projects2, "修复 登录", 20)
+	found = false
+	for _, h := range multi {
+		if h.EntryIndex == 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("multi-keyword hits = %+v", multi)
+	}
+	if none := SearchAll(projects2, "修复 不存在", 20); len(none) != 0 {
+		t.Fatalf("unexpected hits for unmatched second word = %+v", none)
+	}
+	// Tool inputs and results are outside the global search scope.
+	if toolHits := SearchAll(projects2, "login.go", 20); len(toolHits) != 0 {
+		t.Fatalf("tool input hits = %+v", toolHits)
 	}
 	tr, _ := ParseSession(filepath.Join(root, "-tmp-demo", "s1.jsonl"))
 	matches := FindInTranscript(tr, "修好")
 	if len(matches) != 1 || matches[0].EntryIndex != 3 {
 		t.Fatalf("find matches = %+v", matches)
+	}
+}
+
+func TestSearchCacheUpdatesOnChange(t *testing.T) {
+	root, sessionPath := writeFixture(t)
+	cache := filepath.Join(t.TempDir(), "index.json")
+	projects, _, err := Scan(root, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := SearchAll(projects, "香蕉", 20); len(hits) != 0 {
+		t.Fatalf("unexpected hits before edit = %+v", hits)
+	}
+	// Append a new assistant message; the next scan must refresh that file's
+	// cached search text while keeping the other sessions cached.
+	raw, err := os.ReadFile(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := `{"type":"assistant","message":{"id":"msg9","role":"assistant","content":[{"type":"text","text":"新消息里有香蕉"}],"usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a9","timestamp":"2026-12-20T10:00:06.000Z"}` + "\n"
+	if err := os.WriteFile(sessionPath, append(raw, []byte(extra)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	projects, _, err = Scan(root, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := SearchAll(projects, "香蕉", 20)
+	if len(hits) != 1 || hits[0].Role != "assistant" || hits[0].Snippet == "" {
+		t.Fatalf("hits after edit = %+v", hits)
+	}
+	// Messages cached from the earlier scan are still searchable.
+	if old := SearchAll(projects, "修好了", 20); len(old) != 1 {
+		t.Fatalf("old message hits = %+v", old)
 	}
 }
 

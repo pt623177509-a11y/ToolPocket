@@ -60,6 +60,8 @@ func (m *Model) View() {
 				m.idCardContent(t)
 			case toolCommon:
 				m.commonContent(t)
+			case toolBastion:
+				m.bastionContent(t)
 			default:
 				m.base64Content(t)
 			}
@@ -132,6 +134,9 @@ func (m *Model) toolRow(t gfx.Theme, tool toolDef, order int) {
 	}
 	if row.Clicked() {
 		m.active = tool.id
+		if tool.id == toolBastion {
+			m.refreshBastion()
+		}
 	}
 }
 

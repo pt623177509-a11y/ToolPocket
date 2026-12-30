@@ -238,7 +238,7 @@ func TestCommonBackupTableSQL(t *testing.T) {
 
 func TestToolListDragReorder(t *testing.T) {
 	m := New()
-	if len(m.toolList) != 3 || m.toolList[0].id != toolBase64 {
+	if len(m.toolList) != 4 || m.toolList[0].id != toolBase64 {
 		t.Fatalf("initial order = %v", m.toolList)
 	}
 	src, dst := gfx.Item(1), gfx.Item(2)
@@ -272,7 +272,7 @@ func TestToolListOrderPersists(t *testing.T) {
 	m.savePrefs()
 
 	m2 := NewWithPrefs(prefs)
-	if len(m2.toolList) != 3 || m2.toolList[0].id != toolIDCard || m2.toolList[1].id != toolBase64 || m2.toolList[2].id != toolCommon {
+	if len(m2.toolList) != 4 || m2.toolList[0].id != toolIDCard || m2.toolList[1].id != toolBase64 || m2.toolList[2].id != toolCommon {
 		t.Fatalf("restored order = %v", m2.toolList)
 	}
 	if m2.active != toolIDCard {
@@ -288,7 +288,7 @@ func TestToolListOrderPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	m3 := NewWithPrefs(prefs)
-	if len(m3.toolList) != 3 || m3.toolList[0].id != toolCommon || m3.toolList[1].id != toolBase64 || m3.toolList[2].id != toolIDCard {
+	if len(m3.toolList) != 4 || m3.toolList[0].id != toolCommon || m3.toolList[1].id != toolBase64 || m3.toolList[2].id != toolIDCard {
 		t.Fatalf("repaired order = %v", m3.toolList)
 	}
 }

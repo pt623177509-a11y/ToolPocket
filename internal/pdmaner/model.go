@@ -146,6 +146,16 @@ type Model struct {
 	// by field code or name.
 	detailFieldQuery string
 
+	// Field search follow-up in the right-hand detail pane: a change of the
+	// active tab or of a field search term re-arms the scroll, and the first
+	// matching field row is brought into view once. The row is measured after
+	// a paint and the measured offset is applied at the next declaration.
+	fieldScrollCtx        string
+	fieldScrollArmed      bool
+	fieldScrollPending    float32
+	fieldScrollPendingSet bool
+	fieldScrollRev        ui.Var[int] // poked after a measurement to declare again
+
 	fileTargets map[gfx.ID]string
 
 	// Read-only indexes parsed from the document.
@@ -943,6 +953,25 @@ func (m *Model) fieldNameMatches(key, name string) bool {
 	q := strings.ToLower(strings.TrimSpace(m.detailFieldQuery))
 	if q == "" {
 		return true
+	}
+	return strings.Contains(strings.ToLower(key), q) || strings.Contains(strings.ToLower(name), q)
+}
+
+// detailFieldTerm is the term the right-hand detail pane highlights: its own
+// field-name filter when set, otherwise the middle pane's field search.
+func (m *Model) detailFieldTerm() string {
+	if q := strings.ToLower(strings.TrimSpace(m.detailFieldQuery)); q != "" {
+		return q
+	}
+	return strings.ToLower(strings.TrimSpace(m.fieldQuery))
+}
+
+// fieldHighlighted reports whether a field in the right-hand detail pane is
+// hit by the current field search and should stand out there.
+func (m *Model) fieldHighlighted(key, name string) bool {
+	q := m.detailFieldTerm()
+	if q == "" {
+		return false
 	}
 	return strings.Contains(strings.ToLower(key), q) || strings.Contains(strings.ToLower(name), q)
 }

@@ -424,10 +424,13 @@ func TestHistorySearchAndFind(t *testing.T) {
 	}
 	rootWaitFor(t, driver, "修复登录 bug", 5*time.Second)
 
-	// Global search matches tool input content ("login.go") and title.
-	rootTypeInto(t, driver, "搜索全部会话", "login.go")
+	// Global search matches user/assistant message text and title.
+	rootTypeInto(t, driver, "搜索全部会话", "修好了")
 	rootWaitFor(t, driver, "共", 5*time.Second)
-	rootWaitFor(t, driver, "login.go", 2*time.Second)
+	rootWaitFor(t, driver, "已经修好了", 2*time.Second)
+	// Whitespace-separated words are matched as fuzzy AND terms.
+	rootTypeInto(t, driver, "搜索全部会话", "修复 登录")
+	rootWaitFor(t, driver, "请帮我修复登录 bug", 5*time.Second)
 	// Keep typing to filter: no match message.
 	rootTypeInto(t, driver, "搜索全部会话", "不存在的关键字xyz")
 	rootWaitFor(t, driver, "没有匹配的内容", 5*time.Second)
@@ -530,8 +533,8 @@ func TestSearchHitOpensSessionAndJumps(t *testing.T) {
 	}
 	rootWaitFor(t, driver, "修复登录 bug", 5*time.Second)
 
-	// Search for tool input content, then click the result.
-	m.hist.SearchSync("login.go")
+	// Search for an assistant message, then click the result.
+	m.hist.SearchSync("修好了")
 	m.api.Invalidator().Invalidate()
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -539,8 +542,7 @@ func TestSearchHitOpensSessionAndJumps(t *testing.T) {
 	rootWaitFor(t, driver, "共 1 条结果", 2*time.Second)
 	rootClickPrefixFirst(t, driver, "结果 ")
 	rootWaitFor(t, driver, "请帮我修复登录 bug", 5*time.Second)
-	// The hit was in the Edit tool call, which is expanded on arrival.
-	rootWaitFor(t, driver, "a := 2", 3*time.Second)
+	rootWaitFor(t, driver, "已经修好了", 3*time.Second)
 }
 
 func rootWaitGone(t *testing.T, driver *app.Driver, text string, timeout time.Duration) {
