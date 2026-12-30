@@ -258,6 +258,29 @@ func methodBadge(method string, theme gfx.Theme, width float32) ui.Box {
 	return methodBadgeSized(method, theme, width, 18, 9)
 }
 
+// methodInitial keeps only the first letter of an HTTP method (G, P, D, ...)
+// for the compact badges of tabs and the interface list.
+func methodInitial(method string) string {
+	if method == "" {
+		return "G"
+	}
+	return strings.ToUpper(firstRune(method))
+}
+
+// methodBadgeLetter is the compact single-letter method pill used in tabs and
+// the interface tree. Its color still comes from the full method, so GET stays
+// green and POST blue while the text is only the initial.
+func methodBadgeLetter(method string, theme gfx.Theme, width, height, fontSize float32) ui.Box {
+	if method == "" {
+		method = "GET"
+	}
+	color := methodColor(method, theme)
+	return ui.Row().Width(width).Height(height).Shrink(0).Radius(skin.Radius(4)).Justify(ui.Center).Items(ui.Center).
+		Background(color.WithAlpha(0.14)).Children(func() {
+		ui.Text(methodInitial(method)).FontSize(fontSize).Bold().Color(color)
+	})
+}
+
 func methodBadgeSized(method string, theme gfx.Theme, width, height, fontSize float32) ui.Box {
 	if method == "" {
 		method = "GET"

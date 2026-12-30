@@ -1870,14 +1870,14 @@ func (m *model) page() {
 							}
 							fid := ui.ID()
 							m.dragItems[fid] = dragItem{Kind: "folder", Name: folder, Project: g.name, Order: fi}
-							frow := ui.Row().FillWidth().PadY(4).PadLeft(34).PadRight(8).Gap(2).Items(ui.Center).
+							frow := ui.Row().FillWidth().PadY(4).PadLeft(26).PadRight(8).Gap(2).Items(ui.Center).
 								Radius(skin.Radius(6)).MarginX(6).Background(fbg).
 								Hit(fid, "选择文件夹 "+folder).
 								DragSource(&m.drag).
 								DropTarget(&m.drag, m.canDrop, m.dropItem).
 								Draw(func(d *ui.DrawContext) {
-									// 竖线对齐项目名称第一个字的下方，标示文件夹属于该项目。
-									d.Canvas.Fill(ui.Rect{X: d.Rect.X + 26, Y: d.Rect.Y, Width: 1.5, Height: d.Rect.Height}, t.Border)
+									// 竖线对齐项目箭头下方，标示文件夹属于该项目；最后一项用圆角弯钩收尾。
+									uistyle.TreeGuide(d, d.Rect.X+14, d.Rect.X+24, fi < len(folders)-1, t.Border)
 								})
 							fDragging := m.drag.Dragging()
 							fTargeted := fDragging && m.drag.Target() == fid

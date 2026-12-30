@@ -515,7 +515,7 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 			m.scheduleLocateNext()
 		}
 		treeScroll.Children(func() {
-			m.treeNodes(theme, mod, "", 0, vis, query)
+			m.treeNodes(theme, mod, "", 0, vis, query, nil)
 			if query == "" {
 				m.rootDropZone(theme, mod)
 			}
@@ -557,7 +557,25 @@ func (m *model) emptySidebar(theme gfx.Theme, text, button string, action func()
 	})
 }
 
-func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, depth int, vis map[string]bool, query string) {
+// Tree row geometry shared by the row layouts, the width estimate and the
+// guide lines so all three stay aligned.
+const (
+	treeIndent  float32 = 12
+	treePadLeft float32 = 8
+	treeArrowW  float32 = 10
+)
+
+// chevronRightIcon is the collapsed disclosure arrow; chevronDownIcon is
+// declared beside the request pane's option fields.
+var chevronRightIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(9, 6), gfx.LineTo(15, 12), gfx.LineTo(9, 18),
+}}
+
+// treeNodes declares the visible children of parentID. parentTail carries the
+// ancestor branches of the parent row (see drawRowGuides); depth 0 rows are
+// roots and have none.
+func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, depth int, vis map[string]bool, query string, parentTail []bool) {
+	var kids []*store.Item
 	for i := range mod.Items {
 		it := &mod.Items[i]
 		if it.ParentID != parentID {
@@ -566,25 +584,64 @@ func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, d
 		if vis != nil && !vis[it.ID] {
 			continue
 		}
-		if it.Kind == store.KindFolder {
-			m.folderRow(theme, mod, it, depth, vis, query)
-		} else {
-			ui.Column().Gap(1).FillWidth().Children(func() {
-				m.requestRow(theme, mod, it, depth, query)
-				autoCases := query != "" && m.caseCollapsed[it.ID] != query && caseMatchesQuery(it, query)
-				if len(it.Cases) > 0 && (m.caseExpanded[it.ID] || autoCases) {
-					m.caseRows(theme, it, depth+1, query)
-				}
-			})
-		}
+		kids = append(kids, it)
 	}
+	if len(kids) == 0 {
+		return
+	}
+	ui.Column().Gap(1).FillWidth().Children(func() {
+		for i, it := range kids {
+			var tail []bool
+			if depth > 0 {
+				tail = make([]bool, depth)
+				copy(tail, parentTail)
+				tail[depth-1] = i < len(kids)-1
+			}
+			if it.Kind == store.KindFolder {
+				m.folderRow(theme, mod, it, depth, vis, query, tail)
+			} else {
+				ui.Column().Gap(1).FillWidth().Children(func() {
+					m.requestRow(theme, mod, it, depth, query, tail)
+					autoCases := query != "" && m.caseCollapsed[it.ID] != query && caseMatchesQuery(it, query)
+					if len(it.Cases) > 0 && (m.caseExpanded[it.ID] || autoCases) {
+						m.caseRows(theme, it, depth+1, query, tail)
+					}
+				})
+			}
+		}
+	})
 }
 
-func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item, depth int, vis map[string]bool, query string) {
+// guideRailX returns the x the guide rail of one tree level sits on: the
+// center of the arrow of the parent row at level-1.
+func guideRailX(rowX float32, level int) float32 {
+	return rowX + float32(level-1)*treeIndent + treePadLeft + treeArrowW/2
+}
+
+// drawRowGuides paints the hierarchy guides of one tree row. tail[k-1] says
+// whether the branch at level k still has a sibling after this row, so
+// ancestor rails only continue through branches that go on, and the row's own
+// rail hooks into its content with a small rounded elbow. Rails reach a pixel
+// past the row so the gaps between rows never break the line.
+func drawRowGuides(d *ui.DrawContext, theme gfx.Theme, depth int, tail []bool) {
+	if depth <= 0 || len(tail) < depth {
+		return
+	}
+	for k := 1; k < depth; k++ {
+		if !tail[k-1] {
+			continue
+		}
+		uistyle.TreeRail(d, guideRailX(d.Rect.X, k), theme.Border)
+	}
+	end := d.Rect.X + float32(depth)*treeIndent + treePadLeft - 2
+	uistyle.TreeGuide(d, guideRailX(d.Rect.X, depth), end, tail[depth-1], theme.Border)
+}
+
+func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item, depth int, vis map[string]bool, query string, tail []bool) {
 	collapsed := m.collapsed[folder.ID] && query == ""
-	arrow := "▾"
+	chevron := chevronDownIcon
 	if collapsed {
-		arrow = "▸"
+		chevron = chevronRightIcon
 	}
 	ui.Key(folder.ID)
 	folderHit := ui.ID()
@@ -604,11 +661,13 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 	if m.selectedFolder == folder.ID {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(8)).Gap(6).
+	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(4).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Hit(folderHit, "文件夹 "+folder.Name).
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
-		ui.Text(arrow).FontSize(11).Color(theme.MutedForeground).Width(14).Shrink(0).TextCenter()
+		ui.Row().Width(treeArrowW).Height(16).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Icon(chevron).Size(10, 10).Color(theme.MutedForeground)
+		})
 		folderName := ui.Text(folder.Name).FontSize(13).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
 		folderName.DrawOver(uistyle.RevealLabel(theme, folderHit, &folderRowRect, bg, hoverBg, folder.Name, 13, nameWeight, nameColor))
 		if folder.Auth != nil && authIsConfigured(*folder.Auth) {
@@ -618,6 +677,7 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 	row.Draw(func(d *ui.DrawContext) {
 		folderRowRect = d.Rect
 		m.dragRects[folderHit] = d.Rect
+		drawRowGuides(d, theme, depth, tail)
 	})
 	if targeted {
 		row = row.DrawOver(func(d *ui.DrawContext) {
@@ -664,13 +724,11 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 		}
 	})
 	if !collapsed {
-		ui.Column().Gap(1).Children(func() {
-			m.treeNodes(theme, mod, folder.ID, depth+1, vis, query)
-		})
+		m.treeNodes(theme, mod, folder.ID, depth+1, vis, query, tail)
 	}
 }
 
-func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item, depth int, query string) {
+func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item, depth int, query string, tail []bool) {
 	selected := m.ws.ActiveTabID() == item.ID
 	bg := gfx.Color{}
 	hoverBg := theme.Hover
@@ -700,21 +758,21 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 	if selected {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(8)).Gap(8).
+	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(4).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Opacity(rowOpacity).Hit(rowHit, "接口 "+item.Name).
 		DragSource(&m.drag).DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
 		if hasCases {
-			arrow := "▸"
+			chevron := chevronRightIcon
 			label := "展开用例 " + item.Name
 			if casesExpanded {
-				arrow = "▾"
+				chevron = chevronDownIcon
 				label = "收起用例 " + item.Name
 			}
 			arrowHit := ui.ID()
-			arrowBox := ui.Row().Width(14).Height(18).Shrink(0).Items(ui.Center).Justify(ui.Center).
+			arrowBox := ui.Row().Width(treeArrowW).Height(16).Shrink(0).Items(ui.Center).Justify(ui.Center).
 				Hit(arrowHit, label).Hover(ui.Look{}.Background(theme.Hover)).Radius(skin.Radius(4)).Children(func() {
-				ui.Text(arrow).FontSize(11).Color(theme.MutedForeground).TextCenter()
+				ui.Icon(chevron).Size(10, 10).Color(theme.MutedForeground)
 			})
 			if arrowBox.Clicked() {
 				if casesExpanded {
@@ -729,9 +787,9 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 				arrowToggled = true
 			}
 		} else {
-			ui.Text("").Width(14).Shrink(0)
+			ui.Text("").Width(treeArrowW).Shrink(0)
 		}
-		methodBadge(method, theme, 40)
+		methodBadgeLetter(method, theme, 22, 18, 9)
 		name := ui.Text(item.Name).FontSize(13).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
 		name.DrawOver(uistyle.RevealLabel(theme, rowHit, &rowRect, bg, hoverBg, item.Name, 13, nameWeight, nameColor))
 	})
@@ -741,6 +799,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		if m.locateItemID == item.ID {
 			m.locateRow = d.Rect
 		}
+		drawRowGuides(d, theme, depth, tail)
 	})
 	row.DrawOver(func(d *ui.DrawContext) {
 		m.paintDropLine(d, rowHit, m.drag.Dragging())
@@ -940,7 +999,7 @@ func (m *model) sidebarDesiredWidth(mod *store.Module, query string) float32 {
 				continue
 			}
 			if it.Kind == store.KindFolder {
-				w := float32(depth)*14 + 8 + 14 + 6 + sidebarTextWidth(it.Name, 13) + 8
+				w := float32(depth)*treeIndent + treePadLeft + treeArrowW + 4 + sidebarTextWidth(it.Name, 13) + 8
 				if w > maxW {
 					maxW = w
 				}
@@ -949,13 +1008,13 @@ func (m *model) sidebarDesiredWidth(mod *store.Module, query string) float32 {
 				}
 				continue
 			}
-			w := float32(depth)*14 + 8 + 14 + 8 + 40 + 8 + sidebarTextWidth(it.Name, 13) + 8
+			w := float32(depth)*treeIndent + treePadLeft + treeArrowW + 5 + 22 + 5 + sidebarTextWidth(it.Name, 13) + 8
 			if w > maxW {
 				maxW = w
 			}
 			if len(it.Cases) > 0 && m.caseExpanded[it.ID] {
 				for ci := range it.Cases {
-					cw := float32(depth+1)*14 + 8 + 30 + 6 + sidebarTextWidth(it.Cases[ci].Name, 12) + 8
+					cw := float32(depth+1)*treeIndent + treePadLeft + 30 + 4 + sidebarTextWidth(it.Cases[ci].Name, 12) + 8
 					if cw > maxW {
 						maxW = cw
 					}

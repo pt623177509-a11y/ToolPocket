@@ -1800,6 +1800,26 @@ func TestTabsWrapAndStayCompact(t *testing.T) {
 	}
 }
 
+func TestTabsSizeToContent(t *testing.T) {
+	m, driver := openApp(t)
+	mod := m.ws.ActiveModule()
+	it := m.ws.AddRequest(mod.ID, "", "B接口")
+	it.Request.URL = "https://example.com/" + it.Name
+	m.ws.OpenTab(it.ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	first := hitBounds(t, driver, "标签 GET 示例")
+	second := hitBounds(t, driver, "标签 B接口")
+	if second.X < first.X+first.Width {
+		t.Fatalf("tabs overlap: first=%+v second=%+v", first, second)
+	}
+	settings := hitBounds(t, driver, "设置")
+	if gap := settings.X - (second.X + second.Width); gap < 100 {
+		t.Fatalf("tabs should keep their content width, not stretch to fill the bar: last=%+v settings=%+v", second, settings)
+	}
+}
+
 func sendAndWaitNewResponse(t *testing.T, driver *app.Driver, m *model, reqID string) *httpclient.Response {
 	t.Helper()
 	prevHist := len(m.ws.History)

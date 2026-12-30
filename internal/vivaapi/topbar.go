@@ -11,19 +11,37 @@ import (
 // moduleColumnWidth is the width of the leftmost module column.
 const moduleColumnWidth = 192
 
+// pinIcon is the pushpin shown at the end of a pinned tab.
+var pinIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(12, 17), gfx.LineTo(12, 22),
+	gfx.MoveTo(9, 10.5),
+	gfx.CubicTo(9, 11.6, 8.4, 12.4, 7.4, 12.9),
+	gfx.LineTo(5.9, 13.7),
+	gfx.CubicTo(5.4, 14, 5, 14.5, 5, 15.1),
+	gfx.LineTo(5, 16),
+	gfx.LineTo(19, 16),
+	gfx.LineTo(19, 15.1),
+	gfx.CubicTo(19, 14.5, 18.6, 14, 18.1, 13.7),
+	gfx.LineTo(16.6, 12.9),
+	gfx.CubicTo(15.6, 12.4, 15, 11.6, 15, 10.5),
+	gfx.LineTo(15, 7),
+	gfx.CubicTo(15, 6.4, 15.4, 6, 16, 6),
+	gfx.CubicTo(17.1, 6, 18, 5.1, 18, 4),
+	gfx.CubicTo(18, 2.9, 17.1, 2, 16, 2),
+	gfx.LineTo(8, 2),
+	gfx.CubicTo(6.9, 2, 6, 2.9, 6, 4),
+	gfx.CubicTo(6, 5.1, 6.9, 6, 8, 6),
+	gfx.CubicTo(8.6, 6, 9, 6.4, 9, 7),
+	gfx.ClosePath(),
+}}
+
 func (m *model) topBar(theme gfx.Theme) {
-	// The tab strip gets the whole title bar width, wrapping onto new lines.
-	// It is given a fixed width instead of Grow so a long tab list never makes
-	// the layout squeeze the side columns; everything else stays put.
-	bounds := ui.PageBounds()
-	mainW := float32(bounds.Width) - 2*skin.IslandPad() - moduleColumnWidth - m.sideSplit.Pos - 2*skin.IslandGap()
-	tabW := mainW - 20 - 3*8 - 140 - 60 - 4
-	if tabW < 160 {
-		tabW = 160
-	}
+	// The tab strip takes the room left of the settings button and wraps onto
+	// new lines when its tabs no longer fit; each tab is as wide as its title
+	// needs, up to the title's own cap.
 	ui.Row().FillWidth().MarginBottom(skin.IslandGap()).Radius(skin.Radius(12)).Border(1, theme.Border).Background(theme.Card).Shadow(skin.Shadow()).
 		PadSides(4, 10, 4, 10).Gap(8).Items(ui.Center).Children(func() {
-		ui.Flow().Width(tabW).Gap(6).LineGap(6).Items(ui.Center).Children(func() {
+		ui.Flow().Grow(1).Gap(6).LineGap(6).Items(ui.Center).Children(func() {
 			tabs := m.ws.TabList()
 			if len(tabs) == 0 {
 				ui.Text("没有打开的接口").Muted().FontSize(12).PadX(8)
@@ -44,7 +62,6 @@ func (m *model) topBar(theme gfx.Theme) {
 			}
 		})
 
-		ui.Spacer()
 		// VivaAPI's own settings live in the standalone app; the ToolPocket
 		// suite manages its tools from the suite's own settings.
 		if m.tray == nil {
@@ -121,17 +138,14 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 	tabBox := ui.Row().Height(32).PadSides(0, 8, 0, 8).Radius(skin.Radius(8)).Gap(6).Items(ui.Center).Shrink(0).Background(bg).
 		Border(1, border).Transition().Hover(ui.Look{}.Background(hoverBg)).
 		Hit(ui.ID(), "标签 "+title).Tooltip(tooltip).Children(func() {
-		methodBadgeSized(method, theme, 36, 18, 9)
+		methodBadgeLetter(method, theme, 20, 18, 9)
 		name := ui.Text(title).FontSize(12).MaxWidth(160).Ellipsis().Shrink(0)
 		if active {
 			name = name.Color(m.accentText()).Weight(600)
 		}
 		_ = name
 		if tab.Pinned {
-			ui.Row().PadSides(0, 4, 0, 4).Height(16).Radius(skin.Radius(4)).Items(ui.Center).Justify(ui.Center).
-				Background(m.accentSoft(0.16)).Children(func() {
-				ui.Text("固定").FontSize(9).Bold().Color(m.accentText())
-			})
+			ui.Icon(pinIcon).Size(12, 12).Color(m.accentText()).Shrink(0)
 		} else {
 			closeBtn := ui.Column().Size(18, 18).Radius(skin.Radius(4)).Items(ui.Center).Justify(ui.Center).
 				Hit(ui.ID(), "关闭 "+title).Transition().Hover(ui.Look{}.Background(theme.Border)).

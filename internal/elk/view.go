@@ -177,8 +177,8 @@ func (m *Model) sidebar(t gfx.Theme) {
 					if !m.groupOpen(g.Key) {
 						continue
 					}
-					for _, v := range g.Views {
-						m.viewRow(t, v, g.Key)
+					for i, v := range g.Views {
+						m.viewRow(t, v, g.Key, i < len(g.Views)-1)
 					}
 				}
 			})
@@ -202,8 +202,8 @@ func (m *Model) autoSidebarWidth() float32 {
 			width = w
 		}
 		for _, v := range g.Views {
-			// row margin 12 + left indent 34 + right pad 8 (hierarchy line sits at 26)
-			w := float32(54) + canvas.TextWidthStyle(m.DisplayName(v), nameStyle)
+			// row margin 12 + left indent 26 + right pad 8 (hierarchy line sits at the group chevron, 14)
+			w := float32(46) + canvas.TextWidthStyle(m.DisplayName(v), nameStyle)
 			if w > width {
 				width = w
 			}
@@ -309,7 +309,7 @@ func (m *Model) groupRow(t gfx.Theme, g ViewGroup) {
 
 // viewRow follows Pdma's middle-pane row: a 13px name, an accent-tinted
 // selection with the accent text and weight, and a lighter hover.
-func (m *Model) viewRow(t gfx.Theme, v DataView, groupKey string) {
+func (m *Model) viewRow(t gfx.Theme, v DataView, groupKey string, continues bool) {
 	active := m.detail.ID == v.ID
 	bg := gfx.Color{}
 	if active {
@@ -319,12 +319,13 @@ func (m *Model) viewRow(t gfx.Theme, v DataView, groupKey string) {
 	vid := ui.ID()
 	drag := dragItem{kind: "view", group: groupKey, title: v.Title}
 	m.dragTargets[vid] = drag
-	row := ui.Row().FillWidth().PadY(6).PadLeft(34).PadRight(8).Gap(8).Items(ui.Center).
+	row := ui.Row().FillWidth().PadY(6).PadLeft(26).PadRight(8).Gap(8).Items(ui.Center).
 		Radius(skin.Radius(6)).MarginX(6).Background(bg).Hit(vid, "数据视图 "+v.Title).
 		Draw(func(d *ui.DrawContext) {
-			// Like Ignite's folder rows: a vertical hierarchy line under the
-			// group name's first character marks which group the view belongs to.
-			d.Canvas.Fill(ui.Rect{X: d.Rect.X + 26, Y: d.Rect.Y, Width: 1.5, Height: d.Rect.Height}, t.Border)
+			// Like Ignite's folder rows: a vertical guide under the group's
+			// chevron marks which group the view belongs to; the last view
+			// ends in a rounded elbow.
+			uistyle.TreeGuide(d, d.Rect.X+14, d.Rect.X+24, continues, t.Border)
 		}).Children(func() {
 		ui.Text(m.DisplayName(v)).FontSize(13).Grow(1).Ellipsis()
 	})

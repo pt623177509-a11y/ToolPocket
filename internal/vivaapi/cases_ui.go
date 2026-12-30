@@ -28,25 +28,25 @@ func (m *model) activeCaseFor(item *store.Item) *store.Case {
 // caseRows renders the saved interface cases as children of a request row in
 // the interface tree. Cases are shown while expanded; clicking a case opens a
 // dedicated case tab, and the context menu can open extra instances.
-func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query string) {
+// parentTail carries the request row's branches so the ancestor rails stay
+// continuous through the case rows.
+func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query string, parentTail []bool) {
 	if item == nil || len(item.Cases) == 0 {
 		return
 	}
-	ui.Column().Gap(1).FillWidth().PadTop(3).PadBottom(5).Draw(func(d *ui.DrawContext) {
-		// A guide line under the interface's disclosure arrow makes the cases
-		// read as belonging to that interface instead of as sibling rows.
-		x := float32(depth-1)*14 + 15
-		top := d.Rect.Y + 2
-		h := d.Rect.Height - 7
-		if h > 0 {
-			d.Canvas.Fill(gfx.Rect{X: d.Rect.X + x, Y: top, Width: 1.5, Height: h}, theme.Border)
+	var rows []*store.Case
+	for i := range item.Cases {
+		cs := &item.Cases[i]
+		if strings.TrimSpace(query) != "" && !caseMatches(cs, query) {
+			continue
 		}
-	}).Children(func() {
-		for i := range item.Cases {
-			cs := &item.Cases[i]
-			if strings.TrimSpace(query) != "" && !caseMatches(cs, query) {
-				continue
-			}
+		rows = append(rows, cs)
+	}
+	ui.Column().Gap(1).FillWidth().Children(func() {
+		for i, cs := range rows {
+			tail := make([]bool, depth)
+			copy(tail, parentTail)
+			tail[depth-1] = i < len(rows)-1
 			ui.Key("case:" + cs.ID)
 			hit := ui.ID()
 			active := false
@@ -64,7 +64,7 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 			if active {
 				nameColor, nameWeight = m.accentText(), 600
 			}
-			row := ui.Row().FillWidth().PadSides(4, 8, 4, 8).PadLeft(float32(depth)*14+8).Radius(skin.Radius(7)).Gap(6).
+			row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(7)).Gap(4).
 				Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 				Hit(hit, "用例 "+cs.Name).Children(func() {
 				ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(skin.Radius(4)).Background(m.accentSoft(0.14)).Children(func() {
@@ -75,6 +75,7 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 			})
 			row.Draw(func(d *ui.DrawContext) {
 				rowRect = d.Rect
+				drawRowGuides(d, theme, depth, tail)
 			})
 			if row.Clicked() {
 				m.openCaseTab(item.ID, cs.ID)
