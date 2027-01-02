@@ -58,16 +58,21 @@ const maxLogLines = 5000
 
 // Runtime is the live state of one service: its status and log buffer.
 type Runtime struct {
-	mu        sync.Mutex
-	status    Status
-	detail    string
-	lines     []string
-	rev       uint64
-	cmd       *exec.Cmd
-	cancel    context.CancelFunc
-	classpath string
-	logFile   *os.File
-	ports     []int
+	mu         sync.Mutex
+	status     Status
+	detail     string
+	lines      []string
+	rev        uint64
+	cmd        *exec.Cmd
+	cancel     context.CancelFunc
+	classpath  string
+	logFile    *os.File
+	ports      []int
+	pid        int    // leader pid of the running process; also set for adopted processes
+	startToken string // OS process start identity, guards PID reuse on adoption
+	logEpoch   uint64 // bumped when the log file is cleared; the tail resets its offset
+	tailStop   chan struct{}
+	tailDone   chan struct{}
 
 	sqls       []SQLEntry
 	sqlRev     uint64
@@ -299,8 +304,9 @@ func (r *Runtime) setStatus(s Status, detail string) {
 	r.mu.Unlock()
 }
 
-func (r *Runtime) append(line string) {
-	r.mu.Lock()
+// recordLine adds one line to the in-memory buffer and extracts SQL/Nacos
+// details. The caller holds r.mu.
+func (r *Runtime) recordLine(line string) {
 	r.lines = append(r.lines, line)
 	if len(r.lines) > maxLogLines {
 		n := len(r.lines) - maxLogLines
@@ -309,11 +315,27 @@ func (r *Runtime) append(line string) {
 	r.rev++
 	r.captureSQL(line)
 	r.captureNacos(line)
+}
+
+func (r *Runtime) append(line string) {
+	r.mu.Lock()
+	r.recordLine(line)
 	f := r.logFile
 	r.mu.Unlock()
 	if f != nil {
 		_, _ = f.WriteString(line + "\n")
 	}
+}
+
+// ingest adds a line written by the service process directly to the log file.
+// It does not write the line back to the file.
+func (r *Runtime) ingest(line string) {
+	r.mu.Lock()
+	r.recordLine(line)
+	if startedRe.MatchString(line) && r.status == StatusStarting {
+		r.status = StatusRunning
+	}
+	r.mu.Unlock()
 }
 
 // Engine owns the service list, their processes and their logs.
@@ -332,6 +354,8 @@ type Engine struct {
 	notify       func(title, text string)
 	mvnBin       string            // override for the Maven executable; empty resolves the installed mvn
 	idRemap      map[string]string // old service ID -> migrated ID from this load
+	runMu        sync.Mutex
+	running      map[string]runningRecord // services kept alive across exits
 }
 
 func homeDir() string {
@@ -363,12 +387,14 @@ func newEngine(dataDir, projectsRoot string) *Engine {
 		jdks:         discoverJDKs(),
 		npms:         discoverNpms(),
 		notify:       defaultNotify,
+		running:      map[string]runningRecord{},
 	}
 	e.reconcileFolders()
 	e.backfillPorts()
 	if storeChanged {
 		_ = e.save()
 	}
+	e.restoreRunning()
 	return e
 }
 
@@ -1141,14 +1167,17 @@ func (e *Engine) Start(id string) {
 	rt.health = HealthState{}
 	rt.errSummary = ""
 	rt.classpath = ""
+	rt.pid = 0
+	rt.startToken = ""
 	rt.sqlRev++
 	rt.rev++
+	rt.logEpoch++
 	if rt.logFile != nil {
 		_ = rt.logFile.Close()
 		rt.logFile = nil
 	}
 	_ = os.MkdirAll(filepath.Join(e.dataDir, "logs"), 0o755)
-	if f, err := os.Create(filepath.Join(e.dataDir, "logs", id+".log")); err == nil {
+	if f, err := os.OpenFile(filepath.Join(e.dataDir, "logs", id+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o644); err == nil {
 		rt.logFile = f
 	}
 	rt.mu.Unlock()
@@ -1282,54 +1311,56 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env
 	setProcessGroup(cmd)
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+	logFile, logOffset := rt.logTarget()
+	if logFile != nil {
+		// The child writes straight to the log file so the service keeps
+		// running and logging after Ignite exits; Ignite follows the file.
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	} else {
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+	}
 	if err := cmd.Start(); err != nil {
-		pw.Close()
 		rt.append(">>> 启动 java 进程失败: " + err.Error())
 		rt.setFailed("无法启动 java")
 		e.invalidate()
 		e.sendNotify("无法启动 java", svc.Name)
 		return
 	}
+	pid := cmd.Process.Pid
+	token := processToken(pid)
 	rt.mu.Lock()
 	rt.cmd = cmd
+	rt.pid = pid
+	rt.startToken = token
 	rt.mu.Unlock()
+	e.recordRunning(svc.ID, pid, token)
+	e.startLogTail(rt, e.LogPath(svc.ID), logOffset, "")
 	e.invalidate()
-	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
-	go e.watchHealth(ctx, rt, svc, cmd.Process.Pid)
+	go e.watchPorts(ctx, rt, svc.ID, pid)
+	go e.watchHealth(ctx, rt, svc, pid)
 
-	readDone := make(chan struct{})
-	go func() {
-		defer close(readDone)
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			rt.append(line)
-			if startedRe.MatchString(line) {
-				if st, _ := rt.Status(); st == StatusStarting {
-					rt.setStatus(StatusRunning, "")
-				}
-			}
-			e.invalidate()
-		}
-	}()
 	waitErr := cmd.Wait()
-	_ = pw.Close()
-	<-readDone
+	e.stopLogTail(rt)
 	rt.flushPendingSQL()
+	e.clearRunning(svc.ID)
 
 	rt.mu.Lock()
 	st := rt.status
+	cancel := rt.cancel
 	rt.cmd = nil
+	rt.pid = 0
+	rt.startToken = ""
 	rt.cancel = nil
 	rt.ports = nil
 	rt.nacosName = ""
 	rt.nacosAddr = ""
 	rt.health = HealthState{}
 	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if st == StatusStopping {
 		e.finishStopped(rt, "")
 		return
@@ -1351,6 +1382,8 @@ func (e *Engine) run(ctx context.Context, svc Service, rt *Runtime) {
 func (e *Engine) finishStopped(rt *Runtime, detail string) {
 	rt.mu.Lock()
 	rt.cmd = nil
+	rt.pid = 0
+	rt.startToken = ""
 	rt.cancel = nil
 	rt.ports = nil
 	rt.nacosName = ""
@@ -1372,8 +1405,11 @@ func (e *Engine) Stop(id string) {
 		return
 	}
 	cancel := rt.cancel
-	cmd := rt.cmd
-	if st == StatusCompiling || cmd == nil {
+	pid := rt.pid
+	if pid == 0 && rt.cmd != nil && rt.cmd.Process != nil {
+		pid = rt.cmd.Process.Pid
+	}
+	if st == StatusCompiling || pid == 0 {
 		if cancel != nil {
 			cancel()
 		}
@@ -1382,7 +1418,6 @@ func (e *Engine) Stop(id string) {
 	}
 	rt.status = StatusStopping
 	rt.detail = ""
-	pid := cmd.Process.Pid
 	rt.mu.Unlock()
 	e.invalidate()
 	go func() {
@@ -1390,7 +1425,7 @@ func (e *Engine) Stop(id string) {
 		for i := 0; i < 50; i++ {
 			time.Sleep(100 * time.Millisecond)
 			rt.mu.Lock()
-			gone := rt.cmd == nil || rt.cmd.Process.Pid != pid
+			gone := rt.pid != pid || !pidAlive(pid)
 			rt.mu.Unlock()
 			if gone {
 				return
@@ -1439,13 +1474,10 @@ func (e *Engine) ClearLog(id string) {
 	rt.lastSQL = -1
 	rt.rev++
 	rt.sqlRev++
+	rt.logEpoch++
 	path := e.LogPath(id)
 	if rt.logFile != nil {
-		_ = rt.logFile.Close()
-		rt.logFile = nil
-		if f, err := os.Create(path); err == nil {
-			rt.logFile = f
-		}
+		_ = rt.logFile.Truncate(0)
 	} else {
 		_ = os.Remove(path)
 	}
@@ -1454,7 +1486,8 @@ func (e *Engine) ClearLog(id string) {
 }
 
 // StopAllSync ends every running service's process group and waits for them
-// to exit (SIGTERM, then SIGKILL after 3 seconds). Called when the app quits.
+// to exit (SIGTERM, then SIGKILL after 3 seconds). Called when the app quits
+// with "退出时保留服务运行" turned off.
 func (e *Engine) StopAllSync() {
 	e.mu.RLock()
 	rts := make([]*Runtime, 0, len(e.rt))
@@ -1468,35 +1501,39 @@ func (e *Engine) StopAllSync() {
 		if rt.cancel != nil {
 			rt.cancel()
 		}
-		if rt.cmd != nil && rt.cmd.Process != nil {
-			pids = append(pids, rt.cmd.Process.Pid)
+		pid := rt.pid
+		if pid == 0 && rt.cmd != nil && rt.cmd.Process != nil {
+			pid = rt.cmd.Process.Pid
+		}
+		if pid > 0 {
+			pids = append(pids, pid)
 			rt.status = StatusStopping
 		}
 		rt.mu.Unlock()
 	}
-	if len(pids) == 0 {
-		return
-	}
-	for _, pid := range pids {
-		terminateGroup(pid)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		alive := false
+	if len(pids) > 0 {
 		for _, pid := range pids {
-			if groupAlive(pid) {
-				alive = true
+			terminateGroup(pid)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			alive := false
+			for _, pid := range pids {
+				if groupAlive(pid) {
+					alive = true
+					break
+				}
+			}
+			if !alive {
 				break
 			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if !alive {
-			return
+		for _, pid := range pids {
+			killGroup(pid)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	for _, pid := range pids {
-		killGroup(pid)
-	}
+	e.clearAllRunning()
 }
 
 // ensureClasspath resolves the runtime classpath of svc's Maven module and
@@ -1968,23 +2005,33 @@ func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []str
 	cmd.Dir = svc.ModuleDir
 	cmd.Env = env
 	setProcessGroup(cmd)
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+	logFile, logOffset := rt.logTarget()
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	} else {
+		cmd.Stdout = io.Discard
+		cmd.Stderr = io.Discard
+	}
 	if err := cmd.Start(); err != nil {
-		_ = pw.Close()
 		rt.append(">>> 启动 npm 失败: " + err.Error())
 		rt.setFailed("无法启动 npm")
 		e.invalidate()
 		e.sendNotify("无法启动 npm", svc.Name)
 		return
 	}
+	pid := cmd.Process.Pid
+	token := processToken(pid)
 	rt.mu.Lock()
 	rt.cmd = cmd
+	rt.pid = pid
+	rt.startToken = token
 	rt.mu.Unlock()
+	e.recordRunning(svc.ID, pid, token)
+	e.startLogTail(rt, e.LogPath(svc.ID), logOffset, "")
 	e.invalidate()
-	go e.watchPorts(ctx, rt, svc.ID, cmd.Process.Pid)
-	go e.watchHealth(ctx, rt, svc, cmd.Process.Pid)
+	go e.watchPorts(ctx, rt, svc.ID, pid)
+	go e.watchHealth(ctx, rt, svc, pid)
 	// npm dev servers have no single "Started" line: alive after a short grace
 	// period counts as running (a port tag follows once it listens).
 	go func() {
@@ -1997,29 +2044,25 @@ func (e *Engine) runNPM(ctx context.Context, svc Service, rt *Runtime, env []str
 			}
 		}
 	}()
-	readDone := make(chan struct{})
-	go func() {
-		defer close(readDone)
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			rt.append(sc.Text())
-			e.invalidate()
-		}
-	}()
 	waitErr := cmd.Wait()
-	_ = pw.Close()
-	<-readDone
+	e.stopLogTail(rt)
 	rt.flushPendingSQL()
+	e.clearRunning(svc.ID)
 	rt.mu.Lock()
 	st := rt.status
+	cancel := rt.cancel
 	rt.cmd = nil
+	rt.pid = 0
+	rt.startToken = ""
 	rt.cancel = nil
 	rt.ports = nil
 	rt.nacosName = ""
 	rt.nacosAddr = ""
 	rt.health = HealthState{}
 	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if st == StatusStopping {
 		e.finishStopped(rt, "")
 		return
@@ -2054,7 +2097,8 @@ func (e *Engine) watchPorts(ctx context.Context, rt *Runtime, svcID string, pid 
 		case <-time.After(wait):
 		}
 		rt.mu.Lock()
-		active := rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
+		active := rt.status != StatusStopping &&
+			(rt.pid == pid || (rt.pid == 0 && rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid))
 		rt.mu.Unlock()
 		if !active {
 			return

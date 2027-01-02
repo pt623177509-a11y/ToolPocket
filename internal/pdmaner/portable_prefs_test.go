@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +76,49 @@ func TestPrefsPathsMigrateAcrossUsers(t *testing.T) {
 	for _, f := range saved.Files {
 		if f == wantA {
 			t.Fatalf("persisted files contain absolute home path: %v", saved.Files)
+		}
+	}
+}
+
+func TestPrefsSessionPathsPortable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	prefsPath := filepath.Join(t.TempDir(), "pdma-files.json")
+	doc := filepath.Join(home, "Documents", "a.pdma.json")
+	legacy := prefsState{
+		Files:    []string{doc},
+		LastFile: doc,
+		Sessions: map[string]fileSession{
+			"/Users/pangtao1/Documents/a.pdma.json": {
+				Tabs: []tabRef{{Kind: selDict, ID: "D1", Pinned: true}},
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(legacy, "", "  ")
+	if err := os.WriteFile(prefsPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithPrefs(prefsPath)
+	sess, ok := m.fileSessions[fileKey(doc)]
+	if !ok || len(sess.Tabs) != 1 || !sess.Tabs[0].Pinned {
+		t.Fatalf("sessions not migrated: %+v", m.fileSessions)
+	}
+	m.path = doc
+	m.persistState()
+	storedRaw, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored prefsState
+	if err := json.Unmarshal(storedRaw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stored.Sessions["~/Documents/a.pdma.json"]; !ok || len(stored.Sessions) != 1 {
+		t.Fatalf("stored sessions = %+v", stored.Sessions)
+	}
+	for key := range stored.Sessions {
+		if strings.HasPrefix(key, "/") {
+			t.Fatalf("stored session key leaks absolute path: %q", key)
 		}
 	}
 }

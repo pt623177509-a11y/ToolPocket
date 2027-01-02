@@ -182,6 +182,25 @@ func shows(driver *app.Driver, want string) bool {
 	return false
 }
 
+// hitContainsText reports whether a text with exact value text was painted
+// inside the control labeled hitLabel.
+func hitContainsText(driver *app.Driver, hitLabel, text string) bool {
+	b, ok := findHit(driver, func(l string) bool { return l == hitLabel })
+	if !ok {
+		return false
+	}
+	for _, label := range driver.Snapshot().Labels {
+		if strings.TrimSpace(label.Value) != text {
+			continue
+		}
+		cx, cy := label.Bounds.X+label.Bounds.Width/2, label.Bounds.Y+label.Bounds.Height/2
+		if cx >= b.X && cx <= b.X+b.Width && cy >= b.Y && cy <= b.Y+b.Height {
+			return true
+		}
+	}
+	return false
+}
+
 func waitFor(t *testing.T, driver *app.Driver, text string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -3167,8 +3186,11 @@ func TestBaseURLTagShowsResolvedBaseURL(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if !shows(driver, "https://api.example.test") {
-		t.Fatalf("resolved base URL tag not painted: %v", driver.Snapshot().Labels)
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("prefix button should show the environment name tag: %v", hitLabels(driver))
+	}
+	if hitContainsText(driver, "前置URL", "https://api.example.test") {
+		t.Fatalf("prefix button should show the environment name, not the resolved URL")
 	}
 	for _, label := range driver.Snapshot().Labels {
 		if strings.Contains(label.Value, "{{baseUrl}}") && strings.Contains(label.Value, "/users") {
@@ -3190,8 +3212,8 @@ func TestBaseURLTagShowsResolvedBaseURL(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if shows(driver, "https://api.example.test") {
-		t.Fatalf("base URL tag should disappear after typing a full URL: %v", driver.Snapshot().Labels)
+	if hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("environment name tag should disappear after typing a full URL")
 	}
 }
 
@@ -3436,8 +3458,12 @@ func TestURLPrefixInheritanceAndEditTabTag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !shows(driver, srv.URL) {
-		t.Fatalf("edit tab missing inherited URL prefix tag: %v", driver.Snapshot().Labels)
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("edit tab missing inherited URL prefix environment tag: %v", hitLabels(driver))
+	}
+	// The resolved address lives in the button's tooltip, not its label.
+	if hitContainsText(driver, "前置URL", srv.URL) {
+		t.Fatalf("URL prefix button should show the environment name label, not the URL: %v", hitLabels(driver))
 	}
 	if !shows(driver, "/users?page=1") {
 		t.Fatalf("edit tab URL field should show the relative path only: %v", driver.Snapshot().Labels)
@@ -3473,16 +3499,16 @@ func TestURLPrefixInheritanceAndEditTabTag(t *testing.T) {
 	}
 	// Back to the interface: now no prefix tag is shown.
 	clickLabel(t, driver, "标签 查询用户")
-	if shows(driver, srv.URL) {
-		t.Fatalf("prefix tag still shown after folder disabled it: %v", driver.Snapshot().Labels)
+	if hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("environment prefix tag still shown after folder disabled it")
 	}
 	// Choosing an explicit prefix on the folder overrides the module.
 	folder.URLPrefix = "baseUrl"
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	if !shows(driver, srv.URL) {
-		t.Fatalf("folder override prefix tag missing: %v", driver.Snapshot().Labels)
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("folder override prefix environment tag missing: %v", hitLabels(driver))
 	}
 }
 
@@ -3742,5 +3768,289 @@ func TestDragReordersModulesAndEllipsizesLongNames(t *testing.T) {
 	mods = m.ws.ActiveProject().Modules
 	if len(mods) != 3 || mods[0].ID != third || mods[1].ID != second || mods[2].ID != first {
 		t.Fatalf("order after dragging upward: %+v", mods)
+	}
+}
+
+func TestQuickBenchAddAndPromoteRequest(t *testing.T) {
+	m, driver := openApp(t)
+
+	// The 快捷调用 entry sits above the module list and opens the bench.
+	entry, ok := findHit(driver, func(l string) bool { return l == "快捷调用" })
+	if !ok {
+		t.Fatalf("no 快捷调用 entry: %s", hitLabels(driver))
+	}
+	modRow, ok := findHit(driver, func(l string) bool { return l == "模块 示例" })
+	if !ok {
+		t.Fatalf("no module row: %s", hitLabels(driver))
+	}
+	if entry.Y >= modRow.Y {
+		t.Fatalf("快捷调用 should sit above the module list: entry.Y=%v module.Y=%v", entry.Y, modRow.Y)
+	}
+	clickLabel(t, driver, "快捷调用")
+	proj := m.ws.ActiveProject()
+	if proj.Quick == nil {
+		t.Fatal("quick bench not created")
+	}
+	if m.ws.ActiveModuleID != proj.Quick.ID {
+		t.Fatalf("quick bench not selected: %q", m.ws.ActiveModuleID)
+	}
+	if shows(driver, "还没有模块") {
+		t.Fatal("quick bench must not read as a missing module")
+	}
+	if len(proj.Modules) != 1 {
+		t.Fatalf("quick bench must not be listed as a module: %+v", proj.Modules)
+	}
+	// Clicking the entry opens a blank request page as an unsaved draft: it
+	// is not listed in the tree until it is edited.
+	draft := m.ws.ActiveRequest()
+	if draft == nil || draft.Name != "未命名接口" {
+		t.Fatalf("blank quick draft not opened: %+v", draft)
+	}
+	if len(proj.Quick.Items) != 1 || proj.Quick.Items[0].ID != draft.ID {
+		t.Fatalf("draft not on the bench: %+v", proj.Quick.Items)
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "接口 未命名接口" }); ok {
+		t.Fatal("unsaved draft must not be listed in the tree")
+	}
+
+	// A request created on the bench stays out of the formal modules; the
+	// untouched draft is dropped when the user moves on without saving it.
+	clickLabel(t, driver, "＋接口")
+	clickLabel(t, driver, "名称")
+	if err := driver.Type("临时查询"); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "确定")
+	if len(proj.Quick.Items) != 1 || proj.Quick.Items[0].Name != "临时查询" {
+		t.Fatalf("request not added to the bench: %+v", proj.Quick.Items)
+	}
+	if len(proj.Modules[0].Items) != 2 {
+		t.Fatalf("bench request leaked into a module: %+v", proj.Modules[0].Items)
+	}
+	quickID := proj.Quick.ID
+	reqID := proj.Quick.Items[0].ID
+
+	// Its context menu offers 移到模块, and choosing a module moves it there.
+	rightClickLabel(t, driver, "接口 临时查询")
+	clickLabel(t, driver, "移到模块")
+	clickLabel(t, driver, "示例")
+	if len(proj.Quick.Items) != 0 {
+		t.Fatalf("request still on the bench: %+v", proj.Quick.Items)
+	}
+	moved := proj.Modules[0].FindItem(reqID)
+	if moved == nil || moved.Name != "临时查询" || moved.ParentID != "" {
+		t.Fatalf("request not promoted to the module: %+v", proj.Modules[0].Items)
+	}
+	if m.ws.FindRequest(reqID) == nil {
+		t.Fatal("promoted request is not findable")
+	}
+	// The bench stays open and its entry still works.
+	if m.ws.IsQuickModule(quickID) == false {
+		t.Fatalf("bench id lost: %q", quickID)
+	}
+}
+
+func TestQuickBenchIsPerProjectAndSurvivesReload(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "快捷调用")
+	clickLabel(t, driver, "＋接口")
+	clickLabel(t, driver, "名称")
+	if err := driver.Type("草稿接口"); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "确定")
+	proj := m.ws.ActiveProject()
+	quickID := proj.Quick.ID
+	if len(proj.Quick.Items) != 1 || proj.Quick.Items[0].Name != "草稿接口" {
+		t.Fatalf("bench requests: %+v", proj.Quick.Items)
+	}
+	reqID := proj.Quick.Items[0].ID
+
+	// A new project has no bench of its own until it is opened.
+	clickLabel(t, driver, "当前项目")
+	clickLabel(t, driver, "新建项目…")
+	clickLabel(t, driver, "名称")
+	if err := driver.Type("另一个项目"); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "确定")
+	other := m.ws.ActiveProject()
+	if other.ID == proj.ID {
+		t.Fatal("project not created")
+	}
+	if other.Quick != nil {
+		t.Fatalf("new project inherited the other bench: %+v", other.Quick)
+	}
+
+	// Back in the first project the bench and its request are still there.
+	clickLabel(t, driver, "当前项目")
+	clickLabel(t, driver, "默认项目")
+	back := m.ws.ActiveProject()
+	if back.Quick == nil || back.Quick.ID != quickID {
+		t.Fatalf("bench lost on project switch: %+v", back.Quick)
+	}
+	if back.Quick.FindItem(reqID) == nil {
+		t.Fatalf("bench request lost: %+v", back.Quick.Items)
+	}
+
+	// It goes through the workspace file unchanged.
+	m.flushSave()
+	loaded, err := store.Load(m.path, store.NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loaded.FindProject(proj.ID)
+	if reloaded == nil || reloaded.Quick == nil {
+		t.Fatal("bench not persisted")
+	}
+	if reloaded.Quick.FindItem(reqID) == nil {
+		t.Fatal("bench request not persisted")
+	}
+}
+
+func TestQuickBenchEntryGuardsAndMenu(t *testing.T) {
+	m, driver := openApp(t)
+
+	// The bench is not a module: no module row, no folder button, no
+	// module-management menu entries for it.
+	clickLabel(t, driver, "快捷调用")
+	quickID := m.ws.ActiveModuleID
+	if !m.ws.IsQuickModule(quickID) {
+		t.Fatalf("quick bench not active: %q", quickID)
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "模块 "+store.QuickModuleName }); ok {
+		t.Fatal("the bench must not be listed among the modules")
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "＋文件夹" }); ok {
+		t.Fatal("the bench has no folders, so the folder button should be hidden")
+	}
+	clickLabel(t, driver, "当前模块")
+	if _, ok := findHit(driver, func(l string) bool { return l == "删除当前模块" }); ok {
+		t.Fatal("the bench must not be deletable through the module menu")
+	}
+	clickLabel(t, driver, "快捷调用")
+	if m.ws.ActiveModuleID != quickID {
+		t.Fatalf("bench not reselected from the module menu: %q", m.ws.ActiveModuleID)
+	}
+	// The module menu only switches to the bench; clicking the sidebar entry
+	// again replaces the untouched draft instead of piling requests up.
+	clickLabel(t, driver, "快捷调用")
+	quick := m.ws.ActiveProject().Quick
+	if len(quick.Items) != 1 || quick.Items[0].Name != "未命名接口" {
+		t.Fatalf("untouched drafts must not pile up: %+v", quick.Items)
+	}
+	if active := m.ws.ActiveRequest(); active == nil || active.ID != quick.Items[0].ID {
+		t.Fatalf("draft not opened: %+v", active)
+	}
+
+	// Promoting into a folder of a module lands the request inside it.
+	modID := m.ws.ActiveProject().Modules[0].ID
+	folder := m.ws.AddFolder(modID, "", "用户")
+	if folder == nil {
+		t.Fatal("folder not created")
+	}
+	folderID := folder.ID
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "＋接口")
+	clickLabel(t, driver, "名称")
+	if err := driver.Type("待归档"); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, driver, "确定")
+	reqID := ""
+	for i := range m.ws.ActiveProject().Quick.Items {
+		if m.ws.ActiveProject().Quick.Items[i].Name == "待归档" {
+			reqID = m.ws.ActiveProject().Quick.Items[i].ID
+		}
+	}
+	if reqID == "" {
+		t.Fatal("named bench request not found")
+	}
+	rightClickLabel(t, driver, "接口 待归档")
+	clickLabel(t, driver, "移到模块")
+	clickLabel(t, driver, "　用户")
+	mod := m.ws.FindModule(modID)
+	moved := mod.FindItem(reqID)
+	if moved == nil || moved.ParentID != folderID {
+		t.Fatalf("request not moved into the module folder: %+v", mod.Items)
+	}
+	if len(m.ws.ActiveProject().Quick.Items) != 0 {
+		t.Fatal("request still on the bench after moving into a folder")
+	}
+}
+
+func TestQuickBenchDraftSavedOnlyWhenEdited(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "快捷调用")
+	draft := m.ws.ActiveRequest()
+	if draft == nil || draft.Name != "未命名接口" {
+		t.Fatalf("blank quick draft not opened: %+v", draft)
+	}
+	draftID := draft.ID
+
+	// The untouched draft never reaches the workspace file.
+	m.flushSave()
+	loaded, err := store.Load(m.path, store.NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loaded.FindProject(m.ws.ActiveProjectID)
+	if reloaded == nil {
+		t.Fatal("project missing after reload")
+	}
+	if reloaded.Quick != nil && len(reloaded.Quick.Items) != 0 {
+		t.Fatalf("unsaved draft reached the workspace file: %+v", reloaded.Quick.Items)
+	}
+
+	// Editing it saves it as a real bench request.
+	typeInto(t, driver, "URL", "https://example.com/quick")
+	if m.quickDraftID != "" {
+		t.Fatalf("editing the draft should save it: %q", m.quickDraftID)
+	}
+	quick := m.ws.ActiveProject().Quick
+	if len(quick.Items) != 1 || quick.Items[0].ID != draftID || quick.Items[0].Request.URL != "https://example.com/quick" {
+		t.Fatalf("edited draft not saved to the bench: %+v", quick.Items)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findHit(driver, func(l string) bool { return l == "接口 未命名接口" }); !ok {
+		t.Fatalf("saved draft must appear in the tree: %s", hitLabels(driver))
+	}
+	m.flushSave()
+	loaded, err = store.Load(m.path, store.NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded = loaded.FindProject(m.ws.ActiveProjectID)
+	if reloaded == nil || reloaded.Quick == nil || reloaded.Quick.FindItem(draftID) == nil {
+		t.Fatalf("saved draft not persisted: %+v", reloaded)
+	}
+}
+
+func TestQuickBenchDraftDroppedWhenLeftUntouched(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "快捷调用")
+	draft := m.ws.ActiveRequest()
+	if draft == nil {
+		t.Fatal("blank quick draft not opened")
+	}
+	draftID := draft.ID
+
+	// Leaving the bench without editing drops the draft and its tab.
+	clickLabel(t, driver, "模块 示例")
+	if m.quickDraftID != "" {
+		t.Fatalf("draft still pending after leaving: %q", m.quickDraftID)
+	}
+	if m.ws.FindRequest(draftID) != nil {
+		t.Fatal("untouched draft must be dropped when left")
+	}
+	if p := m.ws.ActiveProject(); p.Quick != nil && len(p.Quick.Items) != 0 {
+		t.Fatalf("untouched draft stayed on the bench: %+v", p.Quick.Items)
+	}
+	if m.ws.ActiveTabID() == draftID {
+		t.Fatal("draft tab still open after leaving")
 	}
 }

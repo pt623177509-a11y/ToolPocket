@@ -5,6 +5,8 @@ package ignite
 import (
 	"errors"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -33,3 +35,23 @@ func killPID(pid int) error {
 }
 
 func pidAlive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+// processToken identifies one process instance by its start time so a reused
+// PID is not mistaken for the service process recorded earlier.
+func processToken(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(string(out)), " ")
+}
+
+func processMatches(pid int, token string) bool {
+	if pid <= 0 || token == "" || !pidAlive(pid) {
+		return false
+	}
+	return processToken(pid) == token
+}

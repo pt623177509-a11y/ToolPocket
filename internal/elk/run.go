@@ -32,7 +32,7 @@ func Run() error {
 			wrapped()
 		}
 	}
-	m := New(p.ElkConfig, post)
+	m := NewWithCache(p.ElkConfig, p.ElkCache, post)
 	var sh *tray.Shell
 	sh = tray.New(tray.Options{
 		SettingsPath: p.SettingsPath,

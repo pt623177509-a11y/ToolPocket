@@ -64,7 +64,7 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 			if active {
 				nameColor, nameWeight = m.accentText(), 600
 			}
-			row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(7)).Gap(4).
+			row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(caseRowPad(depth)).Radius(skin.Radius(7)).Gap(treeGap).
 				Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 				Hit(hit, "用例 "+cs.Name).Children(func() {
 				ui.Row().PadSides(1, 5, 1, 5).Shrink(0).Radius(skin.Radius(4)).Background(m.accentSoft(0.14)).Children(func() {
@@ -75,7 +75,7 @@ func (m *model) caseRows(theme gfx.Theme, item *store.Item, depth int, query str
 			})
 			row.Draw(func(d *ui.DrawContext) {
 				rowRect = d.Rect
-				drawRowGuides(d, theme, depth, tail)
+				drawRowGuides(d, theme, depth, tail, d.Rect.X+caseRowPad(depth), caseRailX(d.Rect.X, depth))
 			})
 			if row.Clicked() {
 				m.openCaseTab(item.ID, cs.ID)

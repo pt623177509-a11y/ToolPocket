@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strconv"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const createNewProcessGroup = 0x00000200
@@ -61,4 +63,29 @@ func pidAlive(pid int) bool {
 	}
 	const stillActive = 259
 	return code == stillActive
+}
+
+// processToken identifies one process instance by its creation time so a
+// reused PID is not mistaken for the service process recorded earlier.
+func processToken(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return ""
+	}
+	return strconv.FormatInt(created.Nanoseconds(), 10)
+}
+
+func processMatches(pid int, token string) bool {
+	if pid <= 0 || token == "" || !pidAlive(pid) {
+		return false
+	}
+	return processToken(pid) == token
 }

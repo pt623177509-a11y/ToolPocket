@@ -32,6 +32,9 @@ func ExportProject(p store.Project, envs []store.Environment, globals []store.Va
 	out.Tabs = nil
 	out.OpenTabs = nil
 	out.ActiveTab = ""
+	// The quick bench is scratch work of one machine; two boxes of the same
+	// project would merge their benches into one on import, so it stays out.
+	out.Quick = nil
 	doc := projectFile{
 		VivaAPI:      ProjectFormat,
 		Version:      store.Version,
@@ -70,6 +73,9 @@ func ImportProject(data []byte) (store.Project, []store.Environment, []store.Var
 	p.Tabs = nil
 	p.OpenTabs = nil
 	p.ActiveTab = ""
+	// A project file written by a newer build may carry a quick bench; the
+	// bench is local scratch work and is not imported.
+	p.Quick = nil
 	for i := range p.Modules {
 		p.Modules[i] = store.RemapModuleIDs(p.Modules[i])
 	}

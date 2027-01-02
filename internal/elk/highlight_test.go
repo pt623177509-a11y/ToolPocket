@@ -148,6 +148,9 @@ func TestSearchKeepsAppliedHighlightTermsWhileTyping(t *testing.T) {
 	if !reflect.DeepEqual(m.highlightTerms, want) {
 		t.Fatalf("highlight terms after search = %q, want %q", m.highlightTerms, want)
 	}
+	if len(m.hitMessages) != len(m.hits) || len(m.hitTimes) != len(m.hits) || len(m.hitRanges) != len(m.hits) {
+		t.Fatalf("derived row data not prepared: hits=%d messages=%d times=%d ranges=%d", len(m.hits), len(m.hitMessages), len(m.hitTimes), len(m.hitRanges))
+	}
 	// Editing the search box without submitting keeps the highlights of the
 	// results still on screen.
 	m.queryText = "别的关键字"

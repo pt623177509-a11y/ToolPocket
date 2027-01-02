@@ -237,6 +237,7 @@ type model struct {
 	lastFrame    *frameState
 	win          *app.Window
 	lastTitle    string
+	keepServices bool // keep running services when Ignite exits (default on)
 
 	matches        []int
 	matchPos       int
@@ -246,7 +247,7 @@ type model struct {
 }
 
 func newModel(eng *Engine) *model {
-	m := &model{eng: eng, follow: true, logWrap: true, failNoted: map[string]bool{}, importRoot: eng.projectsRoot, expanded: map[string]bool{}, portChecks: map[string][]portCheckState{}, detailTab: "日志", dragItems: map[gfx.ID]dragItem{}}
+	m := &model{eng: eng, follow: true, logWrap: true, keepServices: true, failNoted: map[string]bool{}, importRoot: eng.projectsRoot, expanded: map[string]bool{}, portChecks: map[string][]portCheckState{}, detailTab: "日志", dragItems: map[gfx.ID]dragItem{}}
 	m.split.Pos = 330
 	m.splitProj.Pos = 200
 	m.scanEffect = ui.NewEffectKeyed(func(ctx context.Context, key scanKey) (scanOut, error) {
@@ -394,6 +395,9 @@ type uiState struct {
 	GroupOrder     []string        `json:"group_order"`
 	SelectedFolder string          `json:"selected_folder,omitempty"`
 	Frame          *frameState     `json:"frame,omitempty"`
+	// KeepServicesOnExit keeps started services running after Ignite exits;
+	// missing (older ui.json) means on.
+	KeepServicesOnExit *bool `json:"keep_services_on_exit,omitempty"`
 }
 
 func (m *model) uiStatePath() string {
@@ -433,6 +437,9 @@ func (m *model) loadUIState() {
 	}
 	m.groupOrder = st.GroupOrder
 	m.selectedFolder = st.SelectedFolder
+	if st.KeepServicesOnExit != nil {
+		m.keepServices = *st.KeepServicesOnExit
+	}
 	remapped := false
 	if st.Selected != "" {
 		sel := st.Selected
@@ -472,11 +479,44 @@ func (m *model) saveUIState() {
 		SelectedFolder: m.selectedFolder,
 		Frame:          frame,
 	}
+	keep := m.keepServices
+	st.KeepServicesOnExit = &keep
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(m.uiStatePath(), b, 0o644)
+}
+
+// keepServicesOnExit reports whether quitting Ignite leaves started services
+// running; it defaults to true for older ui.json files.
+func (m *model) keepServicesOnExit() bool {
+	return m.keepServices
+}
+
+// onExit saves the session and stops services only when the setting asks for
+// it. With the default (keep running) the service processes are left alone and
+// the next launch adopts them from running.json.
+func (m *model) onExit() {
+	m.saveUIState()
+	if !m.keepServicesOnExit() {
+		m.eng.StopAllSync()
+	}
+}
+
+// SettingsView is Ignite's own settings page in the shared settings dialog.
+func (m *model) SettingsView(t gfx.Theme) {
+	ui.Column().Gap(14).Children(func() {
+		ui.Column().Gap(6).Children(func() {
+			ui.Text("服务运行").FontSize(12).Bold()
+			on := m.keepServicesOnExit()
+			if ui.Switch(&on, "退出时保留服务运行").Changed() {
+				m.keepServices = on
+				m.saveUIState()
+			}
+			ui.Text("关闭 Ignite 或退出 ToolPocket 时，已启动的服务继续运行；再次打开 Ignite 会自动识别并恢复状态与日志。").FontSize(12).Muted()
+		})
+	})
 }
 
 func (m *model) jdkLabel(home string) string {
@@ -1870,14 +1910,14 @@ func (m *model) page() {
 							}
 							fid := ui.ID()
 							m.dragItems[fid] = dragItem{Kind: "folder", Name: folder, Project: g.name, Order: fi}
-							frow := ui.Row().FillWidth().PadY(4).PadLeft(26).PadRight(8).Gap(2).Items(ui.Center).
+							frow := ui.Row().FillWidth().PadY(4).PadLeft(34).PadRight(8).Gap(2).Items(ui.Center).
 								Radius(skin.Radius(6)).MarginX(6).Background(fbg).
 								Hit(fid, "选择文件夹 "+folder).
 								DragSource(&m.drag).
 								DropTarget(&m.drag, m.canDrop, m.dropItem).
 								Draw(func(d *ui.DrawContext) {
-									// 竖线对齐项目箭头下方，标示文件夹属于该项目；最后一项用圆角弯钩收尾。
-									uistyle.TreeGuide(d, d.Rect.X+14, d.Rect.X+24, fi < len(folders)-1, t.Border)
+									// 竖线对齐项目名称文字下方，标示文件夹属于该项目；最后一项用圆角弯钩收尾。
+									uistyle.TreeGuide(d, d.Rect.X+26, d.Rect.X+32, fi < len(folders)-1, t.Border)
 								})
 							fDragging := m.drag.Dragging()
 							fTargeted := fDragging && m.drag.Target() == fid
@@ -2014,7 +2054,20 @@ func (m *model) page() {
 							rootSvcs = append(rootSvcs, s)
 						}
 					}
-					renderSection := func(title string, list []Service) {
+					renderSection := func(title, folder string, list []Service) {
+						empty := len(list) == 0
+						fActive, fInactive, fRestartable := 0, 0, 0
+						for _, s := range list {
+							st, _ := m.eng.StatusOf(s.ID)
+							if statusActive(st) {
+								fActive++
+							} else {
+								fInactive++
+							}
+							if canRestartInFolder(s, st) {
+								fRestartable++
+							}
+						}
 						if filtering {
 							filtered := make([]Service, 0, len(list))
 							for _, s := range list {
@@ -2028,8 +2081,16 @@ func (m *model) page() {
 								return
 							}
 						}
-						ui.Row().FillWidth().PadLeft(14).PadRight(12).PadTop(6).PadBottom(2).Items(ui.Center).Children(func() {
+						ui.Row().FillWidth().PadLeft(14).PadRight(8).PadTop(6).PadBottom(2).Gap(2).Items(ui.Center).Children(func() {
 							ui.Text(title).FontSize(11).Bold().Muted().Grow(1).Ellipsis()
+							if folder != "" {
+								folderIconButton(t, "启动组 "+folder, playIcon, "启动组：启动该文件夹全部服务",
+									empty || fInactive == 0, t.Success, func() { m.startFolder(gSel.name, folder) })
+								folderIconButton(t, "停止组 "+folder, stopIcon, "停止组：停止该文件夹全部服务",
+									fActive == 0, t.Foreground, func() { m.stopFolder(gSel.name, folder) })
+								folderIconButton(t, "重启组 "+folder, restartIcon, folderRestartTip,
+									fRestartable == 0, t.Foreground, func() { m.restartFolder(gSel.name, folder) })
+							}
 						})
 						if len(list) == 0 {
 							ui.Text("暂无服务").FontSize(11).Muted().PadLeft(18).PadY(4)
@@ -2040,14 +2101,14 @@ func (m *model) page() {
 						}
 					}
 					if len(rootSvcs) > 0 {
-						renderSection(rootFolderTitle, rootSvcs)
+						renderSection(rootFolderTitle, "", rootSvcs)
 					}
 					for _, folder := range projectFolders {
 						fSvcs := m.folderServices(gSel.name, folder)
 						if filtering && len(fSvcs) == 0 {
 							continue
 						}
-						renderSection(folder, fSvcs)
+						renderSection(folder, folder, fSvcs)
 					}
 					if !filtering && len(gSel.svcs) == 0 {
 						ui.Text("没有匹配的服务").Muted().FontSize(12).Pad(16)

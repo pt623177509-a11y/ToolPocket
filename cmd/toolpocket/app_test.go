@@ -72,6 +72,7 @@ func fixturePaths(t *testing.T) paths {
 		toolboxPrefs: filepath.Join(data, "toolbox.json"),
 		settingsPath: filepath.Join(data, "settings.json"),
 		elkConfig:    filepath.Join(data, "elk.json"),
+		elkCache:     filepath.Join(data, "elk-cache.json"),
 		claudeRoot:   claude,
 		codexRoot:    filepath.Join(root, "codex", "sessions"),
 		geminiRoot:   filepath.Join(root, "gemini", "tmp"),
@@ -304,6 +305,17 @@ const pdmaFixture = `{
 
 func TestPDMATabOpensAndMaintainsFile(t *testing.T) {
 	p := fixturePaths(t)
+	path := filepath.Join(t.TempDir(), "demo.pdma.json")
+	if err := os.WriteFile(path, []byte(pdmaFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, err := json.Marshal(map[string]any{"files": []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.dataRoot, "pdma-files.json"), files, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	m, driver := openAppForTest(t, p)
 	rootClick(t, driver, "Pdma")
 	if m.tab != tabPDMA {
@@ -311,12 +323,7 @@ func TestPDMATabOpensAndMaintainsFile(t *testing.T) {
 	}
 	rootWaitFor(t, driver, "从左侧文件列表选择文件", 2*time.Second)
 
-	path := filepath.Join(t.TempDir(), "demo.pdma.json")
-	if err := os.WriteFile(path, []byte(pdmaFixture), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rootTypeInto(t, driver, "文件路径", path)
-	rootClick(t, driver, "打开")
+	rootClick(t, driver, "打开文件 demo")
 	rootWaitFor(t, driver, "示例模型", 2*time.Second)
 	rootWaitFor(t, driver, "数据表", 2*time.Second)
 

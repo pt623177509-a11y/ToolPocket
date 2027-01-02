@@ -87,6 +87,8 @@ type Model struct {
 	bastionRefreshed time.Time
 	bastionPaths     *bastionPaths
 	bastionProbe     bastionProbe
+	bastionInitLog   []string
+	bastionInitErr   string
 
 	toaster ui.Toaster
 }
@@ -536,6 +538,32 @@ func (m *Model) setBastionClient(value string) {
 	}
 	m.refreshBastion()
 	m.toaster.Show("已切换为 "+clientLabel(value), "下次堡垒机会话生效", ui.ToastSuccess)
+}
+
+// initBastionShim installs the bastion helper scripts and the DBeaver launcher
+// stub from the embedded copies, then reloads the panel. It is the 初始化
+// action: on a machine that only has DBeaver, this is what turns it into the
+// bastion-intercepted entry point.
+func (m *Model) initBastionShim() {
+	paths := defaultBastionPaths()
+	if m.bastionPaths != nil {
+		paths = *m.bastionPaths
+	}
+	rep, err := installBastionShim(paths)
+	m.bastionInitLog = rep.Steps
+	m.bastionInitErr = ""
+	if err != nil {
+		m.bastionInitErr = err.Error()
+		m.toaster.Show("初始化失败", err.Error(), ui.ToastError)
+		m.refreshBastion()
+		return
+	}
+	m.refreshBastion()
+	summary := "shim 与 DBeaver 启动器已就绪"
+	if rep.Backuped {
+		summary = "已更新，旧文件已备份"
+	}
+	m.toaster.Show("初始化完成", summary, ui.ToastSuccess)
 }
 
 // copyAllIDs copies every generated ID and marks every row as copied.

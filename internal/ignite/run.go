@@ -32,6 +32,9 @@ func Run() error {
 		RenderQuick:  func(string) { m.page() },
 		OnQuickOpen:  func(q *app.Invalidator) { eng.AddInvalidator(q) },
 		OnQuickClose: func(q *app.Invalidator) { eng.RemoveInvalidator(q) },
+		ExtraSettings: func(t gfx.Theme) {
+			m.SettingsView(t)
+		},
 	})
 	m = newModel(eng)
 	m.tray = sh
@@ -43,12 +46,13 @@ func Run() error {
 		sh.SyncSystemAppearance()
 	})
 	defer stop()
-	// Ctrl+C / kill from a terminal ends the services too.
+	// Ctrl+C / kill from a terminal quits Ignite; services follow the
+	// "退出时保留服务运行" setting.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sig
-		eng.StopAllSync()
+		m.onExit()
 		os.Exit(0)
 	}()
 	err := app.RunApplication(func(a *app.Application) error {
@@ -70,8 +74,7 @@ func Run() error {
 			return gfx.EventResult{}
 		}
 		cfg.OnClosed = func() {
-			m.saveUIState()
-			eng.StopAllSync()
+			m.onExit()
 		}
 		first := true
 		view := func() {
@@ -90,6 +93,6 @@ func Run() error {
 		sh.Attach(a, w, inv)
 		return nil
 	})
-	eng.StopAllSync()
+	m.onExit()
 	return err
 }

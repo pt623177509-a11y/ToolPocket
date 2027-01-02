@@ -63,6 +63,35 @@ func (m *model) protocolButton(theme gfx.Theme, item *store.Item, req *store.Req
 	})
 }
 
+// methodButton selects the request method with the same look as the protocol
+// button beside it and a menu of the methods.
+func (m *model) methodButton(theme gfx.Theme, methods []string, req *store.Request) {
+	btn := ui.ButtonBase("请求方法").Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(4).Radius(skin.Radius(6)).
+		Background(theme.Muted.WithAlpha(0.4)).Hover(ui.Look{}.Background(theme.Hover)).
+		Tooltip("选择请求方法").Children(func() {
+		ui.Text(req.Method).FontSize(12).Mono().Bold()
+		ui.Icon(chevronDownIcon).Size(12, 12).Color(theme.MutedForeground)
+	})
+	if btn.Clicked() {
+		m.methodMenu = !m.methodMenu
+	}
+	ui.Menu(btn, &m.methodMenu, func(menu *ui.MenuItems) {
+		menu.Label("请求方法")
+		for _, method := range methods {
+			val := method
+			if menu.Item(val).Checked(req.Method == val).Clicked() {
+				m.methodMenu = false
+				req.Method = val
+				if _, remembered := m.ws.UI.ReqTabs[m.activeReqKey()]; !remembered {
+					m.reqTab = m.defaultReqTab()
+				}
+				m.persist()
+				m.notify()
+			}
+		}
+	})
+}
+
 // setProtocol changes the request protocol and adds the headers the protocol
 // expects (SSE defaults to GET + Accept: text/event-stream).
 func (m *model) setProtocol(req *store.Request, proto string) {

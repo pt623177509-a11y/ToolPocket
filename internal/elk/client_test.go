@@ -150,7 +150,7 @@ func TestClientSearchBuildsQueryAndParsesHits(t *testing.T) {
 		t.Fatalf("index = %v", params["index"])
 	}
 	body := params["body"].(map[string]any)
-	if body["from"].(float64) != 50 || body["size"].(float64) != 50 || body["track_total_hits"] != true {
+	if body["from"].(float64) != 50 || body["size"].(float64) != 50 || body["track_total_hits"].(float64) != 10000 {
 		t.Fatalf("body = %v", body)
 	}
 	sort := body["sort"].([]any)[0].(map[string]any)["@timestamp"].(map[string]any)

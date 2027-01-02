@@ -54,7 +54,7 @@ func main() {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sig
-		m.ignite.StopAllSync()
+		m.ignite.OnSignalExit()
 		os.Exit(0)
 	}()
 	if err := app.RunApplication(func(a *app.Application) error {

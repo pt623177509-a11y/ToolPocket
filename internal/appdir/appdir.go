@@ -41,6 +41,9 @@ type Paths struct {
 	// ElkConfig is the ELK page's connection and default query config
 	// (URL, account, default field and filters), kept in the synced folder.
 	ElkConfig string
+	// ElkCache caches the ELK data view list and field metadata so the page
+	// opens and searches at once while Kibana is refreshed in the background.
+	ElkCache string
 	// ClaudeRoot is the local ~/.claude/projects folder.
 	ClaudeRoot string
 	// CodexRoot is the local ~/.codex/sessions folder.
@@ -83,6 +86,7 @@ func Default() Paths {
 		ToolboxPrefs:     filepath.Join(root, "toolbox.json"),
 		SettingsPath:     filepath.Join(root, "settings.json"),
 		ElkConfig:        filepath.Join(root, "elk.json"),
+		ElkCache:         filepath.Join(root, "elk-cache.json"),
 		ClaudeRoot:       filepath.Join(home, ".claude", "projects"),
 		CodexRoot:        filepath.Join(home, ".codex", "sessions"),
 		GeminiRoot:       filepath.Join(home, ".gemini", "tmp"),

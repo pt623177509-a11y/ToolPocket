@@ -160,8 +160,11 @@ func TestURLPrefixMenuInURLBar(t *testing.T) {
 	if item.URLPrefix != "" && item.URLPrefix != store.URLPrefixInherit {
 		t.Fatalf("item URLPrefix override should be cleared to inherit: %q", item.URLPrefix)
 	}
-	if !shows(driver, "https://base.example.test") {
-		t.Fatalf("prefix button did not refresh: %v", driver.Snapshot().Labels)
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("prefix button should show the environment name tag: %v", hitLabels(driver))
+	}
+	if hitContainsText(driver, "前置URL", "https://base.example.test") {
+		t.Fatalf("prefix button should show the environment name, not the resolved URL")
 	}
 }
 
@@ -289,4 +292,136 @@ func TestEnvManagerShowsModulesUsingBaseURL(t *testing.T) {
 	if !shows(driver, "未使用") {
 		t.Fatalf("unused base URL marker missing: %v", driver.Snapshot().Labels)
 	}
+}
+
+func TestMethodButtonMatchesProtocolStyleAndSwitches(t *testing.T) {
+	m, driver := openApp(t)
+	item := m.ws.ActiveRequest()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	proto := hitBounds(t, driver, "协议")
+	method := hitBounds(t, driver, "请求方法")
+	if method.Height != proto.Height {
+		t.Fatalf("method button height %v should match protocol button height %v", method.Height, proto.Height)
+	}
+	if method.Y != proto.Y {
+		t.Fatalf("method button should sit on the protocol button's row: proto=%v method=%v", proto, method)
+	}
+	clickLabel(t, driver, "请求方法")
+	clickLabel(t, driver, "POST")
+	if item.Request.Method != "POST" {
+		t.Fatalf("method after choosing POST = %q", item.Request.Method)
+	}
+	if !hitContainsText(driver, "请求方法", "POST") {
+		t.Fatalf("method button did not refresh: %s", hitLabels(driver))
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if shows(driver, "PUT") {
+		t.Fatalf("method menu should close after choosing: %v", driver.Snapshot().Labels)
+	}
+}
+
+func TestPrefixEnvTagFollowsActiveEnvironment(t *testing.T) {
+	m, driver := openApp(t)
+	item := m.ws.ActiveRequest()
+	mod := m.ws.ActiveModule()
+	env := m.ws.ActiveEnvironment()
+	env.Vars = []store.Var{{ID: "v_one", Key: "baseUrl", Value: "https://one.example.test", Enabled: true}}
+	mod.URLPrefix = "baseUrl"
+	item.Request.URL = "/users"
+	m.ws.Environments = append(m.ws.Environments, store.Environment{
+		ID: "env_two", Name: "测试环境",
+		Vars: []store.Var{{ID: "v_two", Key: "baseUrl", Value: "https://two.example.test", Enabled: true}},
+	})
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("prefix button should show the active environment name: %s", hitLabels(driver))
+	}
+	clickLabel(t, driver, "当前环境")
+	clickLabel(t, driver, "测试环境")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hitContainsText(driver, "前置URL", "测试环境") {
+		t.Fatalf("prefix button should follow the newly active environment: %s", hitLabels(driver))
+	}
+}
+
+func TestModuleNamedURLPrefixVariableActsAsPrefix(t *testing.T) {
+	m, driver := openApp(t)
+	clickLabel(t, driver, "接口 GET 示例")
+	item := m.ws.ActiveRequest()
+	mod := m.ws.ActiveModule()
+	env := m.ws.ActiveEnvironment()
+	env.Vars = []store.Var{{ID: "v_named", Key: "供应商对外", Value: "https://named.example.test", Enabled: true}}
+	mod.URLPrefix = "供应商对外"
+	item.Request.URL = "{{供应商对外}}/api/users"
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !hitContainsText(driver, "前置URL", "默认环境") {
+		t.Fatalf("prefix button should show the environment tag for a module-named prefix variable: %s", hitLabels(driver))
+	}
+	if hitContainsText(driver, "前置URL", "https://named.example.test") {
+		t.Fatalf("prefix button should show the environment name, not the resolved URL: %s", hitLabels(driver))
+	}
+	if !shows(driver, "/api/users") {
+		t.Fatalf("URL field should show the path only: %v", driver.Snapshot().Labels)
+	}
+	if !m.isURLPrefixVar("供应商对外") || m.isURLPrefixVar("普通变量") {
+		t.Fatalf("only the variable selected by a URLPrefix should count as a prefix variable")
+	}
+	// Editing the path keeps the module-named prefix.
+	typeInto(t, driver, "URL", "/api/orders")
+	if item.Request.URL != "{{供应商对外}}/api/orders" {
+		t.Fatalf("editing path changed URL to %q", item.Request.URL)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	// The prefix menu lists the module-named variable.
+	clickLabel(t, driver, "前置URL")
+	if !shows(driver, "{{供应商对外}} · https://named.example.test") {
+		t.Fatalf("prefix menu should list the module-named variable: %v", driver.Snapshot().Labels)
+	}
+	clickLabel(t, driver, "{{供应商对外}} · https://named.example.test")
+
+	// 环境管理器 keeps it in the 前置URL section instead of 环境变量.
+	clickLabel(t, driver, "当前环境")
+	clickLabel(t, driver, "管理环境…")
+	clickLabel(t, driver, "环境变量")
+	snap := driver.Snapshot()
+	titleY, envTitleY, varY := float32(-1), float32(-1), float32(-1)
+	for _, label := range snap.Labels {
+		if strings.TrimSpace(label.Value) == "前置URL" && label.Bounds.Y > titleY {
+			titleY = label.Bounds.Y
+		}
+	}
+	for _, label := range snap.Labels {
+		if label.Bounds.Y <= titleY {
+			continue
+		}
+		switch strings.TrimSpace(label.Value) {
+		case "环境变量":
+			if envTitleY < 0 || label.Bounds.Y < envTitleY {
+				envTitleY = label.Bounds.Y
+			}
+		case "供应商对外":
+			if varY < 0 || label.Bounds.Y < varY {
+				varY = label.Bounds.Y
+			}
+		}
+	}
+	if titleY < 0 || envTitleY < 0 || varY < 0 || !(varY > titleY && varY < envTitleY) {
+		t.Fatalf("module-named prefix variable should sit in the 前置URL section: title=%v envTitle=%v var=%v", titleY, envTitleY, varY)
+	}
+	clickLabel(t, driver, "关闭")
 }

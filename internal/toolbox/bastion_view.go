@@ -71,11 +71,17 @@ func (m *Model) bastionContent(t gfx.Theme) {
 			if !m.bastionRefreshed.IsZero() {
 				ui.Text("采集于 " + m.bastionRefreshed.Format("15:04:05")).FontSize(10).Muted()
 			}
+			if ui.Button("初始化").Outline().XSmall().Tooltip("安装 bastion-shim 与 DBeaver 启动 stub（已有文件先备份）").Clicked() {
+				m.initBastionShim()
+			}
 			if ui.Button("刷新").Outline().XSmall().Clicked() {
 				m.refreshBastion()
 			}
 		})
 		ui.Divider()
+		if len(m.bastionInitLog) > 0 || m.bastionInitErr != "" {
+			m.bastionInitSection(t)
+		}
 		ui.Scroll().Grow(1).FillWidth().Pad(16).Gap(12).Children(func() {
 			m.bastionTargetSection(t, st)
 			m.bastionOpsSection(t, st)
@@ -84,6 +90,20 @@ func (m *Model) bastionContent(t gfx.Theme) {
 			m.bastionTNSSection(t, st)
 			m.bastionLogSection(t, st)
 		})
+	})
+}
+
+// bastionInitSection shows what the last 初始化 run touched, so the user can
+// see which files were installed, kept or backed up.
+func (m *Model) bastionInitSection(t gfx.Theme) {
+	bastionSection(t, "最近一次初始化", func() {
+		if m.bastionInitErr != "" {
+			ui.Text(m.bastionInitErr).FontSize(11).Color(t.Danger)
+			return
+		}
+		for _, step := range m.bastionInitLog {
+			ui.Text("· " + step).FontSize(11).Color(t.Foreground)
+		}
 	})
 }
 

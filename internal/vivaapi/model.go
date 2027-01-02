@@ -3,6 +3,7 @@ package vivaapi
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -120,6 +121,13 @@ type model struct {
 	saver   *saver
 	client  *httpclient.Client
 
+	// quickDraftID is the blank request the 快捷调用 entry opens and the user
+	// has not edited yet: it stays out of the saved workspace, the interface
+	// list and undo until its content changes, and is dropped when the user
+	// leaves it untouched.
+	quickDraftID   string
+	quickDraftBase string
+
 	delivery    app.Delivery
 	invalidator app.Invalidator
 	tray        *tray.Shell
@@ -159,6 +167,7 @@ type model struct {
 	certManagerOpen   bool
 
 	protocolMenu bool
+	methodMenu   bool
 	wsTab        string
 	wsDraft      string
 	wsDraftKey   string
@@ -438,9 +447,187 @@ func (m *model) rememberWindowSize(width, height int) {
 
 func (m *model) persist() {
 	m.syncUIState()
+	if m.quickDraftID != "" {
+		m.settleQuickDraft()
+	}
+	if m.quickDraftID != "" {
+		// An untouched draft is saved without itself, so it never lands in the
+		// workspace file or the undo history before the user saves it.
+		detached := m.detachQuickDraft()
+		raw := marshalWorkspace(m.ws)
+		if raw != nil {
+			m.recordUndo(raw)
+			m.saver.schedule(raw)
+		}
+		m.attachQuickDraft(detached)
+		return
+	}
 	if raw := marshalWorkspace(m.ws); raw != nil {
 		m.recordUndo(raw)
 		m.saver.schedule(raw)
+	}
+}
+
+// settleQuickDraft decides the fate of the blank bench request the 快捷调用
+// entry opened: once its content changed it is saved like any other request,
+// and when the user leaves without changing it, it is dropped so it never
+// grows the bench.
+func (m *model) settleQuickDraft() {
+	it := m.ws.FindRequest(m.quickDraftID)
+	if it == nil {
+		m.clearQuickDraft()
+		return
+	}
+	if itemSnapshot(it) != m.quickDraftBase {
+		m.clearQuickDraft()
+		return
+	}
+	if !m.quickDraftActive() {
+		m.dropQuickDraft()
+	}
+}
+
+func (m *model) clearQuickDraft() {
+	m.quickDraftID, m.quickDraftBase = "", ""
+}
+
+// isQuickDraft reports whether id names the untouched blank bench request.
+func (m *model) isQuickDraft(id string) bool {
+	return m.quickDraftID != "" && id == m.quickDraftID
+}
+
+func itemSnapshot(it *store.Item) string {
+	raw, err := json.Marshal(it)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// quickDraftActive says the draft is still the open request of the active
+// project's quick bench.
+func (m *model) quickDraftActive() bool {
+	if m.quickDraftID == "" || m.ws.ActiveTabID() != m.quickDraftID {
+		return false
+	}
+	p := m.ws.ActiveProject()
+	if p == nil || p.Quick == nil || p.Quick.ID != m.ws.ActiveModuleID {
+		return false
+	}
+	return p.Quick.FindItem(m.quickDraftID) != nil
+}
+
+// dropQuickDraft removes an untouched draft from the bench and closes its tab.
+func (m *model) dropQuickDraft() {
+	if m.quickDraftID == "" {
+		return
+	}
+	id := m.quickDraftID
+	m.clearQuickDraft()
+	for pi := range m.ws.Projects {
+		q := m.ws.Projects[pi].Quick
+		if q == nil {
+			continue
+		}
+		kept := q.Items[:0]
+		for i := range q.Items {
+			if q.Items[i].ID != id {
+				kept = append(kept, q.Items[i])
+			}
+		}
+		q.Items = kept
+	}
+	m.ws.CloseTab(id)
+	delete(m.runs, id)
+	delete(m.pendingDownload, id)
+	m.resetRequestView()
+}
+
+// detachedDraft remembers where an untouched draft was taken out of the
+// workspace while saving, so it can be put back right after.
+type detachedDraft struct {
+	projIdx   int
+	quickID   string
+	itemIdx   int
+	item      store.Item
+	tabs      []detachedDraftTab
+	activeTab string
+}
+
+type detachedDraftTab struct {
+	idx int
+	tab store.Tab
+}
+
+func (m *model) detachQuickDraft() detachedDraft {
+	d := detachedDraft{projIdx: -1, itemIdx: -1}
+	id := m.quickDraftID
+	for pi := range m.ws.Projects {
+		p := &m.ws.Projects[pi]
+		found := false
+		if p.Quick != nil {
+			for i := range p.Quick.Items {
+				if p.Quick.Items[i].ID == id {
+					d.projIdx, d.quickID, d.itemIdx, d.item = pi, p.Quick.ID, i, p.Quick.Items[i]
+					p.Quick.Items = append(p.Quick.Items[:i], p.Quick.Items[i+1:]...)
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		d.activeTab = p.ActiveTab
+		kept := p.Tabs[:0]
+		for i := range p.Tabs {
+			t := p.Tabs[i]
+			if t.ItemID == id {
+				d.tabs = append(d.tabs, detachedDraftTab{idx: i, tab: t})
+				continue
+			}
+			kept = append(kept, t)
+		}
+		p.Tabs = kept
+		if p.ActiveTab != "" && p.FindTab(p.ActiveTab) == nil {
+			p.ActiveTab = ""
+			if n := len(p.Tabs); n > 0 {
+				p.ActiveTab = p.Tabs[n-1].ID
+			}
+		}
+		break
+	}
+	return d
+}
+
+func (m *model) attachQuickDraft(d detachedDraft) {
+	if d.projIdx < 0 || d.projIdx >= len(m.ws.Projects) {
+		return
+	}
+	p := &m.ws.Projects[d.projIdx]
+	if p.Quick == nil || p.Quick.ID != d.quickID {
+		return
+	}
+	if d.itemIdx >= 0 {
+		idx := d.itemIdx
+		if idx > len(p.Quick.Items) {
+			idx = len(p.Quick.Items)
+		}
+		p.Quick.Items = append(p.Quick.Items, store.Item{})
+		copy(p.Quick.Items[idx+1:], p.Quick.Items[idx:])
+		p.Quick.Items[idx] = d.item
+	}
+	for _, t := range d.tabs {
+		idx := t.idx
+		if idx > len(p.Tabs) {
+			idx = len(p.Tabs)
+		}
+		p.Tabs = append(p.Tabs, store.Tab{})
+		copy(p.Tabs[idx+1:], p.Tabs[idx:])
+		p.Tabs[idx] = t.tab
+	}
+	if d.activeTab != "" {
+		p.ActiveTab = d.activeTab
 	}
 }
 
@@ -881,7 +1068,7 @@ func (m *model) locateActiveRequest() {
 		m.selectedFolder = ""
 	}
 	if strings.TrimSpace(m.ifaceSearch) != "" {
-		vis := computeVisible(mod, strings.TrimSpace(m.ifaceSearch))
+		vis := m.computeVisible(mod, strings.TrimSpace(m.ifaceSearch))
 		if vis != nil && !vis[target.ID] {
 			m.ifaceSearch = ""
 		}
@@ -1211,11 +1398,8 @@ func (m *model) reloadWorkspaceIfChanged() bool {
 	ws.Normalize()
 	if p := ws.FindProject(projID); p != nil {
 		ws.ActiveProjectID = p.ID
-		for mi := range p.Modules {
-			if p.Modules[mi].ID == modID {
-				ws.ActiveModuleID = modID
-				break
-			}
+		if p.ModuleByID(modID) != nil {
+			ws.ActiveModuleID = modID
 		}
 		if p.FindTab(tabID) != nil {
 			p.ActiveTab = tabID

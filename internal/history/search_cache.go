@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 const searchCacheVersion = 1
@@ -64,6 +66,82 @@ func loadSearchCache(cachePath string) (*searchCache, bool) {
 		return c, false
 	}
 	return &loaded, true
+}
+
+// attachSearchCache fills each session's in-memory searchable text from cache,
+// extracting messages for files that are new or changed since they were
+// cached. It returns true when the cache gained or refreshed entries and
+// should be saved. Entries of sessions not listed in projects are kept as is.
+func attachSearchCache(projects []Project, cache *searchCache) bool {
+	if cache == nil {
+		return false
+	}
+	if cache.Entries == nil {
+		cache.Entries = map[string]searchCacheEntry{}
+	}
+	type pending struct {
+		meta    *SessionMeta
+		path    string
+		size    int64
+		modTime int64
+	}
+	var todo []pending
+	for pi := range projects {
+		for si := range projects[pi].Sessions {
+			meta := &projects[pi].Sessions[si]
+			if meta.Path == "" {
+				continue
+			}
+			st, err := os.Stat(meta.Path)
+			if err != nil {
+				continue
+			}
+			ent, ok := cache.Entries[meta.Path]
+			if ok && ent.Size == st.Size() && ent.ModTime == st.ModTime().UnixNano() {
+				meta.search = newSessionSearch(ent.Messages)
+				continue
+			}
+			todo = append(todo, pending{meta: meta, path: meta.Path, size: st.Size(), modTime: st.ModTime().UnixNano()})
+		}
+	}
+	if len(todo) == 0 {
+		return false
+	}
+	results := make([][]SearchMessage, len(todo))
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var mu sync.Mutex
+	next := 0
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				if next >= len(todo) {
+					mu.Unlock()
+					return
+				}
+				i := next
+				next++
+				mu.Unlock()
+				results[i] = extractSearchMessages(todo[i].meta.Agent, todo[i].path)
+			}
+		}()
+	}
+	wg.Wait()
+	for i, p := range todo {
+		msgs := results[i]
+		cache.Entries[p.path] = searchCacheEntry{Size: p.size, ModTime: p.modTime, Messages: msgs}
+		p.meta.search = newSessionSearch(msgs)
+	}
+	return true
 }
 
 func saveSearchCache(cachePath string, c *searchCache) {

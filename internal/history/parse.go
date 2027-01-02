@@ -537,15 +537,13 @@ func buildToolBlock(name, id string, rawInput json.RawMessage) Block {
 		m = map[string]any{}
 	}
 	b.FilePath = stringField(m, "file_path", "path", "notebook_path")
-	pretty, _ := json.MarshalIndent(rawInput, "", "  ")
-	// json.MarshalIndent on RawMessage copies the input; compact it cleanly.
 	var compact bytes.Buffer
 	if json.Compact(&compact, rawInput) == nil {
-		if out, err := jsonIndent(compact.Bytes()); err == nil {
-			pretty = out
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, compact.Bytes(), "", "  "); err == nil {
+			b.Input = pretty.String()
 		}
 	}
-	b.Input = string(pretty)
 	b.Summary = toolSummary(name, m, b.FilePath)
 	switch name {
 	case "Edit":
@@ -576,14 +574,6 @@ func buildToolBlock(name, id string, rawInput json.RawMessage) Block {
 		}
 	}
 	return b
-}
-
-func jsonIndent(raw []byte) ([]byte, error) {
-	var out bytes.Buffer
-	if err := json.Indent(&out, raw, "", "  "); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }
 
 func toolSummary(name string, m map[string]any, filePath string) string {

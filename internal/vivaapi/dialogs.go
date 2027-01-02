@@ -349,8 +349,9 @@ func (m *model) envVarsTab(theme gfx.Theme) {
 		})
 		ui.Divider()
 		baseCount, envCount, enabled := 0, 0, 0
+		refs := m.urlPrefixVarRefs()
 		for i := range env.Vars {
-			if isBaseURLVar(env.Vars[i].Key) {
+			if urlPrefixVar(env.Vars[i].Key, refs) {
 				baseCount++
 			} else {
 				envCount++
@@ -368,7 +369,7 @@ func (m *model) envVarsTab(theme gfx.Theme) {
 				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 					ui.Text("前置URL").FontSize(12).Bold()
 					ui.Text(fmt.Sprintf("%d 个", baseCount)).Muted().FontSize(11)
-					ui.Text("模块基础地址，请求 URL 通过 {{base_xxx}} 引用").Muted().FontSize(11).Grow(1).Ellipsis()
+					ui.Text("模块基础地址，请求 URL 通过 {{变量名}} 引用").Muted().FontSize(11).Grow(1).Ellipsis()
 					if ui.Button("＋ 添加前置URL").XSmall().Outline().Clicked() {
 						ui.After(func() {
 							env.Vars = append(env.Vars, store.Var{ID: store.NewID("var"), Key: "base_new", Enabled: true})
@@ -439,14 +440,13 @@ func (m *model) modulesUsingBaseURL(key string) []string {
 	}
 	var names []string
 	for pi := range m.ws.Projects {
-		for mi := range m.ws.Projects[pi].Modules {
-			mod := &m.ws.Projects[pi].Modules[mi]
+		for _, mod := range m.ws.Projects[pi].ModulesWithQuick() {
 			if mod.URLPrefix == key {
 				names = append(names, mod.Name)
 				continue
 			}
 			if mod.URLPrefix == "" || mod.URLPrefix == store.URLPrefixInherit {
-				if name, _ := dominantModuleURLPrefix(mod); name == key {
+				if name, _ := m.dominantModuleURLPrefix(mod); name == key {
 					names = append(names, mod.Name)
 				}
 			}
@@ -457,6 +457,7 @@ func (m *model) modulesUsingBaseURL(key string) []string {
 
 func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section string, onChange func()) {
 	q := strings.ToLower(strings.TrimSpace(filter))
+	refs := m.urlPrefixVarRefs()
 	ui.Column().Gap(2).Children(func() {
 		muted := theme.MutedForeground
 		ui.Row().FillWidth().Gap(6).Items(ui.Center).PadSides(4, 8, 4, 8).Background(theme.Muted.WithAlpha(0.45)).Radius(skin.Radius(4)).Children(func() {
@@ -472,7 +473,7 @@ func (m *model) varEditor(theme gfx.Theme, vars *[]store.Var, filter, section st
 		shown, total := 0, 0
 		for i := 0; i < len(*vars); i++ {
 			v := &(*vars)[i]
-			isBase := isBaseURLVar(v.Key)
+			isBase := urlPrefixVar(v.Key, refs)
 			if section == "base" && !isBase {
 				continue
 			}
@@ -557,7 +558,7 @@ func (m *model) openModuleURLPrefixDialog(moduleID string) {
 	draft := mod.URLPrefix
 	if draft == "" || draft == store.URLPrefixInherit {
 		// 未配置时按模块中接口使用最多的前置URL给出建议。
-		if name, _ := dominantModuleURLPrefix(mod); name != "" {
+		if name, _ := m.dominantModuleURLPrefix(mod); name != "" {
 			draft = name
 		} else {
 			draft = store.URLPrefixNone
@@ -586,7 +587,7 @@ func (m *model) urlPrefixDialog(theme gfx.Theme) {
 	ui.Modal(&m.urlPrefixOpen, "前置URL设置 · "+mod.Name, ui.ModalSpec{Width: 520}, func() {
 		ui.Column().Gap(12).Children(func() {
 			ui.Paragraph("模块下的文件夹和接口使用相对地址（不以 http:// 或 https:// 开头）时，会自动拼上这里选择的前置URL；文件夹和接口也可以单独覆盖或选择继承上级。前置URL 变量在环境管理器的「前置URL」中维护。", 5).Muted().FontSize(12)
-			if name, count := dominantModuleURLPrefix(mod); name != "" {
+			if name, count := m.dominantModuleURLPrefix(mod); name != "" {
 				ui.Text(fmt.Sprintf("模块中接口使用最多的前置URL是 {{%s}}（%d 个接口）%s", name, count, map[bool]string{true: "，已自动选择", false: ""}[mod.URLPrefix == ""])).FontSize(11).Color(theme.MutedForeground)
 			}
 			ui.Column().Gap(4).Children(func() {

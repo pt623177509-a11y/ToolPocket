@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,7 +23,20 @@ type Client struct {
 	user    string
 	pass    string
 	http    *http.Client
+	majorMu sync.RWMutex
 	major   int // Kibana major version reported by /api/status (7 or 8)
+}
+
+func (c *Client) setMajor(v int) {
+	c.majorMu.Lock()
+	c.major = v
+	c.majorMu.Unlock()
+}
+
+func (c *Client) majorVersion() int {
+	c.majorMu.RLock()
+	defer c.majorMu.RUnlock()
+	return c.major
 }
 
 // NewClient builds a client from one connection.
@@ -74,7 +88,7 @@ func (c *Client) Status(ctx context.Context) (string, error) {
 	}
 	if n := strings.SplitN(out.Version.Number, ".", 2)[0]; n != "" {
 		if v, err := strconv.Atoi(n); err == nil {
-			c.major = v
+			c.setMajor(v)
 		}
 	}
 	return out.Version.Number, nil
@@ -84,55 +98,143 @@ func (c *Client) Status(ctx context.Context) (string, error) {
 // them from /api/data_views; Kibana 7.17 keeps them as index-pattern saved
 // objects.
 func (c *Client) DataViews(ctx context.Context) ([]DataView, error) {
-	if c.major == 7 {
-		return c.dataViewsLegacy(ctx)
+	views, _, err := c.dataViewsWithDetails(ctx)
+	return views, err
+}
+
+// rawViewDetail is the field metadata carried by a data view list entry. The
+// field map is decoded only when that view is selected, so a list of hundreds
+// of views costs no field parsing up front.
+type rawViewDetail struct {
+	id        string
+	title     string
+	timeField string
+	fields    json.RawMessage
+}
+
+func (r rawViewDetail) detail(fallbackTitle string) (DataViewDetail, bool) {
+	fields := parseRawFields(r.fields)
+	if len(fields) == 0 {
+		return DataViewDetail{}, false
+	}
+	title := r.title
+	if title == "" {
+		title = fallbackTitle
+	}
+	return buildDetail(r.id, title, r.timeField, fields), true
+}
+
+func (c *Client) dataViewsWithDetails(ctx context.Context) ([]DataView, map[string]rawViewDetail, error) {
+	if c.majorVersion() == 7 {
+		return c.dataViewsLegacyWithDetails(ctx)
 	}
 	var out struct {
 		DataViews []struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
-			Name  string `json:"name"`
+			ID            string          `json:"id"`
+			Title         string          `json:"title"`
+			Name          string          `json:"name"`
+			TimeFieldName string          `json:"timeFieldName"`
+			Fields        json.RawMessage `json:"fields"`
 		} `json:"data_view"`
 	}
 	err := c.getJSON(ctx, "/api/data_views", &out)
 	if err != nil && isNotFound(err) {
-		return c.dataViewsLegacy(ctx)
+		return c.dataViewsLegacyWithDetails(ctx)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	views := make([]DataView, 0, len(out.DataViews))
+	details := map[string]rawViewDetail{}
 	for _, v := range out.DataViews {
 		title := v.Title
 		if title == "" {
 			title = v.Name
 		}
 		views = append(views, DataView{ID: v.ID, Title: title, Name: v.Name})
+		if len(bytes.TrimSpace(v.Fields)) > 0 && !bytes.Equal(bytes.TrimSpace(v.Fields), []byte("null")) {
+			details[v.ID] = rawViewDetail{id: v.ID, title: title, timeField: v.TimeFieldName, fields: v.Fields}
+		}
 	}
-	return views, nil
+	return views, details, nil
 }
 
 func (c *Client) dataViewsLegacy(ctx context.Context) ([]DataView, error) {
+	views, _, err := c.dataViewsLegacyWithDetails(ctx)
+	return views, err
+}
+
+func (c *Client) dataViewsLegacyWithDetails(ctx context.Context) ([]DataView, map[string]rawViewDetail, error) {
 	var out struct {
 		SavedObjects []struct {
 			ID         string `json:"id"`
 			Attributes struct {
-				Title string `json:"title"`
+				Title         string          `json:"title"`
+				TimeFieldName string          `json:"timeFieldName"`
+				Fields        json.RawMessage `json:"fields"`
 			} `json:"attributes"`
 		} `json:"saved_objects"`
 	}
 	if err := c.getJSON(ctx, "/api/saved_objects/_find?type=index-pattern&per_page=10000", &out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	views := make([]DataView, 0, len(out.SavedObjects))
+	details := map[string]rawViewDetail{}
 	for _, v := range out.SavedObjects {
 		title := v.Attributes.Title
 		if title == "" {
 			title = v.ID
 		}
 		views = append(views, DataView{ID: v.ID, Title: title})
+		if len(bytes.TrimSpace(v.Attributes.Fields)) > 0 && !bytes.Equal(bytes.TrimSpace(v.Attributes.Fields), []byte("null")) {
+			details[v.ID] = rawViewDetail{id: v.ID, title: title, timeField: v.Attributes.TimeFieldName, fields: v.Attributes.Fields}
+		}
 	}
-	return views, nil
+	return views, details, nil
+}
+
+// parseRawFields decodes a field map that Kibana sends either as an object or
+// as a JSON-encoded string (the stored index-pattern attribute).
+func parseRawFields(raw json.RawMessage) map[string]rawField {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return nil
+	}
+	if t[0] == '"' {
+		var s string
+		if json.Unmarshal(t, &s) != nil {
+			return nil
+		}
+		t = bytes.TrimSpace([]byte(s))
+	}
+	var fields map[string]rawField
+	if json.Unmarshal(t, &fields) != nil {
+		return nil
+	}
+	return fields
+}
+
+func buildDetail(id, title, timeField string, fields map[string]rawField) DataViewDetail {
+	detail := DataViewDetail{
+		ID:        id,
+		Title:     title,
+		TimeField: timeField,
+		ByName:    make(map[string]Field, len(fields)),
+	}
+	for name, rf := range fields {
+		if strings.HasPrefix(name, "_") {
+			continue // _id, _index, _source, _score...
+		}
+		detail.Fields = append(detail.Fields, Field{Name: name, Type: fieldType(rf)})
+	}
+	for i := range detail.Fields {
+		if _, ok := fields[detail.Fields[i].Name+".keyword"]; ok {
+			detail.Fields[i].HasKeyword = true
+		}
+		detail.ByName[detail.Fields[i].Name] = detail.Fields[i]
+	}
+	sort.Slice(detail.Fields, func(i, j int) bool { return detail.Fields[i].Name < detail.Fields[j].Name })
+	return detail
 }
 
 func isNotFound(err error) bool {
@@ -185,29 +287,11 @@ func (c *Client) DataViewFields(ctx context.Context, id string) (DataViewDetail,
 	if payload == nil {
 		return DataViewDetail{}, fmt.Errorf("数据视图 %s 返回为空", id)
 	}
-	detail := DataViewDetail{
-		ID:        payload.ID,
-		Title:     payload.Title,
-		TimeField: payload.TimeFieldName,
-		ByName:    make(map[string]Field, len(payload.Fields)),
+	detailID := payload.ID
+	if detailID == "" {
+		detailID = id
 	}
-	if detail.ID == "" {
-		detail.ID = id
-	}
-	for name, rf := range payload.Fields {
-		if strings.HasPrefix(name, "_") {
-			continue // _id, _index, _source, _score...
-		}
-		detail.Fields = append(detail.Fields, Field{Name: name, Type: fieldType(rf)})
-	}
-	for i := range detail.Fields {
-		if _, ok := payload.Fields[detail.Fields[i].Name+".keyword"]; ok {
-			detail.Fields[i].HasKeyword = true
-		}
-		detail.ByName[detail.Fields[i].Name] = detail.Fields[i]
-	}
-	sort.Slice(detail.Fields, func(i, j int) bool { return detail.Fields[i].Name < detail.Fields[j].Name })
-	return detail, nil
+	return buildDetail(detailID, payload.Title, payload.TimeFieldName, payload.Fields), nil
 }
 
 func fieldType(f rawField) string {
@@ -331,10 +415,16 @@ func BuildSearchBody(req SearchRequest) map[string]any {
 		map[string]any{"_index": map[string]any{"order": order}},
 		map[string]any{"_doc": order},
 	)
+	// Only the first 10000 hits can be paged through, so counting stops there:
+	// an exact total over a huge index costs Elasticsearch a full count pass.
+	trackTotalHits := any(10000)
+	if len(req.searchAfter) > 0 {
+		trackTotalHits = false
+	}
 	body := map[string]any{
 		"size":             size,
 		"from":             req.From,
-		"track_total_hits": len(req.searchAfter) == 0,
+		"track_total_hits": trackTotalHits,
 		"query":            map[string]any{"bool": boolQuery},
 		"sort":             sortSpec,
 	}

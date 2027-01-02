@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# bastion2datagrip — 把 OperationsClient 注入的堡垒机会话写入 tnsnames.ora
+# DataGrip 数据源以 TNS 别名引用（jdbc:oracle:thin:@<数据库账号>），建好后永不再改
+# DataGrip 未运行时，顺带为 tns 中缺数据源的账号自动补建 PRO_<账号> 条目
+import json, re, subprocess, sys, uuid
+import xml.sax.saxutils as sx
+from pathlib import Path
+
+SRC = Path.home() / "Library/DBeaverData/workspace6/General/.dbeaver/data-sources-tns-127.0.0.1.json"
+TNS_DIR = Path.home() / ".bastion_tns"
+TNS = TNS_DIR / "tnsnames.ora"
+DS = Path("{{HOME}}/Documents/pangtao/DataGripProjects/PRO_Atrust/.idea/dataSources.xml")
+LOCAL = DS.parent / "dataSources.local.xml"
+
+def die(msg):
+    print(f"✗ {msg}")
+    sys.exit(1)
+
+# 1. 读堡垒机注入的会话
+if not SRC.exists():
+    die(f"没找到注入文件: {SRC}\n  先在 OperationsClient 里发起一次数据库会话。")
+data = json.loads(SRC.read_text())
+conns = data.get("connections") or {}
+if not conns:
+    die("注入文件里没有连接，先在 OperationsClient 发起会话。")
+key = next(iter(conns))
+cfg = conns[key]
+if cfg.get("provider") != "oracle":
+    die(f"当前会话不是 Oracle (provider={cfg.get('provider')})，本脚本只适配过 Oracle。")
+c = cfg["configuration"]
+port, service = str(c["port"]), c["database"]
+
+# 2. 写 tnsnames.ora（按账号别名累积维护，多账号互不覆盖）
+TNS_DIR.mkdir(exist_ok=True)
+entries = {}
+if TNS.exists():
+    for line in TNS.read_text().splitlines():
+        line = line.strip()
+        if "=" in line and not line.startswith("#"):
+            entries[line.split("=", 1)[0].strip()] = line
+
+# 账号名兜底：DBeaver 导出时经常不写 user 字段
+user = c.get("user")
+if not user:
+    bak = SRC.with_name(SRC.name + ".bak")          # 1) DBeaver 自己的上一次备份
+    if bak.exists():
+        try:
+            bcfg = (json.loads(bak.read_text()).get("connections") or {}).get(key) or {}
+            user = (bcfg.get("configuration") or {}).get("user")
+        except Exception:
+            pass
+if not user:                                        # 2) 已有的同端口+同服务的 tns 别名
+    pat = f"(PORT={port})"
+    for alias, line in entries.items():
+        if pat in line and f"SERVICE_NAME={service}" in line:
+            user = alias
+            break
+if not user:
+    die("注入文件里没有 user 字段：请先在 DBeaver 该连接里填好用户名并保存，再发起一次堡垒机会话。")
+
+entries[user] = (f"{user}=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)"
+                 f"(PORT={port}))(CONNECT_DATA=(SERVICE_NAME={service})))")
+TNS.write_text("\n".join(entries.values()) + "\n")
+print(f"✓ {user} → 127.0.0.1:{port} 已写入 ~/.bastion_tns/tnsnames.ora")
+
+# 3. 补建缺失的 DataGrip 数据源（需要 DataGrip 已退出）
+running = subprocess.run(["pgrep", "-f", "DataGrip.app/Contents/MacOS/datagrip"],
+                         capture_output=True).returncode == 0
+if not DS.exists():
+    if not DS.parent.is_dir():
+        die(f"没找到 DataGrip 项目目录: {DS.parent}\n  先在 DataGrip 里打开/创建该项目，或修改脚本里的 DS 路径。")
+    DS.parent.mkdir(parents=True, exist_ok=True)
+    DS.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<project version="4">\n'
+        '  <component name="DataSourceManagerImpl" format="xml" multifile-model="true">\n'
+        '  </component>\n</project>')
+    print(f"✓ 已创建 {DS}")
+xml_text = DS.read_text()
+missing = [u for u in entries if f'name="PRO_{u}"' not in xml_text]
+if missing:
+    if running:
+        print(f"⚠ 新账号 {', '.join(missing)} 缺数据源：退出 DataGrip 后再跑一次 dd 自动补建")
+    else:
+        lt = LOCAL.read_text() if LOCAL.exists() else (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<project version="4">\n'
+            '  <component name="dataSourceStorageLocal" created-in="DB-261.24374.56">\n'
+            '  </component>\n</project>')
+        for u in missing:
+            uid = uuid.uuid5(uuid.NAMESPACE_DNS, f"bastion:{u}")
+            block = (
+                f'    <data-source source="LOCAL" name="PRO_{u}" uuid="{uid}">\n'
+                '      <driver-ref>oracle.19</driver-ref>\n'
+                '      <synchronize>true</synchronize>\n'
+                '      <auto-commit>false</auto-commit>\n'
+                '      <jdbc-driver>oracle.jdbc.OracleDriver</jdbc-driver>\n'
+                f'      <jdbc-url>jdbc:oracle:thin:@{sx.escape(u)}</jdbc-url>\n'
+                '      <working-dir>$ProjectFileDir$</working-dir>\n'
+                '      <driver-properties>\n'
+                f'        <property name="oracle.net.tns_admin" value="{sx.escape(str(TNS_DIR))}" />\n'
+                f'        <property name="user" value="{sx.escape(u)}" />\n'
+                '        <property name="password" value="123456" />\n'
+                '      </driver-properties>\n'
+                '      <keep-alive enable="true" />\n'
+                '    </data-source>\n'
+            )
+            xml_text = xml_text.replace('  </component>', block + '  </component>', 1)
+            entry = (f'    <data-source name="PRO_{u}" uuid="{uid}">\n'
+                     '      <secret-storage>master_key</secret-storage>\n'
+                     f'      <user-name>{sx.escape(u)}</user-name>\n'
+                     '    </data-source>\n')
+            lt = lt.replace('  </component>', entry + '  </component>', 1)
+        DS.write_text(xml_text)
+        LOCAL.write_text(lt)
+        print(f"✓ 已补建数据源: {', '.join('PRO_' + u for u in missing)}")
+
+print("→ DataGrip 直接连 PRO_%s（无需重启）" % user)

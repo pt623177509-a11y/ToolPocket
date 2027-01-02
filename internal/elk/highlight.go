@@ -283,8 +283,17 @@ func highlightBackground(theme gfx.Theme) gfx.Color {
 
 // highlightSpans adds one span per match of the applied search terms in text.
 func highlightSpans(theme gfx.Theme, terms []string, text string, dst []textview.Span) []textview.Span {
+	return highlightSpansForRanges(theme, highlightRanges(text, terms), dst)
+}
+
+// highlightSpansForRanges turns precomputed match ranges into spans for the
+// current theme, so a repaint does not rescan the log message.
+func highlightSpansForRanges(theme gfx.Theme, ranges [][2]int, dst []textview.Span) []textview.Span {
+	if len(ranges) == 0 {
+		return dst
+	}
 	bg := highlightBackground(theme)
-	for _, r := range highlightRanges(text, terms) {
+	for _, r := range ranges {
 		dst = append(dst, textview.Span{
 			From: r[0],
 			To:   r[1],

@@ -96,6 +96,7 @@ type paths struct {
 	toolboxPrefs string
 	settingsPath string
 	elkConfig    string
+	elkCache     string
 	claudeRoot   string
 	codexRoot    string
 	geminiRoot   string
@@ -154,6 +155,7 @@ func defaultPaths() paths {
 		toolboxPrefs: p.ToolboxPrefs,
 		settingsPath: p.SettingsPath,
 		elkConfig:    p.ElkConfig,
+		elkCache:     p.ElkCache,
 		claudeRoot:   p.ClaudeRoot,
 		codexRoot:    p.CodexRoot,
 		geminiRoot:   p.GeminiRoot,
@@ -200,6 +202,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 		},
 		ExtraTabs: []tray.SettingsTab{
 			{Name: "VivaAPI", View: api.SettingsView},
+			{Name: "Ignite", View: ign.SettingsView},
 		},
 		OnSettingsOpen: api.SyncSettings,
 	})
@@ -213,7 +216,7 @@ func newModelWith(p paths, sec store.SecretStore) *model {
 	}, p.historyCache, p.historyPrefs, post, api.Repaint)
 	pd := pdmaner.NewWithPrefs(filepath.Join(p.dataRoot, "pdma-files.json"))
 	box := toolbox.NewWithPrefs(p.toolboxPrefs)
-	elkM := elk.New(p.elkConfig, post)
+	elkM := elk.NewWithCache(p.elkConfig, p.elkCache, post)
 	s := *sh.Settings()
 	tab := s.LastTab
 	if !validTab(tab) {

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# bastion2dbx — 为堡垒机会话确保 DBX 存在以用户名为名的连接
+# 连接固定走 TNS 别名（jdbc:oracle:thin:@<用户名>），TNS_ADMIN=~/.bastion_tns
+# 每次会话只需 bastion2datagrip 更新 tnsnames.ora，DBX 连接不存在时才创建
+import base64
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import urllib.parse
+import uuid
+from pathlib import Path
+
+HOME = Path.home()
+DB = HOME / "Library/Application Support/com.dbx.app/dbx.db"
+TNS_DIR = HOME / ".bastion_tns"
+KEYCHAIN_SERVICE = "com.dbx.app.secret-store.v1"
+KEYCHAIN_ACCOUNT = "local-data-encryption-key"
+PASSWORD = "123456"
+PRO_GROUP_ID = "1bf90a4f-af20-4a0f-8758-60afb09e8ea7"
+
+
+def die(msg):
+    print(f"✗ {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def warn(msg):
+    print(f"⚠ {msg}", file=sys.stderr)
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def b64ud(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def master_key():
+    r = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE,
+         "-a", KEYCHAIN_ACCOUNT, "-w"],
+        capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"无法从 Keychain 读取 DBX 加密密钥 (exit {r.returncode})")
+    return b64ud(r.stdout.strip())
+
+
+def encrypt_secret(cid, key, plain, mk):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    aad = b"dbx-secret-v1\x00" + cid.encode() + b"\x00" + key.encode()
+    ct = AESGCM(mk).encrypt(nonce, plain.encode(), aad)
+    return f"dbxenc1.{b64u(nonce)}.{b64u(ct)}"
+
+
+def build_config(cid, username):
+    return {
+        "id": cid,
+        "name": username,
+        "db_type": "oracle",
+        "driver_profile": "oracle",
+        "driver_label": "Oracle",
+        "url_params": None,
+        "host": "127.0.0.1",
+        "port": 1521,
+        "username": username,
+        "password": "",
+        "database": username,
+        "color": "",
+        "connect_timeout_secs": 10,
+        "query_timeout_secs": 60,
+        "write_timeout_secs": 0,
+        "idle_timeout_secs": 60,
+        "manual_transaction_timeout_secs": 300,
+        "idle_disconnect_secs": 0,
+        "keepalive_interval_secs": 30,
+        "ssl": False,
+        "sysdba": False,
+        "oracle_connection_type": "tns",
+        "oracle_oci_nls_lang": None,
+        "oracle_oci_tns_admin": "",
+        "connection_string": None,
+        "external_config": None,
+        "jdbc_driver_class": None,
+        "jdbc_driver_paths": [],
+        "save_password": True,
+        "production_badge_scope": "database",
+        "database_info": None,
+    }
+
+
+def ensure_many(usernames):
+    if not DB.exists():
+        die(f"没找到 DBX 数据库: {DB}")
+    try:
+        mk = master_key()
+    except Exception as e:
+        die(str(e))
+
+    con = sqlite3.connect(str(DB), timeout=10)
+    con.execute("PRAGMA busy_timeout=10000")
+    try:
+        existing = set()
+        for (cfg_s,) in con.execute("SELECT config_json FROM connections"):
+            try:
+                cfg = json.loads(cfg_s)
+                existing.add(cfg.get("name"))
+            except Exception:
+                pass
+
+        layout_row = con.execute("SELECT layout_json FROM sidebar_layout WHERE id = 1").fetchone()
+        if layout_row:
+            layout = json.loads(layout_row[0])
+        else:
+            layout = {"groups": [], "order": []}
+        groups = layout.setdefault("groups", [])
+        order = layout.setdefault("order", [])
+        pro_id = None
+        for g in groups:
+            if g.get("name") == "PRO":
+                pro_id = g.get("id")
+                break
+        if not pro_id:
+            pro_id = PRO_GROUP_ID
+            groups.append({"id": pro_id, "name": "PRO", "collapsed": False})
+        pro_node = next((n for n in order if n.get("type") == "group" and n.get("id") == pro_id), None)
+        if pro_node is None:
+            pro_node = {"type": "group", "id": pro_id, "children": []}
+            order.append(pro_node)
+        pro_node.setdefault("children", [])
+
+        changed_layout = False
+        for raw in usernames:
+            username = raw.strip()
+            if not username:
+                continue
+            if username in existing:
+                print(f"✓ DBX 连接已存在: {username}")
+                continue
+            cid = str(uuid.uuid4())
+            cfg = build_config(cid, username)
+            con.execute("INSERT INTO connections(id, config_json) VALUES(?, ?)",
+                        (cid, json.dumps(cfg, ensure_ascii=False, separators=(",", ":"))))
+            enc = encrypt_secret(cid, "password", PASSWORD, mk)
+            con.execute("INSERT OR REPLACE INTO connection_secrets(connection_id, key, secret, secret_enc) VALUES(?, ?, '', ?)",
+                        (cid, "password", enc))
+            conn_str = (f"jdbc:oracle:thin:@{urllib.parse.quote(username, safe='')}"
+                        f"?TNS_ADMIN={urllib.parse.quote(str(TNS_DIR), safe='')}")
+            enc_cs = encrypt_secret(cid, "connection_string", conn_str, mk)
+            con.execute("INSERT OR REPLACE INTO connection_secrets(connection_id, key, secret, secret_enc) VALUES(?, ?, '', ?)",
+                        (cid, "connection_string", enc_cs))
+            pro_node["children"].append({"type": "connection", "id": cid})
+            existing.add(username)
+            changed_layout = True
+            print(f"✓ 已创建 DBX 连接: {username} (PRO)")
+
+        if changed_layout and layout_row:
+            con.execute("UPDATE sidebar_layout SET layout_json = ? WHERE id = 1",
+                        (json.dumps(layout, ensure_ascii=False, separators=(",", ":")),))
+        con.commit()
+    finally:
+        con.close()
+
+
+def main():
+    usernames = sys.argv[1:]
+    if not usernames:
+        src = HOME / "Library/DBeaverData/workspace6/General/.dbeaver/data-sources-tns-127.0.0.1.json"
+        try:
+            data = json.loads(src.read_text())
+            c = next(iter((data.get("connections") or {}).values()))
+            user = (c.get("configuration") or {}).get("user")
+            if user:
+                usernames = [user]
+        except Exception:
+            pass
+    if not usernames:
+        die("没有传入用户名，且无法从注入 JSON 读取 user")
+    ensure_many(usernames)
+
+
+if __name__ == "__main__":
+    main()

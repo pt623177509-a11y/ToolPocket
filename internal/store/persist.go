@@ -163,9 +163,9 @@ func walkSecrets(ws *Workspace, fn func(account string, secret bool, value *stri
 		}
 	}
 	for pi := range ws.Projects {
-		mods := ws.Projects[pi].Modules
-		for mi := range mods {
-			mod := &mods[mi]
+		// The quick bench holds requests too, so its secrets are visited the
+		// same way as a module's.
+		for _, mod := range ws.Projects[pi].ModulesWithQuick() {
 			visitAuth("module:"+mod.ID, &mod.Auth)
 			items := mod.Items
 			for ii := range items {

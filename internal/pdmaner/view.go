@@ -72,12 +72,6 @@ func (m *Model) header(t gfx.Theme) {
 		PadSides(6, 10, 6, 12).Gap(4).Children(func() {
 		ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 			ui.Text("Pdma").FontSize(14).Bold().Color(t.Foreground)
-			if ui.TextField(&m.pathInput, "文件路径", ".pdma.json 文件路径").Grow(1).Submitted() {
-				m.openFromInput()
-			}
-			if ui.Button("打开").Primary().Clicked() {
-				m.openFromInput()
-			}
 			if ui.Button("打开文件…").Outline().Clicked() {
 				ui.After(func() { m.pickFile() })
 			}
@@ -144,7 +138,7 @@ func (m *Model) filesPane(t gfx.Theme) {
 			if len(m.fileList) == 0 && !(m.proj != nil && m.path == "") {
 				ui.Column().Pad(8).Gap(4).Children(func() {
 					ui.Text("还没有最近文件").FontSize(11).Muted()
-					ui.Wrap("点顶部「打开文件…」或在路径框输入路径后点「打开」").FontSize(10).Muted()
+					ui.Wrap("点顶部「打开文件…」选择 .pdma.json 文件").FontSize(10).Muted()
 				})
 			}
 		})
@@ -182,6 +176,8 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) 
 	label := "打开文件 " + name
 	if path == "" {
 		label = "当前未保存文件"
+	} else if active {
+		label = "当前文件 " + name
 	}
 	var rowRect gfx.Rect
 	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Radius(skin.Radius(8)).Gap(6).Items(ui.Center).
@@ -189,6 +185,9 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) 
 		n := ui.Text(name).FontSize(13).Grow(1).Basis(0).Ellipsis().Color(fg).Weight(weight)
 		n.DrawOver(uistyle.RevealLabel(t, hit, &rowRect, bg, hoverBg, name, 13, weight, fg))
 	})
+	if path != "" {
+		row = row.Tooltip(path)
+	}
 	row.Draw(func(d *ui.DrawContext) { rowRect = d.Rect })
 	if path != "" {
 		row = row.DragSource(&m.drag).DropTarget(&m.drag, m.canDropFile, m.dropFile)
@@ -212,9 +211,8 @@ func (m *Model) fileRow(t gfx.Theme, path, name string, active bool, order int) 
 			})
 		}
 	}
-	if row.Clicked() && path != "" {
-		m.pathInput = path
-		m.openFromInput()
+	if row.Clicked() && path != "" && !active {
+		m.openPath(path)
 	}
 }
 
@@ -264,7 +262,7 @@ func (m *Model) navPane(t gfx.Theme) {
 				}
 			}
 
-			m.catHeader(t, "diagrams", "关系图", len(m.diagrams), "", nil)
+			m.catHeader(t, "diagrams", "关系图", len(m.diagrams), "新建关系图", func() { m.addDiagram() })
 			if !m.collapsed["diagrams"] {
 				for _, dg := range m.diagrams {
 					dg := dg
@@ -585,6 +583,14 @@ func (m *Model) tabsPane(t gfx.Theme) {
 		})
 		ui.Divider()
 		tab := m.activeTabRef()
+		if tab.Kind == selDiagram {
+			for i := range m.diagrams {
+				if m.diagrams[i].ID == tab.ID {
+					m.diagramDetail(t, m.diagrams[i])
+					return
+				}
+			}
+		}
 		ctxKey := tab.Kind + "|" + tab.ID + "|" + strings.TrimSpace(m.detailFieldQuery) + "|" + strings.TrimSpace(m.fieldQuery)
 		if ctxKey != m.fieldScrollCtx {
 			m.fieldScrollCtx = ctxKey
@@ -619,8 +625,12 @@ func (m *Model) tabsPane(t gfx.Theme) {
 // builders hand it the first field row that matched the field search so the
 // row can be brought into view once the layout has placed it.
 type detailScroll struct {
-	area   *ui.ScrollState
-	rect   gfx.Rect
+	area *ui.ScrollState
+	rect gfx.Rect
+	// target is the matched row measured after this paint returns; the
+	// detailScroll lives for one paint only (see tabsPane).
+
+	// viva:ignore kept-context
 	target *ui.Box
 }
 
@@ -687,13 +697,6 @@ func (m *Model) tabDetail(t gfx.Theme, scroll *detailScroll) {
 	case selDomains:
 		m.domainsDetail(t)
 		return
-	case selDiagram:
-		for i := range m.diagrams {
-			if m.diagrams[i].ID == tab.ID {
-				m.diagramDetail(t, m.diagrams[i])
-				return
-			}
-		}
 	}
 	m.overviewDetail(t)
 }
@@ -1183,19 +1186,6 @@ func (m *Model) fieldListSummary(t gfx.Theme, n int, fields []viewFieldInfo, emp
 			}
 		}
 	})
-}
-
-func (m *Model) diagramDetail(t gfx.Theme, dg diagramInfo) {
-	ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
-		ui.Text(dg.DefName).FontSize(14).Bold().Color(t.Foreground)
-		ui.Text(dg.DefKey).FontSize(12).Muted()
-		ui.Spacer()
-		m.readOnlyBadge(t)
-	})
-	if dg.Comment != "" {
-		ui.Paragraph(dg.Comment, 2).FontSize(12).Muted()
-	}
-	ui.Paragraph(fmt.Sprintf("画布包含 %d 个节点；画布数据保持原样，编辑保存不会丢失。", len(dg.Canvas.Cells)), 2).FontSize(12).Muted()
 }
 
 // deleteArmWindow is how long a delete button waits for the second press

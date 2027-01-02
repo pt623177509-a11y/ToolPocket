@@ -12,18 +12,35 @@ import (
 	"toolpocket/internal/httpclient"
 )
 
-func TestEnvSelectSitsBelowProjectSwitcher(t *testing.T) {
+func TestEnvSelectSitsRightOfInterfaceTabs(t *testing.T) {
 	_, driver := openApp(t)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	project := hitBounds(t, driver, "当前项目")
+	tabs := hitBounds(t, driver, "历史")
 	env := hitBounds(t, driver, "当前环境")
-	if env.Y < project.Y+project.Height-1 {
-		t.Fatalf("environment select should sit below the project switcher: project=%v env=%v", project, env)
+	if env.X < tabs.X+tabs.Width-1 {
+		t.Fatalf("environment select should sit right of the interface tabs: tabs=%v env=%v", tabs, env)
 	}
-	if env.X < project.X-1 || env.X+env.Width > project.X+project.Width+1 {
-		t.Fatalf("environment select should align inside the module column: project=%v env=%v", project, env)
+	if env.Y+env.Height <= tabs.Y+1 || env.Y >= tabs.Y+tabs.Height-1 {
+		t.Fatalf("environment select should share the tab row: tabs=%v env=%v", tabs, env)
+	}
+	found := false
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value != "环境" {
+			continue
+		}
+		found = true
+		cx, cy := label.Bounds.X+label.Bounds.Width/2, label.Bounds.Y+label.Bounds.Height/2
+		if cx < env.X || cx > env.X+env.Width || cy < env.Y || cy > env.Y+env.Height {
+			t.Fatalf("环境 label should sit inside the environment pill: label=%v env=%v", label.Bounds, env)
+		}
+		if label.Bounds.X >= env.X+env.Width/2 {
+			t.Fatalf("环境 label should sit left of the environment name: label=%v env=%v", label.Bounds, env)
+		}
+	}
+	if !found {
+		t.Fatal("side bar should show a 环境 label beside the environment select")
 	}
 }
 

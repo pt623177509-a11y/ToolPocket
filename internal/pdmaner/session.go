@@ -158,12 +158,34 @@ func (m *Model) newColumnResizer(key string) *columnResizer {
 }
 
 type prefsState struct {
-	Files     []string      `json:"files"`
-	LastFile  string        `json:"lastFile,omitempty"`
-	Tabs      []tabRef      `json:"tabs,omitempty"`
-	ActiveTab int           `json:"activeTab,omitempty"`
-	MidWidth  float32       `json:"midWidth,omitempty"`
-	Columns   *columnWidths `json:"columns,omitempty"`
+	Files     []string               `json:"files"`
+	LastFile  string                 `json:"lastFile,omitempty"`
+	Tabs      []tabRef               `json:"tabs,omitempty"`
+	ActiveTab int                    `json:"activeTab,omitempty"`
+	Sessions  map[string]fileSession `json:"sessions,omitempty"`
+	MidWidth  float32                `json:"midWidth,omitempty"`
+	Columns   *columnWidths          `json:"columns,omitempty"`
+}
+
+// fileSession is the open-tab state of one document, kept per file so that
+// switching to another file and back restores the tabs the user left open,
+// pinned tabs included.
+type fileSession struct {
+	Tabs      []tabRef `json:"tabs,omitempty"`
+	ActiveTab int      `json:"activeTab,omitempty"`
+}
+
+// fileKey normalizes a document path to the key its tab session is stored
+// under, so the same file reached by relative or absolute path shares one
+// session.
+func fileKey(path string) string {
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return filepath.Clean(path)
 }
 
 func (m *Model) loadPrefs() {
@@ -183,6 +205,18 @@ func (m *Model) loadPrefs() {
 	data.LastFile = resolved
 	if c {
 		changed = true
+	}
+	if len(data.Sessions) > 0 {
+		sessions := make(map[string]fileSession, len(data.Sessions))
+		for key, sess := range data.Sessions {
+			resolved, c := pathportable.Normalize(key)
+			if c {
+				changed = true
+			}
+			sessions[fileKey(resolved)] = sess
+		}
+		data.Sessions = sessions
+		m.fileSessions = sessions
 	}
 	if changed {
 		writePrefsFile(m.prefsPath, data)
@@ -205,6 +239,13 @@ func writePrefsFile(path string, data prefsState) {
 	}
 	data.Files = pathportable.PortableAll(data.Files)
 	data.LastFile = pathportable.Portable(data.LastFile)
+	if len(data.Sessions) > 0 {
+		portable := make(map[string]fileSession, len(data.Sessions))
+		for key, sess := range data.Sessions {
+			portable[pathportable.Portable(key)] = sess
+		}
+		data.Sessions = portable
+	}
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return
@@ -217,15 +258,68 @@ func (m *Model) persistState() {
 	if m.prefsPath == "" || m.restoring {
 		return
 	}
+	m.stashSession()
 	data := prefsState{
 		Files:     m.fileList,
 		LastFile:  m.path,
 		Tabs:      append([]tabRef(nil), m.tabs...),
 		ActiveTab: m.activeTab,
+		Sessions:  m.fileSessions,
 		MidWidth:  m.midSplit.Pos,
 		Columns:   &m.cols,
 	}
 	writePrefsFile(m.prefsPath, data)
+}
+
+// stashSession remembers the open tabs of the current document so they come
+// back, pinned state included, when the user switches files and returns.
+func (m *Model) stashSession() {
+	if m.proj == nil || m.path == "" {
+		return
+	}
+	key := fileKey(m.path)
+	if key == "" {
+		return
+	}
+	if m.fileSessions == nil {
+		m.fileSessions = map[string]fileSession{}
+	}
+	m.fileSessions[key] = fileSession{
+		Tabs:      append([]tabRef(nil), m.tabs...),
+		ActiveTab: m.activeTab,
+	}
+}
+
+// restoreFileSession reopens the tabs a document had when it was last left.
+func (m *Model) restoreFileSession(path string) {
+	if sess, ok := m.fileSessions[fileKey(path)]; ok {
+		m.applySession(sess)
+	}
+}
+
+// applySession replaces the open tabs with a saved session, dropping tabs
+// whose item no longer exists in the document.
+func (m *Model) applySession(sess fileSession) {
+	if len(sess.Tabs) == 0 {
+		return
+	}
+	tabs := []tabRef{{Kind: selOverview}}
+	for _, tab := range sess.Tabs {
+		if tab.Kind == selOverview {
+			continue
+		}
+		if m.tabExists(tab) {
+			tabs = append(tabs, tab)
+		}
+	}
+	m.tabs = tabs
+	m.activeTab = sess.ActiveTab
+	if m.activeTab < 0 || m.activeTab >= len(m.tabs) {
+		m.activeTab = len(m.tabs) - 1
+	}
+	if m.activeTab < 0 {
+		m.activeTab = 0
+	}
 }
 
 // OnClosed remembers the open document, its tabs and the panel/column widths.
@@ -244,24 +338,9 @@ func (m *Model) restoreSession() {
 	if err := m.openFile(s.LastFile); err != nil {
 		return
 	}
-	if len(s.Tabs) > 0 {
-		tabs := []tabRef{{Kind: selOverview}}
-		for _, tab := range s.Tabs {
-			if tab.Kind == selOverview {
-				continue
-			}
-			if m.tabExists(tab) {
-				tabs = append(tabs, tab)
-			}
-		}
-		m.tabs = tabs
-		m.activeTab = s.ActiveTab
-		if m.activeTab < 0 || m.activeTab >= len(m.tabs) {
-			m.activeTab = len(m.tabs) - 1
-		}
-		if m.activeTab < 0 {
-			m.activeTab = 0
-		}
+	if _, ok := m.fileSessions[fileKey(s.LastFile)]; !ok && len(s.Tabs) > 0 {
+		// Older prefs kept only the last file's tabs beside LastFile.
+		m.applySession(fileSession{Tabs: s.Tabs, ActiveTab: s.ActiveTab})
 	}
 	if s.MidWidth >= 150 && s.MidWidth <= 460 {
 		m.midSplit.Pos = s.MidWidth

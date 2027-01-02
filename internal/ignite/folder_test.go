@@ -252,6 +252,83 @@ func TestFolderDragAndDrop(t *testing.T) {
 	}
 }
 
+func TestFolderSectionBulkButtonsInServicePane(t *testing.T) {
+	m, _ := setupModel(t)
+	m.eng.AddFolder("demo", "后端")
+	m.eng.AddFolder("demo", "空文件夹")
+	m.eng.MoveServiceToFolder("svc-aaa", "后端")
+	m.eng.Runtime("svc-aaa").setStatus(StatusRunning, "")
+	driver := open(t, m)
+
+	for _, name := range []string{"启动组 后端", "停止组 后端", "重启组 后端"} {
+		if !hasHit(driver, name) {
+			t.Fatalf("服务栏文件夹标题右侧缺少 %q", name)
+		}
+	}
+	// 后端里只有运行中的服务：不能再次启动，可以停止，未勾选批量重启时重启禁用。
+	if !hitDisabled(driver, "启动组 后端") || hitDisabled(driver, "停止组 后端") || !hitDisabled(driver, "重启组 后端") {
+		t.Fatal("文件夹批量按钮的禁用状态应与文件夹内服务状态一致")
+	}
+	for _, action := range []string{"启动组 ", "停止组 ", "重启组 "} {
+		if !hitDisabled(driver, action+"空文件夹") {
+			t.Fatalf("空文件夹的 %q 应禁用", action)
+		}
+	}
+	// 未放入文件夹的根分组不显示文件夹批量按钮。
+	for _, action := range []string{"启动组 ", "停止组 ", "重启组 "} {
+		if hasHit(driver, action+rootFolderTitle) {
+			t.Fatalf("根分组不应显示 %q", action)
+		}
+	}
+	// 按钮位于文件夹标题文字右侧，尺寸保持 24×24。
+	titleRight := float32(0)
+	for _, label := range driver.Snapshot().Labels {
+		if label.Value == "后端" {
+			titleRight = label.Bounds.Right()
+		}
+	}
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.IsLabel || (hit.Label != "启动组 后端" && hit.Label != "停止组 后端" && hit.Label != "重启组 后端") {
+			continue
+		}
+		if hit.Bounds.X < titleRight || hit.Bounds.Width != 24 || hit.Bounds.Height != 24 {
+			t.Fatalf("%q 应在文件夹标题右侧且为 24×24：%+v", hit.Label, hit.Bounds)
+		}
+	}
+
+	// 编译中的服务点停止会取消当前启动任务，以此验证按钮已接上文件夹操作。
+	rt := m.eng.Runtime("svc-aaa")
+	cancelled := false
+	rt.mu.Lock()
+	rt.status = StatusCompiling
+	rt.cancel = func() { cancelled = true }
+	rt.mu.Unlock()
+	m.eng.invalidate()
+	_ = driver.Advance(20 * 1e6)
+	if hitDisabled(driver, "停止组 后端") {
+		t.Fatal("编译中的服务应可以停止")
+	}
+	click(t, driver, "停止组 后端")
+	if !cancelled {
+		t.Fatal("点击文件夹停止按钮应调用文件夹停止操作")
+	}
+	rt.mu.Lock()
+	rt.status = StatusStopped
+	rt.cancel = nil
+	rt.mu.Unlock()
+	m.eng.invalidate()
+	_ = driver.Advance(20 * 1e6)
+	if hitDisabled(driver, "启动组 后端") || !hitDisabled(driver, "停止组 后端") {
+		t.Fatal("服务停止后启动应可用、停止应禁用")
+	}
+
+	// 进入文件夹视图后分组按钮收起，只保留工具栏的启动组/停止组/重启组。
+	click(t, driver, "选择文件夹 后端")
+	if hasHit(driver, "启动组 后端") || !hasHit(driver, "启动组") {
+		t.Fatal("文件夹视图应仅显示工具栏的组操作按钮")
+	}
+}
+
 func TestFolderRestartTargets(t *testing.T) {
 	m, _ := setupModel(t)
 	m.eng.AddFolder("demo", "应用")

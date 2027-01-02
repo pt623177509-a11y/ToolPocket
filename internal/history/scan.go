@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -67,9 +66,8 @@ type scanJob struct {
 }
 
 type scanOut struct {
-	meta   SessionMeta
-	ce     cacheEntry
-	search searchCacheEntry
+	meta SessionMeta
+	ce   cacheEntry
 }
 
 // Scan reads every project directory under a Claude Code root and returns the
@@ -81,14 +79,95 @@ func Scan(root, cachePath string) ([]Project, *indexCache, error) {
 
 // ScanSources reads every configured tool's history folder and returns the
 // merged, per-project session list. Sessions carry their Agent so the UI can
-// tag and filter them.
+// tag and filter them. Only session metadata is read here; the searchable
+// message text is built lazily when the user searches (see attachSearchCache).
 func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, error) {
 	cache := loadIndexCache(cachePath)
-	search, searchLoaded := loadSearchCache(cachePath)
-	var searchDirty atomic.Bool
+	jobs, firstErr := collectJobs(sources)
+	threadNames := map[string]map[string]string{}
+	for _, src := range sources {
+		if src.Agent != AgentCodex || src.IndexPath == "" {
+			continue
+		}
+		if names := loadCodexThreadNames(src.IndexPath); len(names) > 0 {
+			threadNames[src.Agent] = names
+		}
+	}
+	results := make([]scanOut, len(jobs))
+	var mu sync.Mutex
+	next := 0
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				if next >= len(jobs) {
+					mu.Unlock()
+					return
+				}
+				i := next
+				next++
+				mu.Unlock()
+				j := jobs[i]
+				if out, ok := scanOne(j, cache, threadNames[j.agent]); ok {
+					results[i] = out
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	newCache := &indexCache{Version: indexCacheVersion, Entries: make(map[string]cacheEntry, len(jobs))}
+	for i, j := range jobs {
+		if results[i].meta.Path == "" {
+			continue
+		}
+		newCache.Entries[j.path] = results[i].ce
+	}
+	saveIndexCache(cachePath, newCache)
+	return buildProjects(jobs, results), newCache, firstErr
+}
+
+// ScanCached builds the project list from the saved index cache alone,
+// without parsing any session file, so the page can show the previous list at
+// once while ScanSources refreshes it in the background. Sessions whose file
+// changed since the cache was written are left out until the refresh finishes.
+func ScanCached(sources []Source, cachePath string) []Project {
+	cache := loadIndexCache(cachePath)
+	if len(cache.Entries) == 0 {
+		return nil
+	}
+	jobs, _ := collectJobs(sources)
+	results := make([]scanOut, len(jobs))
+	for i, j := range jobs {
+		ce, ok := cache.Entries[j.path]
+		if !ok || ce.Meta.Path == "" || ce.Meta.Agent != j.agent {
+			continue
+		}
+		st, err := os.Stat(j.path)
+		if err != nil || ce.Size != st.Size() || ce.ModTime != st.ModTime().UnixNano() {
+			continue
+		}
+		meta := ce.Meta
+		meta.Path = j.path
+		results[i] = scanOut{meta: meta, ce: ce}
+	}
+	return buildProjects(jobs, results)
+}
+
+// collectJobs lists every session file of the configured sources.
+func collectJobs(sources []Source) ([]scanJob, error) {
 	var jobs []scanJob
 	var firstErr error
-	threadNames := map[string]map[string]string{}
 	for _, src := range sources {
 		if src.Root == "" {
 			continue
@@ -122,11 +201,6 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 				}
 			}
 		case AgentCodex:
-			if src.IndexPath != "" {
-				if names := loadCodexThreadNames(src.IndexPath); len(names) > 0 {
-					threadNames[src.Agent] = names
-				}
-			}
 			_ = filepath.WalkDir(src.Root, func(path string, d os.DirEntry, err error) error {
 				if err != nil {
 					return nil
@@ -179,41 +253,12 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 			}
 		}
 	}
-	results := make([]scanOut, len(jobs))
-	var mu sync.Mutex
-	next := 0
-	workers := runtime.NumCPU()
-	if workers > 8 {
-		workers = 8
-	}
-	if workers < 1 {
-		workers = 1
-	}
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				mu.Lock()
-				if next >= len(jobs) {
-					mu.Unlock()
-					return
-				}
-				i := next
-				next++
-				mu.Unlock()
-				j := jobs[i]
-				out, ok := scanOne(j, cache, search, threadNames[j.agent], &searchDirty)
-				if ok {
-					results[i] = out
-				}
-			}
-		}()
-	}
-	wg.Wait()
+	return jobs, firstErr
+}
 
-	newCache := &indexCache{Version: indexCacheVersion, Entries: make(map[string]cacheEntry, len(jobs))}
+// buildProjects groups parsed session metadata into projects by working
+// directory, dropping stale duplicate Codex copies.
+func buildProjects(jobs []scanJob, results []scanOut) []Project {
 	// 同一个 Codex 会话可能有多个日志，保留内容更新的副本。
 	codexSessions := make(map[string]int)
 	for i, out := range results {
@@ -228,23 +273,16 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 	// Group sessions by their real working directory, so one project holds
 	// Claude Code, Codex, Gemini, ... sessions from that same folder.
 	byProject := map[string][]SessionMeta{}
-	newSearch := &searchCache{Version: searchCacheVersion, Entries: make(map[string]searchCacheEntry, len(jobs))}
 	for i, j := range jobs {
 		out := results[i]
 		if out.meta.Path == "" {
 			continue
 		}
-		newCache.Entries[j.path] = out.ce
-		newSearch.Entries[j.path] = out.search
 		if out.meta.Agent == AgentCodex && codexSessions[out.meta.ID] != i {
 			continue
 		}
 		key := projectKey(&out.meta, j.project)
 		byProject[key] = append(byProject[key], out.meta)
-	}
-	saveIndexCache(cachePath, newCache)
-	if searchDirty.Load() || !searchLoaded || len(newSearch.Entries) != len(search.Entries) {
-		saveSearchCache(cachePath, newSearch)
 	}
 
 	var projects []Project
@@ -286,7 +324,7 @@ func ScanSources(sources []Source, cachePath string) ([]Project, *indexCache, er
 	sort.Slice(projects, func(i, j int) bool {
 		return latestOf(projects[i]).After(latestOf(projects[j]))
 	})
-	return projects, newCache, nil
+	return projects
 }
 
 func newerCodexSession(a, b SessionMeta) bool {
@@ -362,7 +400,7 @@ func decodeProjectDir(dir string) string {
 	return dir
 }
 
-func scanOne(j scanJob, cache *indexCache, search *searchCache, threadNames map[string]string, searchDirty *atomic.Bool) (scanOut, bool) {
+func scanOne(j scanJob, cache *indexCache, threadNames map[string]string) (scanOut, bool) {
 	st, err := os.Stat(j.path)
 	if err != nil {
 		return scanOut{}, false
@@ -397,19 +435,7 @@ func scanOne(j scanJob, cache *indexCache, search *searchCache, threadNames map[
 		}
 		ce = cacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Meta: meta}
 	}
-	var msgs []SearchMessage
-	if se, ok := search.Entries[j.path]; ok && se.Size == st.Size() && se.ModTime == st.ModTime().UnixNano() {
-		msgs = se.Messages
-	} else {
-		msgs = extractSearchMessages(j.agent, j.path)
-		searchDirty.Store(true)
-	}
-	meta.search = newSessionSearch(msgs)
-	return scanOut{
-		meta:   meta,
-		ce:     ce,
-		search: searchCacheEntry{Size: st.Size(), ModTime: st.ModTime().UnixNano(), Messages: msgs},
-	}, true
+	return scanOut{meta: meta, ce: ce}, true
 }
 
 type indexMessage struct {

@@ -90,7 +90,7 @@ type Project struct {
 	ViewGroups       json.RawMessage `json:"viewGroups,omitempty"`
 	DataTypeMapping  json.RawMessage `json:"dataTypeMapping"`
 	Domains          []*Domain       `json:"domains"`
-	Diagrams         json.RawMessage `json:"diagrams"`
+	Diagrams         []*diagramInfo  `json:"diagrams"`
 	StandardFields   json.RawMessage `json:"standardFields,omitempty"`
 	DbConn           json.RawMessage `json:"dbConn,omitempty"`
 	LogicEntities    json.RawMessage `json:"logicEntities,omitempty"`

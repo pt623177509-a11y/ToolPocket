@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -97,6 +98,9 @@ type dragItem struct {
 // listSnapshot is the results list saved while the around view is shown.
 type listSnapshot struct {
 	hits        []Hit
+	hitMessages []string
+	hitTimes    []string
+	hitRanges   [][][2]int
 	rowViews    []textview.View
 	total       int64
 	relation    string
@@ -110,14 +114,18 @@ type listSnapshot struct {
 // query and the results; all network calls run off the window thread and
 // deliver their outcome back through post.
 type Model struct {
-	cfgPath string
-	post    func(func())
+	cfgPath   string
+	cachePath string
+	post      func(func())
 
-	cfg    Config
-	client *Client
-
-	// loaded guards Activate, which runs once.
-	loaded bool
+	cfg          Config
+	client       *Client
+	viewCache    *viewCacheFile
+	connCacheKey string
+	detailMemo   map[string]DataViewDetail
+	rawDetails   map[string]rawViewDetail
+	freshDetails map[string]bool
+	loaded       bool
 
 	activeConn string // connection name bound to the header dropdown
 	connected  string // connection the current client belongs to
@@ -143,6 +151,9 @@ type Model struct {
 	editFilter int // 正在编辑的过滤条件序号；-1 表示新增
 
 	hits        []Hit
+	hitMessages []string
+	hitTimes    []string
+	hitRanges   [][][2]int
 	total       int64
 	relation    string
 	took        int
@@ -154,6 +165,7 @@ type Model struct {
 	pageSize    int
 	detailText  textview.View
 	rowViews    []textview.View
+	hitList     ui.ListState
 
 	// highlightTerms are the words of the applied search (query text and
 	// enabled filters), highlighted in the result rows and the detail pane.
@@ -223,15 +235,27 @@ type Model struct {
 // New loads the config at cfgPath (iCloud ToolPocket/elk.json) and creates
 // the model. post delivers background results to the window thread.
 func New(cfgPath string, post func(func())) *Model {
+	return NewWithCache(cfgPath, "", post)
+}
+
+// NewWithCache is New with a local metadata cache file that lets the page
+// show the last view list and start searching at once while Kibana is
+// queried in the background.
+func NewWithCache(cfgPath, cachePath string, post func(func())) *Model {
 	m := &Model{
 		cfgPath:     cfgPath,
+		cachePath:   cachePath,
 		post:        post,
 		pageSize:    pageSize,
 		selectedHit: -1,
 		draftOp:     "contains",
 		editFilter:  -1,
 	}
+	if cachePath != "" {
+		m.viewCache = loadViewCache(cachePath)
+	}
 	m.cfg, _ = LoadConfig(cfgPath)
+	m.hitList.NoTypeahead = true
 	m.activeConn = m.cfg.ActiveConnection
 	m.connected = m.cfg.ActiveConnection
 	if conn := m.cfg.ActiveConn(); conn.URL != "" {
@@ -304,7 +328,12 @@ func (m *Model) connectActive() {
 	m.clearAround()
 	m.views = nil
 	m.detail = DataViewDetail{}
+	m.rawDetails = nil
+	m.freshDetails = nil
 	m.hits = nil
+	m.hitMessages = nil
+	m.hitTimes = nil
+	m.hitRanges = nil
 	m.rowViews = nil
 	m.detailText.Selection.Clear()
 	m.total = 0
@@ -333,6 +362,7 @@ func (m *Model) connectActive() {
 		return
 	}
 	conn.Password = password
+	m.connCacheKey = cacheKeyForConn(conn)
 	m.client = NewClient(conn)
 	m.loadViews()
 }
@@ -404,9 +434,34 @@ func (m *Model) loadViews() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.viewsCancel = cancel
 	client := m.client
+	// Show the saved view list at once and start the view's search with the
+	// cached field metadata while Kibana answers in the background.
+	restoredID := ""
+	if len(m.views) == 0 {
+		if cached := m.cachedViews(m.connCacheKey); len(cached) > 0 {
+			m.views = cached
+			restoredID = m.defaultViewID()
+			if restoredID != "" {
+				m.selectView(restoredID)
+			}
+		}
+	}
 	go func() {
-		ver, _ := client.Status(ctx)
-		views, err := client.DataViews(ctx)
+		var ver string
+		var views []DataView
+		var rawDetails map[string]rawViewDetail
+		var viewsErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ver, _ = client.Status(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			views, rawDetails, viewsErr = client.dataViewsWithDetails(ctx)
+		}()
+		wg.Wait()
 		m.deliver(func() {
 			if seq != m.viewsSeq {
 				return
@@ -415,22 +470,67 @@ func (m *Model) loadViews() {
 			if ver != "" {
 				m.version = ver
 			}
-			if err != nil {
-				m.viewsErr = err.Error()
-				m.connErr = err.Error()
+			if viewsErr != nil {
+				m.connErr = viewsErr.Error()
+				if len(m.views) == 0 {
+					m.viewsErr = viewsErr.Error()
+				}
 				return
 			}
 			m.connErr = ""
 			m.views = views
+			m.rawDetails = rawDetails
+			m.cacheViews(views)
+			if restoredID != "" && m.hasView(views, restoredID) {
+				m.syncDetailTitle(views)
+				return
+			}
 			m.pickDefaultView()
 		})
 	}()
 }
 
-func (m *Model) pickDefaultView() {
-	if len(m.views) == 0 {
-		m.viewsErr = "当前空间没有数据视图"
+func (m *Model) hasView(views []DataView, id string) bool {
+	for _, v := range views {
+		if v.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) viewByID(id string) (DataView, bool) {
+	for _, v := range m.views {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return DataView{}, false
+}
+
+// syncDetailTitle updates the current view's index name when Kibana renamed
+// the view since the cached detail was saved.
+func (m *Model) syncDetailTitle(views []DataView) {
+	if m.detail.ID == "" || m.detail.Title == "" {
 		return
+	}
+	for _, v := range views {
+		if v.ID != m.detail.ID || v.Title == "" || v.Title == m.detail.Title {
+			continue
+		}
+		m.detail.Title = v.Title
+		if d, ok := m.cachedDetail(m.detail.ID); ok {
+			d.Title = v.Title
+			m.cacheDetail(d)
+		}
+		m.search(0)
+		return
+	}
+}
+
+func (m *Model) defaultViewID() string {
+	if len(m.views) == 0 {
+		return ""
 	}
 	want := m.cfg.DefaultDataView
 	chosen := ""
@@ -462,7 +562,15 @@ func (m *Model) pickDefaultView() {
 			}
 		}
 	}
-	m.selectView(chosen)
+	return chosen
+}
+
+func (m *Model) pickDefaultView() {
+	if len(m.views) == 0 {
+		m.viewsErr = "当前空间没有数据视图"
+		return
+	}
+	m.selectView(m.defaultViewID())
 }
 
 // SelectView switches the data view, loads its fields and searches.
@@ -478,8 +586,33 @@ func (m *Model) selectView(id string) {
 		m.search(0)
 		return
 	}
+	if detail, ok := m.cachedDetail(id); ok {
+		if v, ok := m.viewByID(id); ok && v.Title != "" {
+			detail.Title = v.Title
+		}
+		m.detail = detail
+		m.fieldsLoad = false
+		m.fieldsErr = ""
+		m.CancelEditFilter()
+		m.selectedHit = -1
+		if !m.hasCachedDetail(id) {
+			m.cacheDetail(detail)
+		}
+		m.search(0)
+		if !m.freshDetails[m.connCacheKey+"\x00"+id] {
+			m.fetchFields(id, true)
+		}
+		return
+	}
 	m.fieldsLoad = true
 	m.fieldsErr = ""
+	m.fetchFields(id, false)
+}
+
+// fetchFields loads a data view's field metadata. With cachedShow the page
+// already searched using saved metadata, so the refresh updates the detail
+// quietly and only searches again if the index or time field changed.
+func (m *Model) fetchFields(id string, cachedShow bool) {
 	m.fieldsSeq++
 	seq := m.fieldsSeq
 	if m.fieldsCancel != nil {
@@ -494,9 +627,26 @@ func (m *Model) selectView(id string) {
 			if seq != m.fieldsSeq {
 				return
 			}
-			m.fieldsLoad = false
+			if !cachedShow {
+				m.fieldsLoad = false
+			}
 			if err != nil {
-				m.fieldsErr = err.Error()
+				if !cachedShow {
+					m.fieldsErr = err.Error()
+				}
+				return
+			}
+			m.cacheDetail(detail)
+			m.markFreshDetail(detail.ID)
+			if cachedShow {
+				if m.detail.ID != id {
+					return
+				}
+				prevTitle, prevTime := m.detail.Title, m.detail.TimeField
+				m.detail = detail
+				if detail.Title != prevTitle || detail.TimeField != prevTime {
+					m.search(0)
+				}
 				return
 			}
 			m.detail = detail
@@ -546,6 +696,11 @@ func (m *Model) search(page int) {
 	terms := extractHighlightTerms(req.QueryText, req.Filters)
 	go func() {
 		res, err := client.Search(ctx, req)
+		var msgs, times []string
+		var ranges [][][2]int
+		if err == nil {
+			msgs, times, ranges = deriveHits(res.Hits, terms)
+		}
 		m.deliver(func() {
 			if seq != m.searchSeq {
 				return
@@ -555,18 +710,26 @@ func (m *Model) search(page int) {
 			if err != nil {
 				m.searchErr = err.Error()
 				m.hits = nil
+				m.hitMessages = nil
+				m.hitTimes = nil
+				m.hitRanges = nil
 				m.rowViews = nil
 				m.total = 0
 				m.selectedHit = -1
 				return
 			}
 			m.hits = res.Hits
+			m.hitMessages = msgs
+			m.hitTimes = times
+			m.hitRanges = ranges
 			m.total = res.Total
 			m.relation = res.Relation
 			m.took = res.Took
 			m.selectedHit = -1
 			m.rowViews = make([]textview.View, len(res.Hits))
 			m.highlightTerms = terms
+			m.hitList.Select(-1)
+			m.hitList.ScrollTo(0, ui.ListStart)
 		})
 	}()
 }
@@ -834,12 +997,14 @@ func (m *Model) SaveSettings() {
 func (m *Model) SelectHit(i int) {
 	if i < 0 || i >= len(m.hits) {
 		m.selectedHit = -1
+		m.hitList.Select(-1)
 		return
 	}
 	if m.selectedHit != i {
 		m.detailText.Selection.Clear()
 	}
 	m.selectedHit = i
+	m.hitList.Select(i)
 }
 
 // SelectDetailAll selects everything in the open detail pane (as Cmd/Ctrl+A
@@ -853,18 +1018,41 @@ func (m *Model) SelectDetailAll() string {
 }
 
 // SelectRowTextAll selects everything in row i's message cell (as Cmd/Ctrl+A
-// does) and returns the selected text.
+// does) and returns the selected text. A row that is scrolled out of view has
+// no live text view, so its full message is returned instead.
 func (m *Model) SelectRowTextAll(i int) string {
-	if i < 0 || i >= len(m.rowViews) {
+	if i < 0 || i >= len(m.hits) {
 		return ""
 	}
-	m.rowViews[i].SelectAll()
-	return m.rowViews[i].Text()
+	if i < len(m.rowViews) {
+		m.rowViews[i].SelectAll()
+		if text := m.rowViews[i].Text(); text != "" {
+			return text
+		}
+	}
+	if i < len(m.hitMessages) {
+		return m.hitMessages[i]
+	}
+	return ""
 }
 
 // RowMessage returns the single-line message of hit i as shown in the table.
 func rowMessage(h Hit) string {
 	return strings.Join(strings.Fields(hitMessage(h)), " ")
+}
+
+// deriveHits precomputes the values every paint of the result table needs:
+// the normalized row message, the formatted time and the highlight ranges.
+func deriveHits(hits []Hit, terms []string) (msgs, times []string, ranges [][][2]int) {
+	msgs = make([]string, len(hits))
+	times = make([]string, len(hits))
+	ranges = make([][][2]int, len(hits))
+	for i, h := range hits {
+		msgs[i] = rowMessage(h)
+		times[i] = hitTime(h.Timestamp)
+		ranges[i] = highlightRanges(msgs[i], terms)
+	}
+	return msgs, times, ranges
 }
 
 // OpenAround 以选中的日志为锚点；退出时恢复进入前的列表。
@@ -875,6 +1063,9 @@ func (m *Model) OpenAround(n int) {
 	if !m.aroundMode {
 		m.aroundSaved = listSnapshot{
 			hits:        m.hits,
+			hitMessages: m.hitMessages,
+			hitTimes:    m.hitTimes,
+			hitRanges:   m.hitRanges,
 			rowViews:    m.rowViews,
 			total:       m.total,
 			relation:    m.relation,
@@ -931,8 +1122,14 @@ func (m *Model) fetchAround() {
 	m.aroundCancel = cancel
 	client := m.client
 	index, timeField, target := m.detail.Title, m.detail.TimeField, m.aroundTarget
+	terms := append([]string(nil), m.highlightTerms...)
 	go func() {
 		res, center, err := client.searchAround(ctx, index, timeField, target, n)
+		var msgs, times []string
+		var ranges [][][2]int
+		if err == nil {
+			msgs, times, ranges = deriveHits(res.Hits, terms)
+		}
 		m.deliver(func() {
 			if seq != m.aroundSeq {
 				return
@@ -945,8 +1142,12 @@ func (m *Model) fetchAround() {
 			// Replace the table with the surrounding window.
 			m.aroundMode = true
 			m.hits = res.Hits
+			m.hitMessages = msgs
+			m.hitTimes = times
+			m.hitRanges = ranges
 			m.rowViews = make([]textview.View, len(res.Hits))
 			m.selectedHit = -1
+			m.hitList.Select(-1)
 			m.searchErr = ""
 			m.took = res.Took
 			m.aroundCenter = center
@@ -970,6 +1171,9 @@ func (m *Model) clearAround() {
 	if m.aroundMode {
 		s := m.aroundSaved
 		m.hits = s.hits
+		m.hitMessages = s.hitMessages
+		m.hitTimes = s.hitTimes
+		m.hitRanges = s.hitRanges
 		m.rowViews = s.rowViews
 		m.total = s.total
 		m.relation = s.relation
@@ -977,6 +1181,7 @@ func (m *Model) clearAround() {
 		m.page = s.page
 		m.selectedHit = s.selectedHit
 		m.searchErr = s.searchErr
+		m.hitList.Select(-1)
 	}
 	m.aroundMode = false
 	m.aroundSaved = listSnapshot{}

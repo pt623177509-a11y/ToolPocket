@@ -53,8 +53,7 @@ func (m *model) moduleBar(theme gfx.Theme) {
 				m.locateActiveRequest()
 			}
 		})
-		// Workspace card: project and environment share one calm surface so
-		// the top of the column reads as two blocks instead of four stacked ones.
+		// Workspace card: the project switcher at the top of the column.
 		ui.Row().FillWidth().PadSides(0, 10, 8, 10).Children(func() {
 			ui.Column().FillWidth().Pad(3).Gap(2).Radius(skin.Radius(10)).Border(1, theme.Border).
 				Background(theme.Muted.WithAlpha(0.28)).Children(func() {
@@ -73,8 +72,11 @@ func (m *model) moduleBar(theme gfx.Theme) {
 					m.projectMenuOpen = !m.projectMenuOpen
 				}
 				m.projectMenu(theme, btn)
-				m.envSelector(theme)
 			})
+		})
+		// 快捷调用：项目级的临时接口工作台，入口在模块区最上面。
+		ui.Row().FillWidth().PadSides(0, 10, 6, 10).Children(func() {
+			m.quickBenchEntry(theme)
 		})
 		// Search across every interface of all modules in the project.
 		ui.Row().FillWidth().PadSides(0, 10, 8, 10).Children(func() {
@@ -201,6 +203,102 @@ func (m *model) moduleBar(theme gfx.Theme) {
 	})
 }
 
+// quickBenchEntry is the 快捷调用 row at the top of the module bar: the
+// project's scratch bench, where requests are saved until they are moved into
+// a module.
+func (m *model) quickBenchEntry(theme gfx.Theme) {
+	proj := m.ws.ActiveProject()
+	if proj == nil {
+		return
+	}
+	quickID := ""
+	requestCount := 0
+	if q := proj.Quick; q != nil {
+		quickID = q.ID
+		for i := range q.Items {
+			if q.Items[i].Kind == store.KindRequest && !m.isQuickDraft(q.Items[i].ID) {
+				requestCount++
+			}
+		}
+	}
+	selected := quickID != "" && m.ws.ActiveModuleID == quickID
+	bg := theme.Muted.WithAlpha(0.35)
+	hoverBg := theme.Hover
+	fg := theme.Foreground
+	if selected {
+		bg = m.accentSoft(0.14)
+		hoverBg = m.accentSoft(0.2)
+		fg = m.accentText()
+	}
+	row := ui.Row().FillWidth().Height(32).PadSides(2, 8, 2, 8).Radius(skin.Radius(8)).Gap(7).Items(ui.Center).
+		Background(bg).Hover(ui.Look{}.Background(hoverBg))
+	if selected {
+		row = row.Border(1, m.accentSoft(0.3))
+	}
+	row = row.Hit(ui.ID(), "快捷调用").
+		Tooltip("快捷调用：临时保存接口，右键可移到模块成为正式接口").Children(func() {
+		ui.Text("⚡").FontSize(12).Color(fg).Shrink(0)
+		text := ui.Text(store.QuickModuleName).FontSize(12).Color(fg).Grow(1).Ellipsis()
+		if selected {
+			text = text.Weight(600)
+		}
+		_ = text
+		if requestCount > 0 {
+			ui.Row().PadSides(1, 6, 1, 6).Radius(skin.Radius(8)).Background(m.accentSoft(0.14)).Children(func() {
+				ui.Text(fmt.Sprintf("%d", requestCount)).FontSize(9).Bold().Color(m.accentText())
+			})
+		}
+	})
+	if row.Clicked() {
+		m.openQuickBench()
+	}
+}
+
+// openQuickBench switches the interface panel to the project's quick bench,
+// creating it on first use, then opens a fresh blank request page. The blank
+// request is a draft: it joins the bench (and the workspace file) only once the
+// user edits it; leaving it untouched drops it.
+func (m *model) openQuickBench() {
+	proj := m.ws.ActiveProject()
+	if proj == nil {
+		return
+	}
+	// An untouched earlier draft never becomes a bench request.
+	m.dropQuickDraft()
+	q := proj.EnsureQuickModule()
+	m.ws.ActiveModuleID = q.ID
+	m.selectedFolder = ""
+	m.editingFolderID = ""
+	m.ifaceSearch = ""
+	if it := m.ws.AddRequest(q.ID, "", quickDraftName(q)); it != nil {
+		reqID := it.ID
+		m.quickDraftID = reqID
+		m.quickDraftBase = itemSnapshot(m.ws.FindRequest(reqID))
+		m.openRequest(reqID)
+		return
+	}
+	m.persist()
+}
+
+// quickDraftName picks a readable name for a blank bench request that does
+// not collide with the requests already on the bench.
+func quickDraftName(mod *store.Module) string {
+	used := make(map[string]bool, len(mod.Items))
+	for i := range mod.Items {
+		used[mod.Items[i].Name] = true
+	}
+	const base = "未命名接口"
+	if !used[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		name := fmt.Sprintf("%s %d", base, n)
+		if !used[name] {
+			return name
+		}
+	}
+}
+
 // moduleSearchResult is one interface matched by the module bar search.
 type moduleSearchResult struct {
 	module *store.Module
@@ -220,11 +318,10 @@ func (m *model) searchModuleRequests(query string) []moduleSearchResult {
 		return nil
 	}
 	var out []moduleSearchResult
-	for mi := range proj.Modules {
-		mod := &proj.Modules[mi]
+	for _, mod := range proj.ModulesWithQuick() {
 		for i := range mod.Items {
 			it := &mod.Items[i]
-			if it.Kind != store.KindRequest || it.Request == nil {
+			if it.Kind != store.KindRequest || it.Request == nil || m.isQuickDraft(it.ID) {
 				continue
 			}
 			path := moduleFolderPath(mod, it)
@@ -310,13 +407,8 @@ func (m *model) jumpToModuleRequest(itemID string) {
 	if mod == nil || target == nil || target.Kind != store.KindRequest {
 		return
 	}
-	for pi := range m.ws.Projects {
-		for mi := range m.ws.Projects[pi].Modules {
-			if m.ws.Projects[pi].Modules[mi].ID == mod.ID {
-				m.ws.ActiveProjectID = m.ws.Projects[pi].ID
-				break
-			}
-		}
+	if proj := m.ws.ProjectOfModule(mod.ID); proj != nil {
+		m.ws.ActiveProjectID = proj.ID
 	}
 	m.ws.ActiveModuleID = mod.ID
 	m.selectedFolder = ""
@@ -347,6 +439,8 @@ func (m *model) sidebar(theme gfx.Theme) {
 			if m.sideTab != sideTabBefore {
 				m.persist()
 			}
+			ui.Spacer()
+			m.envSelector(theme)
 		})
 		if m.sideTab == "历史" {
 			m.historyPanel(theme)
@@ -356,19 +450,34 @@ func (m *model) sidebar(theme gfx.Theme) {
 	})
 }
 
-// envSelector declares the environment row inside the module bar's
-// workspace card: a compact custom menu that matches the project row.
+// envSelector declares the environment switcher at the right of the interface
+// panel's tab strip: a pill that stands out from the tabs, tinted with the
+// accent color while an environment is active.
 func (m *model) envSelector(theme gfx.Theme) ui.Box {
 	label := "（无环境）"
+	active := false
 	if env := m.ws.ActiveEnvironment(); env != nil {
 		label = env.Name
+		active = true
 	}
-	btn := ui.ButtonBase("当前环境").Height(32).FillWidth().Radius(skin.Radius(7)).PadSides(4, 6, 4, 6).Gap(6).
-		Transition().Hover(ui.Look{}.Background(theme.Hover)).Focus(ui.Look{}.Ring(2, theme.Ring)).
+	bg := theme.Muted.WithAlpha(0.5)
+	border := theme.Border
+	fg := theme.MutedForeground
+	hoverBg := theme.Hover
+	if active {
+		bg = m.accentSoft(0.16)
+		border = m.accentSoft(0.4)
+		fg = m.accentText()
+		hoverBg = m.accentSoft(0.26)
+	}
+	btn := ui.ButtonBase("当前环境").Height(32).MaxWidth(200).Radius(skin.Radius(9)).PadSides(4, 10, 4, 10).Gap(6).
+		Background(bg).Border(1, border).
+		Transition().Hover(ui.Look{}.Background(hoverBg)).Focus(ui.Look{}.Ring(2, theme.Ring)).
 		Tooltip("切换当前环境或打开环境管理器").Children(func() {
-		ui.Text("环境").FontSize(10).Color(theme.MutedForeground).Shrink(0)
-		ui.Text(label).FontSize(12).Bold().Grow(1).Ellipsis()
-		ui.Text("▾").FontSize(10).Color(theme.MutedForeground).Shrink(0)
+		ui.Text("环境").FontSize(11).Color(fg).Opacity(0.75).Shrink(0)
+		ui.Row().Size(6, 6).Radius(3).Background(fg).Shrink(0)
+		ui.Text(label).FontSize(12).Bold().Color(fg).Grow(1).Ellipsis()
+		ui.Text("▾").FontSize(10).Color(fg).Shrink(0)
 	})
 	if btn.Clicked() {
 		m.envMenuOpen = !m.envMenuOpen
@@ -397,8 +506,31 @@ func (m *model) envSelector(theme gfx.Theme) ui.Box {
 	return btn
 }
 
+// onQuickBench reports whether the interface panel is showing the project's
+// quick bench.
+func (m *model) onQuickBench() bool {
+	return m.ws.IsQuickModule(m.ws.ActiveModuleID)
+}
+
+// quickBenchBanner tells the user that the list below is the scratch bench:
+// requests live here until they are moved into a module.
+func (m *model) quickBenchBanner(theme gfx.Theme) {
+	ui.Column().FillWidth().PadSides(0, 10, 0, 10).Children(func() {
+		ui.Column().FillWidth().PadY(4).Gap(3).Children(func() {
+			ui.Row().Gap(6).Items(ui.Center).Children(func() {
+				ui.Text("⚡").FontSize(11).Color(m.accentText()).Shrink(0)
+				ui.Text(store.QuickModuleName).FontSize(11).Bold().Color(m.accentText()).Grow(1).Ellipsis()
+			})
+			ui.Wrap("临时保存接口，右键接口可以「移到模块」，挪过去就是正式接口。").FontSize(10).Color(theme.MutedForeground)
+		})
+	})
+}
+
 func (m *model) interfacePanel(theme gfx.Theme) {
 	ui.Column().Grow(1).Children(func() {
+		if m.onQuickBench() {
+			m.quickBenchBanner(theme)
+		}
 		ui.Row().PadSides(8, 8, 8, 8).Gap(6).Children(func() {
 			search, _ := uistyle.ClearAction(ui.TextField(&m.ifaceSearch, "搜索接口", "搜索接口").Small().Grow(1), &m.ifaceSearch)
 			ui.FocusBind(search, &m.ifaceFocus, m.ifaceFocusReq)
@@ -407,8 +539,10 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 			if ui.Button("＋接口").Small().Primary().Tooltip("新建接口 (" + shortcutLabel("N") + ")").Clicked() {
 				m.newRequestDialog("")
 			}
-			if ui.Button("＋文件夹").Small().Outline().Tooltip("新建文件夹").Clicked() {
-				m.newFolderDialog("")
+			if !m.onQuickBench() {
+				if ui.Button("＋文件夹").Small().Outline().Tooltip("新建文件夹").Clicked() {
+					m.newFolderDialog("")
+				}
 			}
 			importBtn := ui.Button("导入").Small().Outline().Tooltip("导入 cURL / 文件")
 			if importBtn.Clicked() {
@@ -442,10 +576,12 @@ func (m *model) interfacePanel(theme gfx.Theme) {
 		if query == "" && len(m.caseCollapsed) > 0 {
 			m.caseCollapsed = map[string]string{}
 		}
-		vis := computeVisible(mod, query)
-		if len(mod.Children("")) == 0 {
+		vis := m.computeVisible(mod, query)
+		if !m.hasVisibleRootItems(mod) {
 			if query != "" {
 				m.emptySidebar(theme, "没有匹配的接口", "", nil)
+			} else if m.onQuickBench() {
+				m.emptySidebar(theme, "快捷调用里还没有接口", "新建接口", func() { m.newRequestDialog("") })
 			} else {
 				m.emptySidebar(theme, "这个模块还没有接口", "新建接口", func() { m.newRequestDialog("") })
 			}
@@ -529,7 +665,7 @@ func (m *model) emptySidebar(theme gfx.Theme, text, button string, action func()
 	switch text {
 	case "还没有模块":
 		glyph = "▦"
-	case "这个模块还没有接口":
+	case "这个模块还没有接口", "快捷调用里还没有接口":
 		glyph = "＋"
 	}
 	ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Pad(16).Gap(8).Children(func() {
@@ -543,7 +679,7 @@ func (m *model) emptySidebar(theme gfx.Theme, text, button string, action func()
 				action()
 			}
 		}
-		if text == "这个模块还没有接口" {
+		if text == "这个模块还没有接口" || text == "快捷调用里还没有接口" {
 			ui.Row().Gap(6).Children(func() {
 				if ui.Button("粘贴 cURL").Small().Ghost().Clicked() {
 					m.curlText = ""
@@ -558,11 +694,21 @@ func (m *model) emptySidebar(theme gfx.Theme, text, button string, action func()
 }
 
 // Tree row geometry shared by the row layouts, the width estimate and the
-// guide lines so all three stay aligned.
+// guide lines so all three stay aligned. One nesting level steps in by
+// treeIndent, exactly the room a name text occupies before its children, so a
+// guide rail always hangs under the name text of the row that owns it.
 const (
-	treeIndent  float32 = 12
+	treeIndent  float32 = 22
 	treePadLeft float32 = 8
 	treeArrowW  float32 = 10
+	treeGap     float32 = 4
+	treeMethodW float32 = 22
+)
+
+// Label insets: where a row's name text starts after its left padding.
+const (
+	folderLabelInset  = treeArrowW + treeGap
+	requestLabelInset = treeArrowW + treeGap + treeMethodW + treeGap
 )
 
 // chevronRightIcon is the collapsed disclosure arrow; chevronDownIcon is
@@ -578,7 +724,7 @@ func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, d
 	var kids []*store.Item
 	for i := range mod.Items {
 		it := &mod.Items[i]
-		if it.ParentID != parentID {
+		if it.ParentID != parentID || m.isQuickDraft(it.ID) {
 			continue
 		}
 		if vis != nil && !vis[it.ID] {
@@ -612,18 +758,32 @@ func (m *model) treeNodes(theme gfx.Theme, mod *store.Module, parentID string, d
 	})
 }
 
-// guideRailX returns the x the guide rail of one tree level sits on: the
-// center of the arrow of the parent row at level-1.
+// guideRailX returns the x the guide rail of one tree level sits on: the left
+// edge of the name text of the parent row at level-1, so the vertical line
+// visibly descends from the name it belongs to.
 func guideRailX(rowX float32, level int) float32 {
-	return rowX + float32(level-1)*treeIndent + treePadLeft + treeArrowW/2
+	return rowX + float32(level-1)*treeIndent + treePadLeft + folderLabelInset
 }
 
-// drawRowGuides paints the hierarchy guides of one tree row. tail[k-1] says
-// whether the branch at level k still has a sibling after this row, so
-// ancestor rails only continue through branches that go on, and the row's own
-// rail hooks into its content with a small rounded elbow. Rails reach a pixel
-// past the row so the gaps between rows never break the line.
-func drawRowGuides(d *ui.DrawContext, theme gfx.Theme, depth int, tail []bool) {
+// caseRailX is the rail of a branch of cases: it hangs under the interface
+// name text, which starts past the disclosure arrow and the method badge.
+func caseRailX(rowX float32, depth int) float32 {
+	return rowX + float32(depth-1)*treeIndent + treePadLeft + requestLabelInset
+}
+
+// caseRowPad is the left padding of a case row: the case content starts a
+// level past the interface name text, clear of its own rail.
+func caseRowPad(depth int) float32 {
+	return caseRailX(0, depth) + float32(treePadLeft)
+}
+
+// drawRowGuides paints the hierarchy guides of one tree row. railX is the
+// rail the row's own branch hangs from and contentX is where the row's content
+// starts, so the elbow joins the two. tail[k-1] says whether the branch at
+// level k still has a sibling after this row, so ancestor rails only continue
+// through branches that go on. Rails reach a pixel past the row so the gaps
+// between rows never break the line.
+func drawRowGuides(d *ui.DrawContext, theme gfx.Theme, depth int, tail []bool, contentX, railX float32) {
 	if depth <= 0 || len(tail) < depth {
 		return
 	}
@@ -633,8 +793,7 @@ func drawRowGuides(d *ui.DrawContext, theme gfx.Theme, depth int, tail []bool) {
 		}
 		uistyle.TreeRail(d, guideRailX(d.Rect.X, k), theme.Border)
 	}
-	end := d.Rect.X + float32(depth)*treeIndent + treePadLeft - 2
-	uistyle.TreeGuide(d, guideRailX(d.Rect.X, depth), end, tail[depth-1], theme.Border)
+	uistyle.TreeGuide(d, railX, contentX-2, tail[depth-1], theme.Border)
 }
 
 func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item, depth int, vis map[string]bool, query string, tail []bool) {
@@ -661,7 +820,7 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 	if m.selectedFolder == folder.ID {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(4).
+	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(treeGap).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Hit(folderHit, "文件夹 "+folder.Name).
 		DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
@@ -677,7 +836,8 @@ func (m *model) folderRow(theme gfx.Theme, mod *store.Module, folder *store.Item
 	row.Draw(func(d *ui.DrawContext) {
 		folderRowRect = d.Rect
 		m.dragRects[folderHit] = d.Rect
-		drawRowGuides(d, theme, depth, tail)
+		drawRowGuides(d, theme, depth, tail,
+			d.Rect.X+float32(depth)*treeIndent+treePadLeft, guideRailX(d.Rect.X, depth))
 	})
 	if targeted {
 		row = row.DrawOver(func(d *ui.DrawContext) {
@@ -758,7 +918,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 	if selected {
 		nameColor, nameWeight = m.accentText(), 600
 	}
-	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(4).
+	row := ui.Row().FillWidth().PadSides(2, 8, 2, 8).PadLeft(float32(depth)*treeIndent+treePadLeft).Radius(skin.Radius(8)).Gap(treeGap).
 		Items(ui.Center).Background(bg).Hover(ui.Look{}.Background(hoverBg)).
 		Opacity(rowOpacity).Hit(rowHit, "接口 "+item.Name).
 		DragSource(&m.drag).DropTarget(&m.drag, m.dragAccept, m.dragDrop).Children(func() {
@@ -789,7 +949,7 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		} else {
 			ui.Text("").Width(treeArrowW).Shrink(0)
 		}
-		methodBadgeLetter(method, theme, 22, 18, 9)
+		methodBadgeLetter(method, theme, treeMethodW, 18, 9)
 		name := ui.Text(item.Name).FontSize(13).Grow(1).Ellipsis().Color(nameColor).Weight(nameWeight)
 		name.DrawOver(uistyle.RevealLabel(theme, rowHit, &rowRect, bg, hoverBg, item.Name, 13, nameWeight, nameColor))
 	})
@@ -799,7 +959,8 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		if m.locateItemID == item.ID {
 			m.locateRow = d.Rect
 		}
-		drawRowGuides(d, theme, depth, tail)
+		drawRowGuides(d, theme, depth, tail,
+			d.Rect.X+float32(depth)*treeIndent+treePadLeft, guideRailX(d.Rect.X, depth))
 	})
 	row.DrawOver(func(d *ui.DrawContext) {
 		m.paintDropLine(d, rowHit, m.drag.Dragging())
@@ -815,6 +976,9 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 		}
 		if menu.Item("在新标签页中打开").Clicked() {
 			m.openNewTab(item.ID, "")
+		}
+		if m.ws.IsQuickModule(mod.ID) {
+			m.quickPromoteMenu(menu, mod.ID, item)
 		}
 		if item.Request != nil && menu.Item("保存当前请求为用例…").Clicked() {
 			m.saveCaseDialog(item)
@@ -844,9 +1008,74 @@ func (m *model) requestRow(theme gfx.Theme, mod *store.Module, item *store.Item,
 	})
 }
 
+// quickPromoteMenu adds the 移到模块 submenu to a quick-bench request's context
+// menu: choosing a destination moves the request there as a formal interface.
+// A module's folders are listed as destinations of their own, after the module.
+func (m *model) quickPromoteMenu(menu *ui.MenuItems, quickModID string, item *store.Item) {
+	proj := m.ws.ActiveProject()
+	if proj == nil {
+		return
+	}
+	itemID, itemName := item.ID, item.Name
+	menu.Sub("移到模块", func(to *ui.MenuItems) {
+		if len(proj.Modules) == 0 {
+			to.Item("还没有模块").Disabled(true)
+			return
+		}
+		for mi := range proj.Modules {
+			mod := &proj.Modules[mi]
+			modID, modName := mod.ID, mod.Name
+			if to.Item(modName).Clicked() {
+				m.promoteQuickRequest(quickModID, itemID, itemName, modID, "")
+			}
+			for ii := range mod.Items {
+				folder := &mod.Items[ii]
+				if folder.Kind != store.KindFolder {
+					continue
+				}
+				folderID, folderName := folder.ID, folder.Name
+				if to.Item("　" + folderName).Clicked() {
+					m.promoteQuickRequest(quickModID, itemID, itemName, modID, folderID)
+				}
+			}
+		}
+	})
+}
+
+// promoteQuickRequest moves a quick-bench request into a module (or a folder of
+// it) and leaves the bench open, so the user keeps working there.
+func (m *model) promoteQuickRequest(quickModID, itemID, itemName, moduleID, folderID string) {
+	mod := m.ws.FindModule(moduleID)
+	if mod == nil {
+		return
+	}
+	if moved := m.ws.PromoteRequest(quickModID, itemID, moduleID, folderID); moved == nil {
+		return
+	}
+	m.persist()
+	target := mod.Name
+	if folderID != "" {
+		if folder := mod.FindItem(folderID); folder != nil {
+			target += " / " + folder.Name
+		}
+	}
+	m.toaster.Show("已移到模块", "「"+itemName+"」现在是 "+target+" 的正式接口", ui.ToastSuccess)
+}
+
+// hasVisibleRootItems reports whether the module has any root-level item that
+// is not the untouched quick-bench draft.
+func (m *model) hasVisibleRootItems(mod *store.Module) bool {
+	for i := range mod.Items {
+		if mod.Items[i].ParentID == "" && !m.isQuickDraft(mod.Items[i].ID) {
+			return true
+		}
+	}
+	return false
+}
+
 // computeVisible returns the item IDs that match query, or nil when query is
 // empty (everything is visible).
-func computeVisible(mod *store.Module, query string) map[string]bool {
+func (m *model) computeVisible(mod *store.Module, query string) map[string]bool {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return nil
@@ -857,7 +1086,7 @@ func computeVisible(mod *store.Module, query string) map[string]bool {
 		matched := false
 		for i := range mod.Items {
 			it := &mod.Items[i]
-			if it.ParentID != parent {
+			if it.ParentID != parent || m.isQuickDraft(it.ID) {
 				continue
 			}
 			if it.Kind == store.KindFolder {
@@ -986,20 +1215,20 @@ func maxSidebarWidth() float32 {
 }
 
 func (m *model) sidebarDesiredWidth(mod *store.Module, query string) float32 {
-	vis := computeVisible(mod, query)
+	vis := m.computeVisible(mod, query)
 	maxW := float32(266)
 	var walk func(parentID string, depth int)
 	walk = func(parentID string, depth int) {
 		for i := range mod.Items {
 			it := &mod.Items[i]
-			if it.ParentID != parentID {
+			if it.ParentID != parentID || m.isQuickDraft(it.ID) {
 				continue
 			}
 			if vis != nil && !vis[it.ID] {
 				continue
 			}
 			if it.Kind == store.KindFolder {
-				w := float32(depth)*treeIndent + treePadLeft + treeArrowW + 4 + sidebarTextWidth(it.Name, 13) + 8
+				w := float32(depth)*treeIndent + treePadLeft + folderLabelInset + sidebarTextWidth(it.Name, 13) + 8
 				if w > maxW {
 					maxW = w
 				}
@@ -1008,13 +1237,13 @@ func (m *model) sidebarDesiredWidth(mod *store.Module, query string) float32 {
 				}
 				continue
 			}
-			w := float32(depth)*treeIndent + treePadLeft + treeArrowW + 5 + 22 + 5 + sidebarTextWidth(it.Name, 13) + 8
+			w := float32(depth)*treeIndent + treePadLeft + requestLabelInset + sidebarTextWidth(it.Name, 13) + 8
 			if w > maxW {
 				maxW = w
 			}
 			if len(it.Cases) > 0 && m.caseExpanded[it.ID] {
 				for ci := range it.Cases {
-					cw := float32(depth+1)*treeIndent + treePadLeft + 30 + 4 + sidebarTextWidth(it.Cases[ci].Name, 12) + 8
+					cw := caseRowPad(depth+1) + 30 + treeGap + sidebarTextWidth(it.Cases[ci].Name, 12) + 8
 					if cw > maxW {
 						maxW = cw
 					}

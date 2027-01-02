@@ -196,7 +196,7 @@ func (m *model) tabChip(theme gfx.Theme, item *store.Item, tab store.Tab, cs *st
 func (m *model) moduleMenu(theme gfx.Theme, anchor ui.Box) {
 	ui.Menu(anchor, &m.moduleMenuOpen, func(menu *ui.MenuItems) {
 		proj := m.ws.ActiveProject()
-		if proj == nil || len(proj.Modules) == 0 {
+		if proj == nil || (len(proj.Modules) == 0 && proj.Quick == nil) {
 			menu.Label("还没有模块")
 		} else {
 			menu.Label("切换模块")
@@ -211,12 +211,22 @@ func (m *model) moduleMenu(theme gfx.Theme, anchor ui.Box) {
 					m.switchModule(id)
 				}
 			}
+			if q := proj.Quick; q != nil {
+				menu.Separator()
+				item := menu.Item(store.QuickModuleName)
+				if q.ID == m.ws.ActiveModuleID {
+					item = item.Checked(true)
+				}
+				if item.Clicked() {
+					m.switchModule(q.ID)
+				}
+			}
 		}
 		menu.Separator()
 		if menu.Item("新建模块…").Clicked() {
 			m.newModuleDialog()
 		}
-		if mod := m.ws.ActiveModule(); mod != nil {
+		if mod := m.ws.ActiveModule(); mod != nil && !m.ws.IsQuickModule(mod.ID) {
 			id, name := mod.ID, mod.Name
 			if menu.Item("重命名当前模块…").Clicked() {
 				m.renameDialog(id, name)

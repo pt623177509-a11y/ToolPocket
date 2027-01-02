@@ -64,25 +64,15 @@ func (m *model) requestPane(theme gfx.Theme, item *store.Item) {
 		if req.Method == "" {
 			req.Method = "GET"
 		}
-		methodWidth := float32(104)
 		sendWidth := float32(88)
 		if compact {
-			methodWidth, sendWidth = 88, 72
-		}
-		if proto == store.ProtocolWebSocket {
-			methodWidth = 56
+			sendWidth = 72
 		}
 		run := m.runs[m.activeTabKey()]
 		protocolAndMethod := func() {
 			m.protocolButton(theme, item, req)
 			if proto != store.ProtocolWebSocket {
-				methodBefore := req.Method
-				if ui.Select(&req.Method, methods, nil).Width(methodWidth).Label("请求方法").Changed() || req.Method != methodBefore {
-					if _, remembered := m.ws.UI.ReqTabs[m.activeReqKey()]; !remembered {
-						m.reqTab = m.defaultReqTab()
-					}
-					m.persist()
-				}
+				m.methodButton(theme, methods, req)
 			}
 		}
 		prefixButton := func() {
@@ -319,14 +309,30 @@ func (m *model) urlPrefixButton(theme gfx.Theme, item *store.Item, req *store.Re
 	_, name, _, _ := m.urlPrefixState(item, req)
 	label := "前置URL"
 	bg := theme.Muted.WithAlpha(0.4)
+	hoverBg := theme.Hover
+	border := gfx.Color{}
 	fg := theme.MutedForeground
+	envTag := false
 	tip := "选择模块前置URL（不使用 / 环境变量），作用于整个模块"
 	if token != "" && name != "" {
 		if value, ok := m.resolverWithVars(nil).Lookup(name); ok && strings.TrimSpace(value) != "" {
-			label = strings.TrimSpace(value)
-			bg = m.accentSoft(0.12)
-			fg = m.accentText()
-			tip = "模块前置URL {{" + name + "}} → " + label + "（点击切换）"
+			value = strings.TrimSpace(value)
+			if env := m.ws.ActiveEnvironment(); env != nil && strings.TrimSpace(env.Name) != "" {
+				// The prefix is active, so show which environment supplies it
+				// as a tag instead of the resolved address.
+				label = strings.TrimSpace(env.Name)
+				bg = m.accentSoft(0.16)
+				hoverBg = m.accentSoft(0.26)
+				border = m.accentSoft(0.4)
+				fg = m.accentText()
+				envTag = true
+				tip = "环境「" + label + "」的前置URL {{" + name + "}} → " + value + "（点击切换）"
+			} else {
+				label = value
+				bg = m.accentSoft(0.12)
+				fg = m.accentText()
+				tip = "模块前置URL {{" + name + "}} → " + label + "（点击切换）"
+			}
 		} else {
 			label = "{{" + name + "}}"
 			bg = theme.Warning.WithAlpha(0.14)
@@ -344,9 +350,18 @@ func (m *model) urlPrefixButton(theme gfx.Theme, item *store.Item, req *store.Re
 			maxW = 220
 		}
 	}
-	btn := ui.ButtonBase("前置URL").Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(4).Radius(skin.Radius(6)).
-		Background(bg).Hover(ui.Look{}.Background(theme.Hover)).Tooltip(tip).Children(func() {
-		ui.Text(label).FontSize(12).Mono().Color(fg).MaxWidth(maxW).Ellipsis()
+	base := ui.ButtonBase("前置URL").Height(32).Shrink(0).PadSides(0, 8, 0, 8).Gap(4).Radius(skin.Radius(6)).
+		Background(bg)
+	if envTag {
+		base = base.Border(1, border).Transition()
+	}
+	btn := base.Hover(ui.Look{}.Background(hoverBg)).Tooltip(tip).Children(func() {
+		if envTag {
+			ui.Row().Size(6, 6).Radius(3).Background(fg).Shrink(0)
+			ui.Text(label).FontSize(12).Bold().Color(fg).MaxWidth(maxW).Ellipsis()
+		} else {
+			ui.Text(label).FontSize(12).Mono().Color(fg).MaxWidth(maxW).Ellipsis()
+		}
 		ui.Icon(chevronDownIcon).Size(12, 12).Color(fg)
 	})
 	if btn.Clicked() {
@@ -486,10 +501,56 @@ func requestHasBody(req *store.Request) bool {
 	return false
 }
 
-// splitBaseURLPrefix splits a leading base URL variable such as
+// urlPrefixVarRefs returns every variable name currently selected as a
+// URLPrefix by a module, folder or interface in any project.
+func (m *model) urlPrefixVarRefs() map[string]bool {
+	refs := map[string]bool{}
+	if m == nil || m.ws == nil {
+		return refs
+	}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || name == store.URLPrefixInherit || name == store.URLPrefixNone {
+			return
+		}
+		refs[name] = true
+	}
+	for pi := range m.ws.Projects {
+		for _, mod := range m.ws.Projects[pi].ModulesWithQuick() {
+			add(mod.URLPrefix)
+			for i := range mod.Items {
+				add(mod.Items[i].URLPrefix)
+			}
+		}
+	}
+	return refs
+}
+
+// isURLPrefixVar reports whether key is a 前置URL (base URL) variable: it
+// follows the base_ / baseUrl naming convention or a module, folder or
+// interface selects it as its URLPrefix.
+func (m *model) isURLPrefixVar(key string) bool {
+	if isBaseURLVar(key) {
+		return true
+	}
+	k := strings.TrimSpace(key)
+	return k != "" && m.urlPrefixVarRefs()[k]
+}
+
+// urlPrefixVar reports whether key is a 前置URL variable against a refs set
+// already collected by urlPrefixVarRefs.
+func urlPrefixVar(key string, refs map[string]bool) bool {
+	if isBaseURLVar(key) {
+		return true
+	}
+	k := strings.TrimSpace(key)
+	return k != "" && refs[k]
+}
+
+// splitBaseURLPrefix splits a leading 前置URL variable such as
 // {{baseUrl}}/users into its token, variable name and the remaining URL.
 // URLs without such a prefix return empty token and name.
-func splitBaseURLPrefix(raw string) (token, name, rest string) {
+func (m *model) splitBaseURLPrefix(raw string) (token, name, rest string) {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "{{") {
 		return "", "", raw
@@ -499,7 +560,7 @@ func splitBaseURLPrefix(raw string) (token, name, rest string) {
 		return "", "", raw
 	}
 	name = strings.TrimSpace(s[2:end])
-	if !isBaseURLVar(name) {
+	if !m.isURLPrefixVar(name) {
 		return "", "", raw
 	}
 	return s[:end+2], name, strings.TrimSpace(s[end+2:])
@@ -878,7 +939,7 @@ func (m *model) kvEditor(theme gfx.Theme, kvs *[]store.KV, opts kvOpts) {
 
 // explicitURLPrefixName returns the base URL variable at the start of an
 // address, such as baseUrl in {{baseUrl}}/users.
-func explicitURLPrefixName(raw string) string {
+func (m *model) explicitURLPrefixName(raw string) string {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "{{") {
 		return ""
@@ -888,7 +949,7 @@ func explicitURLPrefixName(raw string) string {
 		return ""
 	}
 	name := strings.TrimSpace(s[2:end])
-	if !isBaseURLVar(name) {
+	if !m.isURLPrefixVar(name) {
 		return ""
 	}
 	return name
@@ -896,7 +957,7 @@ func explicitURLPrefixName(raw string) string {
 
 // dominantModuleURLPrefix returns the 前置URL variable used explicitly by the
 // largest number of request addresses in a module.
-func dominantModuleURLPrefix(mod *store.Module) (string, int) {
+func (m *model) dominantModuleURLPrefix(mod *store.Module) (string, int) {
 	if mod == nil {
 		return "", 0
 	}
@@ -907,7 +968,7 @@ func dominantModuleURLPrefix(mod *store.Module) (string, int) {
 		if it.Kind != store.KindRequest || it.Request == nil {
 			continue
 		}
-		name := explicitURLPrefixName(it.Request.URL)
+		name := m.explicitURLPrefixName(it.Request.URL)
 		if name == "" {
 			continue
 		}
@@ -931,7 +992,7 @@ func (m *model) alignItemURLPrefix(mod *store.Module, item *store.Item) bool {
 	if mod == nil || item == nil || item.Kind != store.KindRequest || item.Request == nil {
 		return false
 	}
-	explicit := explicitURLPrefixName(item.Request.URL)
+	explicit := m.explicitURLPrefixName(item.Request.URL)
 	if explicit == "" {
 		return false
 	}
@@ -957,7 +1018,7 @@ func (m *model) alignModuleURLPrefixes(mod *store.Module) bool {
 	}
 	changed := false
 	if mod.URLPrefix == "" {
-		if name, _ := dominantModuleURLPrefix(mod); name != "" {
+		if name, _ := m.dominantModuleURLPrefix(mod); name != "" {
 			mod.URLPrefix = name
 			changed = true
 		}
@@ -975,8 +1036,8 @@ func (m *model) alignModuleURLPrefixes(mod *store.Module) bool {
 func (m *model) syncModuleURLPrefixes() bool {
 	changed := false
 	for pi := range m.ws.Projects {
-		for mi := range m.ws.Projects[pi].Modules {
-			if m.alignModuleURLPrefixes(&m.ws.Projects[pi].Modules[mi]) {
+		for _, mod := range m.ws.Projects[pi].ModulesWithQuick() {
+			if m.alignModuleURLPrefixes(mod) {
 				changed = true
 			}
 		}
@@ -991,7 +1052,7 @@ func (m *model) urlPrefixState(item *store.Item, req *store.Request) (token, nam
 	if req == nil {
 		return "", "", "", false
 	}
-	if token, name, rest := splitBaseURLPrefix(req.URL); token != "" {
+	if token, name, rest := m.splitBaseURLPrefix(req.URL); token != "" {
 		return token, name, rest, false
 	}
 	if item == nil {
@@ -1037,7 +1098,7 @@ func (m *model) commitURLEdit(item *store.Item, req *store.Request) bool {
 	full := typed
 	absolute := strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 	explicit := false
-	if token, _, _ := splitBaseURLPrefix(typed); token != "" {
+	if token, _, _ := m.splitBaseURLPrefix(typed); token != "" {
 		explicit = true
 	}
 	if !absolute && !explicit && oldToken != "" && !oldInherited {
@@ -1094,9 +1155,10 @@ func (m *model) urlPrefixChoices(includeInherit bool, current string) ([]string,
 	}
 	values = append(values, store.URLPrefixNone)
 	seen := map[string]bool{}
+	refs := m.urlPrefixVarRefs()
 	add := func(k string) {
 		k = strings.TrimSpace(k)
-		if k == "" || !isBaseURLVar(k) || seen[k] {
+		if k == "" || !urlPrefixVar(k, refs) || seen[k] {
 			return
 		}
 		seen[k] = true

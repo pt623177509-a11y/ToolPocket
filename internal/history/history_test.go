@@ -137,8 +137,12 @@ func TestScanAndSearch(t *testing.T) {
 	if err != nil || len(projects2[0].Sessions) != 1 || projects2[0].Sessions[0].Title != "修复登录 bug" {
 		t.Fatalf("cached scan = %+v err=%v", projects2, err)
 	}
-	if _, err := os.Stat(searchCachePath(cache)); err != nil {
-		t.Fatalf("search cache not written: %v", err)
+	// The search cache is built lazily when a search runs, not during scanning.
+	if s2 := projects[0].Sessions[0]; s2.search != nil {
+		t.Fatal("scan should not extract search messages")
+	}
+	if _, err := os.Stat(searchCachePath(cache)); !os.IsNotExist(err) {
+		t.Fatalf("search cache written during scan: %v", err)
 	}
 	hits := SearchAll(projects, "登录", 20)
 	if len(hits) == 0 {
@@ -191,10 +195,15 @@ func TestSearchCacheUpdatesOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	search, _ := loadSearchCache(cache)
+	if !attachSearchCache(projects, search) {
+		t.Fatal("first search should populate the cache")
+	}
+	saveSearchCache(cache, search)
 	if hits := SearchAll(projects, "香蕉", 20); len(hits) != 0 {
 		t.Fatalf("unexpected hits before edit = %+v", hits)
 	}
-	// Append a new assistant message; the next scan must refresh that file's
+	// Append a new assistant message; the next search must refresh that file's
 	// cached search text while keeping the other sessions cached.
 	raw, err := os.ReadFile(sessionPath)
 	if err != nil {
@@ -208,6 +217,14 @@ func TestSearchCacheUpdatesOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	search, loaded := loadSearchCache(cache)
+	if !loaded {
+		t.Fatal("search cache not written")
+	}
+	if !attachSearchCache(projects, search) {
+		t.Fatal("changed session should refresh its cached search text")
+	}
+	saveSearchCache(cache, search)
 	hits := SearchAll(projects, "香蕉", 20)
 	if len(hits) != 1 || hits[0].Role != "assistant" || hits[0].Snippet == "" {
 		t.Fatalf("hits after edit = %+v", hits)
@@ -215,6 +232,73 @@ func TestSearchCacheUpdatesOnChange(t *testing.T) {
 	// Messages cached from the earlier scan are still searchable.
 	if old := SearchAll(projects, "修好了", 20); len(old) != 1 {
 		t.Fatalf("old message hits = %+v", old)
+	}
+}
+
+func TestScanCachedShowsSavedListWithoutParsing(t *testing.T) {
+	root, sessionPath := writeFixture(t)
+	cache := filepath.Join(t.TempDir(), "index.json")
+	sources := []Source{{Agent: AgentClaude, Root: root}}
+	if got := ScanCached(sources, cache); len(got) != 0 {
+		t.Fatalf("empty cache should return nothing: %+v", got)
+	}
+	if _, _, err := ScanSources(sources, cache); err != nil {
+		t.Fatal(err)
+	}
+	cached := ScanCached(sources, cache)
+	if len(cached) != 1 || len(cached[0].Sessions) != 1 {
+		t.Fatalf("cached projects = %+v", cached)
+	}
+	s := cached[0].Sessions[0]
+	if s.Title != "修复登录 bug" || s.Path != sessionPath || s.search != nil {
+		t.Fatalf("cached meta = %+v", s)
+	}
+	// A file changed since the cache was written is left to the full scan.
+	raw, err := os.ReadFile(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ScanCached(sources, cache); len(got) != 0 {
+		t.Fatalf("changed file should be skipped by cached scan: %+v", got)
+	}
+}
+
+func TestTranscriptCacheReusesParsedSession(t *testing.T) {
+	root, sessionPath := writeFixture(t)
+	cache := filepath.Join(t.TempDir(), "index.json")
+	m := New(root, cache, filepath.Join(t.TempDir(), "history.json"), nil, nil)
+	if err := m.ReloadSync(); err != nil {
+		t.Fatal(err)
+	}
+	meta := m.Projects()[0].Sessions[0]
+	if err := m.SelectSync(meta); err != nil {
+		t.Fatal(err)
+	}
+	if tr := m.cachedTranscript(meta.Path); tr == nil || tr != m.Transcript() {
+		t.Fatal("parsed transcript was not cached")
+	}
+	raw, err := os.ReadFile(sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := `{"type":"assistant","message":{"id":"msg9","role":"assistant","content":[{"type":"text","text":"新消息里有香蕉"}],"usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a9","timestamp":"2026-12-20T10:00:06.000Z"}` + "\n"
+	if err := os.WriteFile(sessionPath, append(raw, []byte(extra)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m.cachedTranscript(meta.Path) != nil {
+		t.Fatal("changed file must invalidate the cached transcript")
+	}
+	if err := m.ReloadSync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectSync(m.Projects()[0].Sessions[0]); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Transcript().Entries) != 5 || m.cachedTranscript(meta.Path) == nil {
+		t.Fatalf("reloaded transcript entries = %d", len(m.Transcript().Entries))
 	}
 }
 

@@ -93,27 +93,86 @@ type viewInfo struct {
 }
 
 type diagramInfo struct {
-	ID      string `json:"id"`
-	DefKey  string `json:"defKey"`
-	DefName string `json:"defName"`
-	Comment string `json:"comment"`
-	Canvas  struct {
-		Cells []json.RawMessage `json:"cells"`
-	} `json:"canvasData"`
+	ID           string
+	DefKey       string
+	DefName      string
+	Comment      string
+	RelationType string
+	Canvas       diagramCanvas
+	Extra        map[string]json.RawMessage
+
+	hasComment      bool
+	hasRelationType bool
+}
+
+type diagramCanvas struct {
+	Cells []diagramCell
+	Extra map[string]json.RawMessage
+}
+
+type diagramPoint struct {
+	X float32 `json:"x"`
+	Y float32 `json:"y"`
+}
+
+type diagramSize struct {
+	Width  float32
+	Height float32
+	Extra  map[string]json.RawMessage
+}
+
+type diagramEndpoint struct {
+	Cell string `json:"cell"`
+	Port string `json:"port"`
+}
+
+// diagramCell is one item of a diagram canvas: a table node, a relation edge,
+// a group frame or a free-form note of a mind map. PDManer stores the layout
+// positions in these cells; the fields and titles come from the model. Keys
+// the editor does not change are kept in Extra so saving never loses them.
+type diagramCell struct {
+	ID        string
+	Shape     string
+	Position  diagramPoint
+	Size      diagramSize
+	OriginKey string
+	Type      string
+	Count     int
+	Label     string
+	Parent    string
+	AutoSize  bool
+	Source    diagramEndpoint
+	Target    diagramEndpoint
+	Relation  string
+	Vertices  []diagramPoint
+	Labels    []json.RawMessage
+	Extra     map[string]json.RawMessage
+
+	hasPosition bool
+	hasSize     bool
+	hasCount    bool
+	hasVertices bool
+
+	// The raw JSON of layout values as the file had them, so saving an
+	// untouched diagram writes the original numbers back exactly.
+	rawPosition  json.RawMessage
+	rawSize      json.RawMessage
+	rawVertices  json.RawMessage
+	origPosition diagramPoint
 }
 
 // Model is the PDManer .pdma.json viewer and editor page.
 type Model struct {
-	path      string
-	pathInput string
-	proj      *Project
-	dirty     bool
-	status    string
-	errMsg    string
+	path   string
+	proj   *Project
+	dirty  bool
+	status string
+	errMsg string
 
 	tabs         []tabRef
 	activeTab    int
 	prefsPath    string
+	fileSessions map[string]fileSession
 	tray         *tray.Shell
 	fileList     []string
 	groupMode    bool
@@ -171,17 +230,40 @@ type Model struct {
 	views         []viewInfo
 	logic         []logicInfo
 	groups        []viewGroupInfo
-	diagrams      []diagramInfo
+	diagrams      []*diagramInfo
+
+	// Relationship diagram viewer: parsed scenes per diagram, rebuilt when
+	// the document changes, and the pan/zoom state of the diagram on screen.
+	diagScenes   map[string]*diagramScene
+	diagView     diagramView
+	diagHandlers ui.Handlers
+
+	// Relationship diagram editing: the selection on the canvas, the add-table
+	// and add-relation dialogs, and the node being dragged.
+	diagSelKind     string
+	diagSelID       string
+	diagAddOpen     bool
+	diagAddQuery    string
+	diagRelOpen     bool
+	diagRelSrc      string
+	diagRelSrcField string
+	diagRelDst      string
+	diagRelDstField string
+	diagRelType     string
+	diagRelErr      string
 }
 
 // New builds an empty PDManer page (no document opened yet).
 func New() *Model {
 	m := &Model{
-		collapsed:   map[string]bool{},
-		midSplit:    ui.SplitterState{Pos: 176},
-		cols:        defaultColumnWidths(),
-		colResizers: map[string]*columnResizer{},
+		collapsed:    map[string]bool{},
+		midSplit:     ui.SplitterState{Pos: 176},
+		cols:         defaultColumnWidths(),
+		colResizers:  map[string]*columnResizer{},
+		fileSessions: map[string]fileSession{},
 	}
+	m.diagHandlers.Pointer = m.diagramPointer
+	m.diagHandlers.Scroll = m.diagramScroll
 	for _, key := range resizableColumns {
 		m.colResizers[key] = m.newColumnResizer(key)
 	}
@@ -421,12 +503,9 @@ func (m *Model) dropFile(source, target gfx.ID) {
 	m.persistState()
 }
 
-func (m *Model) openFromInput() {
-	p := strings.TrimSpace(m.pathInput)
-	if p == "" {
-		m.errMsg = "请输入 .pdma.json 文件路径"
-		return
-	}
+// openPath opens the file at p and reports the outcome in the header status.
+func (m *Model) openPath(p string) {
+	p = strings.TrimSpace(p)
 	if err := m.openFile(p); err != nil {
 		m.errMsg = err.Error()
 		m.status = ""
@@ -457,17 +536,18 @@ func (m *Model) openFile(path string) error {
 	if len(p.Views) == 0 {
 		p.Views = json.RawMessage(`[]`)
 	}
-	if len(p.Diagrams) == 0 {
-		p.Diagrams = json.RawMessage(`[]`)
+	if p.Diagrams == nil {
+		p.Diagrams = []*diagramInfo{}
 	}
+	m.stashSession()
 	m.proj = &p
 	m.path = path
-	m.pathInput = path
 	m.dirty = false
 	m.undoStack = nil
 	m.deleteArmed = ""
 	m.resetTabs()
 	m.rebuildMeta()
+	m.restoreFileSession(path)
 	m.resetUndoBase()
 	m.rememberFile(path)
 	m.persistState()
@@ -601,8 +681,7 @@ func (m *Model) pickFile() {
 	if len(paths) == 0 {
 		return
 	}
-	m.pathInput = paths[0]
-	m.openFromInput()
+	m.openPath(paths[0])
 }
 
 func (m *Model) newProject() {
@@ -616,9 +695,9 @@ func (m *Model) newProject() {
 	now := nowStamp()
 	p.CreatedTime = now
 	p.UpdatedTime = now
+	m.stashSession()
 	m.proj = &p
 	m.path = ""
-	m.pathInput = ""
 	m.dirty = true
 	m.undoStack = nil
 	m.deleteArmed = ""
@@ -696,7 +775,6 @@ func (m *Model) saveFile(path string) error {
 		return fmt.Errorf("保存文件失败: %v", err)
 	}
 	m.path = path
-	m.pathInput = path
 	m.dirty = false
 	m.rememberFile(path)
 	return nil
@@ -740,6 +818,8 @@ func (m *Model) rebuildMeta() {
 	m.views = nil
 	m.logic = nil
 	m.diagrams = nil
+	m.diagScenes = nil
+	m.diagView = diagramView{}
 	m.defaultTypeID, m.defaultSQL = "", ""
 	if m.proj == nil {
 		return
@@ -818,9 +898,7 @@ func (m *Model) rebuildMeta() {
 	if len(m.proj.ViewGroups) > 0 {
 		_ = json.Unmarshal(m.proj.ViewGroups, &m.groups)
 	}
-	if len(m.proj.Diagrams) > 0 {
-		_ = json.Unmarshal(m.proj.Diagrams, &m.diagrams)
-	}
+	m.diagrams = m.proj.Diagrams
 	m.rebuildSelects()
 }
 
@@ -1359,6 +1437,7 @@ func (m *Model) removeDomain(id string) {
 
 func (m *Model) markDirty() {
 	m.dirty = true
+	m.diagScenes = nil
 	m.recordUndoChange()
 }
 

@@ -1,0 +1,320 @@
+#!/bin/bash
+# bastion-shim — 拦截 OperationsClient 启动 DBeaver，改走 DataGrip
+# 由 usmsso 执行 /Applications/DBeaver.app/Contents/MacOS/dbeaver（本 shim 的 stub）时调用
+# 手动启动 DBeaver 时会自动转去执行原始 dbeaver.orig
+set -u
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
+
+APP_DIR="/Applications/DBeaver.app/Contents/MacOS"
+ORIG="$APP_DIR/dbeaver.orig"
+HOME_DIR="{{HOME}}"
+SRC="$HOME_DIR/Library/DBeaverData/workspace6/General/.dbeaver/data-sources-tns-127.0.0.1.json"
+TNS_DIR="$HOME_DIR/.bastion_tns"
+TNS="$TNS_DIR/tnsnames.ora"
+DD="$HOME_DIR/bin/bastion2datagrip"
+DBX_HELPER="$HOME_DIR/bin/bastion2dbx"
+CLIENT_FILE="$TNS_DIR/client"
+LOG="$HOME_DIR/Library/Logs/bastion-shim.log"
+LOCK="$TNS_DIR/.bastion-shim.lock"
+
+DRY_RUN=0
+ONCE=0
+FORCE=0
+CLI_CLIENT=""
+for a in "$@"; do
+  case "$a" in
+    --dry-run) DRY_RUN=1 ;;
+    --once) ONCE=1 ;;
+    --force) FORCE=1 ;;
+    --client=*) CLI_CLIENT="${a#--client=}" ;;
+  esac
+done
+
+mkdir -p "$(dirname "$LOG")" "$TNS_DIR"
+
+# 日志超过 1MB 轮转
+if [ -f "$LOG" ]; then
+  SZ=$(stat -f%z "$LOG" 2>/dev/null || echo 0)
+  if [ "$SZ" -gt 1048576 ]; then mv "$LOG" "$LOG.1"; fi
+fi
+exec >>"$LOG" 2>&1
+
+log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
+log "==== shim start: args=[$*] ppid=$PPID ===="
+
+# 客户端选择：--client=dbx|datagrip > ~/.bastion_tns/client > 默认 dbx
+CLIENT_RAW="$CLI_CLIENT"
+CLIENT_SRC="cli"
+if [ -z "$CLIENT_RAW" ] && [ -f "$CLIENT_FILE" ]; then
+  CLIENT_RAW=$(head -n 1 "$CLIENT_FILE" 2>/dev/null | tr -d '[:space:]')
+  CLIENT_SRC="file"
+fi
+if [ -z "$CLIENT_RAW" ]; then
+  CLIENT_RAW="dbx"
+  CLIENT_SRC="default"
+fi
+CLIENT=$(printf '%s' "$CLIENT_RAW" | tr 'A-Z' 'a-z')
+case "$CLIENT" in
+  dbx|datagrip) ;;
+  *) log "invalid client '$CLIENT' (from $CLIENT_SRC) -> default dbx"; CLIENT="dbx" ;;
+esac
+log "client=$CLIENT (from $CLIENT_SRC)"
+
+listener_pid() {
+  lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1
+}
+is_usmsso() {
+  ps -p "$1" -o comm= 2>/dev/null | grep -q 'usmsso'
+}
+
+# 手动启动兜底：执行原始 DBeaver
+manual_fallback() {
+  if [ "$DRY_RUN" = 1 ]; then
+    log "dry-run: would exec original DBeaver"
+    exit 0
+  fi
+  log "manual launch / stale session -> exec original DBeaver"
+  if [ -x "$ORIG" ]; then exec "$ORIG" "$@"; fi
+  log "ERROR: original DBeaver binary missing: $ORIG"
+  osascript -e 'display notification "原始 DBeaver 不存在，请从备份还原" with title "堡垒机 shim"' >/dev/null 2>&1 || true
+  exit 1
+}
+
+# 等 JSON 写完且可解析
+json_ok=0
+for ((i=0; i<20; i++)); do
+  if [ -s "$SRC" ] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$SRC" >/dev/null 2>&1; then
+    json_ok=1
+    break
+  fi
+  sleep 0.25
+done
+if [ "$json_ok" != 1 ]; then
+  log "JSON not ready: $SRC"
+  manual_fallback "$@"
+fi
+
+# 解析注入的会话
+PARSED=$(python3 - "$SRC" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(3)
+conns = d.get("connections") or {}
+if not conns:
+    sys.exit(4)
+c = next(iter(conns.values()))
+cfg = c.get("configuration") or {}
+print("\t".join([
+    str(cfg.get("user", "")),
+    str(cfg.get("port", "")),
+    str(cfg.get("database", "")),
+    str(c.get("provider", "")),
+]))
+PY
+) || { log "JSON parse failed"; manual_fallback "$@"; }
+
+IFS=$'\t' read -r DBUSER PORT SERVICE PROVIDER <<< "$PARSED"
+log "parsed: user=$DBUSER port=$PORT service=$SERVICE provider=$PROVIDER"
+
+if [ -z "$PORT" ] || [ -z "$SERVICE" ]; then
+  log "missing port/service"
+  manual_fallback "$@"
+fi
+
+# 只处理 Oracle；其它类型交回真实 DBeaver
+if [ "$PROVIDER" != "oracle" ]; then
+  log "provider=$PROVIDER not oracle -> original DBeaver"
+  manual_fallback "$@"
+fi
+
+# 真会话判定：JSON 新鲜 + 端口由 usmsso 监听
+AGE=$(( $(date +%s) - $(stat -f%m "$SRC" 2>/dev/null || echo 0) ))
+LPID=$(listener_pid "$PORT")
+if [ "$FORCE" != 1 ]; then
+  if [ "$AGE" -gt 30 ] || [ -z "$LPID" ] || ! is_usmsso "$LPID"; then
+    log "not a live session (age=${AGE}s listener=${LPID:-none})"
+    manual_fallback "$@"
+  fi
+fi
+log "live session confirmed: age=${AGE}s listener=$LPID"
+
+# 加锁，避免并发 shim 同时改 tnsnames.ora
+# 临界区只包含：读旧会话 -> 弹框 -> 跑 dd -> 写 session 状态
+# 临界区一结束就显式释放，不能等到进程退出（shim 会跟随 DataGrip 常驻数小时）
+LOCK_OK=0
+LOCK_TRIES=8
+release_lock() {
+  if [ "$LOCK_OK" = 1 ]; then
+    if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then
+      rm -rf "$LOCK" 2>/dev/null
+      log "lock released"
+    else
+      log "lock owned by another pid, not releasing"
+    fi
+    LOCK_OK=0
+  fi
+}
+for ((i=0; i<LOCK_TRIES; i++)); do
+  if mkdir "$LOCK" 2>/dev/null; then
+    echo $$ > "$LOCK/pid"
+    LOCK_OK=1
+    log "lock acquired (try $((i+1)))"
+    break
+  fi
+  LP=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$LP" ] && ! kill -0 "$LP" 2>/dev/null; then
+    log "stale lock (pid $LP dead) -> remove"
+    rm -rf "$LOCK" 2>/dev/null
+    continue
+  fi
+  # 持有者已退出临界区却没释放（被 kill -9 / 旧版脚本）：按 mtime 兜底清理
+  LOCK_AGE=$(( $(date +%s) - $(stat -f%m "$LOCK" 2>/dev/null || echo 0) ))
+  if [ "$LOCK_AGE" -gt 120 ]; then
+    log "stale lock (age ${LOCK_AGE}s, pid ${LP:-unknown}) -> remove"
+    rm -rf "$LOCK" 2>/dev/null
+    continue
+  fi
+  sleep 1
+done
+if [ "$LOCK_OK" = 1 ]; then
+  trap 'release_lock' EXIT INT TERM
+else
+  log "WARN: lock not acquired after ${LOCK_TRIES}s, continue without lock"
+fi
+
+# 找同账号旧连接：优先用 sessions/<user> 精确记录，回退 tnsnames 旧端口
+OLD_PORT=""
+OLD_PID=""
+STATE_DIR="$TNS_DIR/sessions"
+STATE=""
+if [ -n "$DBUSER" ]; then
+  SAFE_USER=$(printf '%s' "$DBUSER" | tr -c 'A-Za-z0-9_.-' '_')
+  STATE="$STATE_DIR/$SAFE_USER"
+  mkdir -p "$STATE_DIR"
+fi
+if [ -n "$STATE" ] && [ -f "$STATE" ]; then
+  read -r SP SPID < "$STATE" || true
+  if [ -n "${SP:-}" ] && [ -n "${SPID:-}" ] && [ "$SP" != "$PORT" ]; then
+    if kill -0 "$SPID" 2>/dev/null && is_usmsso "$SPID" && lsof -nP -a -p "$SPID" -iTCP:"$SP" -sTCP:LISTEN -t >/dev/null 2>&1; then
+      OLD_PORT="$SP"
+      OLD_PID="$SPID"
+    fi
+  fi
+fi
+if [ -z "$OLD_PID" ] && [ -n "$DBUSER" ] && [ -f "$TNS" ]; then
+  TPORT=$(awk -v u="$DBUSER" 'index($0, u"=")==1 { if (match($0, /PORT=[0-9]+/)) { print substr($0, RSTART+5, RLENGTH-5); exit } }' "$TNS")
+  if [ -n "$TPORT" ] && [ "$TPORT" != "$PORT" ]; then
+    P=$(listener_pid "$TPORT")
+    if [ -n "$P" ] && is_usmsso "$P"; then OLD_PORT="$TPORT"; OLD_PID="$P"; fi
+  fi
+fi
+
+if [ -n "$OLD_PID" ]; then
+  log "old session for $DBUSER: port=$OLD_PORT pid=$OLD_PID"
+  if [ "$DRY_RUN" = 1 ]; then
+    log "[dry-run] would ask: close old $DBUSER on port $OLD_PORT?"
+  else
+    CHOICE=$(osascript <<APPLESCRIPT 2>/dev/null
+try
+  set r to display dialog "$DBUSER 已有旧连接（端口 $OLD_PORT）。要关闭它并切换到新会话吗？" buttons {"保留两个", "关闭旧连接"} default button "关闭旧连接" with title "堡垒机同步" giving up after 60
+  return (button returned of r) & "|" & (gave up of r)
+on error errMsg
+  return "error|" & errMsg
+end try
+APPLESCRIPT
+)
+    BUTTON="${CHOICE%%|*}"
+    GAVEUP="${CHOICE##*|}"
+    log "dialog result: [$CHOICE] button=[$BUTTON] gaveup=[$GAVEUP]"
+    if [ "$GAVEUP" = "true" ]; then
+      log "dialog timed out -> keep old session"
+    elif [ "$BUTTON" = "关闭旧连接" ]; then
+      log "closing old usmsso pid=$OLD_PID port=$OLD_PORT"
+      kill "$OLD_PID" 2>/dev/null || true
+      for ((i=0; i<10; i++)); do
+        kill -0 "$OLD_PID" 2>/dev/null || break
+        sleep 0.3
+      done
+      if kill -0 "$OLD_PID" 2>/dev/null; then
+        log "old usmsso still alive -> SIGKILL"
+        kill -9 "$OLD_PID" 2>/dev/null || true
+      fi
+    else
+      log "keep old session"
+    fi
+  fi
+else
+  log "no live old session for $DBUSER"
+fi
+
+# 跑 dd 更新 tnsnames / DataGrip 数据源，并确保 DBX 有对应账号连接（两种客户端都同步）
+if [ "$DRY_RUN" = 1 ]; then
+  log "[dry-run] would run $DD"
+  log "[dry-run] would ensure DBX connection for $DBUSER via $DBX_HELPER"
+else
+  log "run $DD"
+  if "$DD"; then
+    if [ -n "$STATE" ]; then
+      printf '%s %s\n' "$PORT" "$LPID" > "$STATE"
+      log "session state: $STATE -> port=$PORT pid=$LPID"
+    fi
+  else
+    log "dd failed"
+    osascript -e 'display notification "dd 同步失败，见 bastion-shim.log" with title "堡垒机同步失败"' >/dev/null 2>&1 || true
+  fi
+  if [ -x "$DBX_HELPER" ]; then
+    log "ensure DBX connection: $DBX_HELPER $DBUSER"
+    if ! "$DBX_HELPER" "$DBUSER"; then
+      log "bastion2dbx failed (continuing)"
+      osascript -e 'display notification "DBX 连接同步失败，见 bastion-shim.log" with title "堡垒机同步失败"' >/dev/null 2>&1 || true
+    fi
+  else
+    log "WARN: DBX helper missing: $DBX_HELPER"
+  fi
+fi
+
+# 临界区结束：立刻释放锁，之后的 open / keeper 不再持锁
+release_lock
+
+# 打开目标客户端
+if [ "$CLIENT" = "datagrip" ]; then
+  CLIENT_APP="DataGrip"
+  CLIENT_PATTERN='DataGrip.app/Contents/MacOS/datagrip'
+else
+  CLIENT_APP="DBX"
+  CLIENT_PATTERN='^/Applications/DBX\.app/Contents/MacOS/dbx$'
+fi
+if [ "$DRY_RUN" = 1 ]; then
+  log "[dry-run] would open $CLIENT_APP"
+else
+  log "open $CLIENT_APP"
+  open -a "$CLIENT_APP" >/dev/null 2>&1 || osascript -e "display notification \"无法打开 $CLIENT_APP\" with title \"堡垒机 shim\"" >/dev/null 2>&1 || true
+fi
+
+if [ "$DRY_RUN" = 1 ] || [ "$ONCE" = 1 ]; then
+  log "dry-run/once -> exit"
+  exit 0
+fi
+
+# 跟随目标客户端存活；父进程 usmsso 退出后也退出
+log "keeper start (ppid=$PPID, client=$CLIENT_APP)"
+for ((i=0; i<30; i++)); do
+  pgrep -f "$CLIENT_PATTERN" >/dev/null 2>&1 && break
+  sleep 1
+done
+
+while true; do
+  if ! ps -p "$PPID" -o comm= 2>/dev/null | grep -q 'usmsso'; then
+    log "parent usmsso exited -> keeper stop"
+    break
+  fi
+  if ! pgrep -f "$CLIENT_PATTERN" >/dev/null 2>&1; then
+    log "$CLIENT_APP quit -> keeper stop"
+    break
+  fi
+  sleep 5
+done
+log "==== shim exit ===="
+exit 0

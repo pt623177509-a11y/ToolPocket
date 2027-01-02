@@ -96,10 +96,12 @@ func (m *model) quickOpenResults() []quickResult {
 	}
 	query := strings.ToLower(strings.TrimSpace(m.quickQuery))
 	var out []quickResult
-	for mi := range proj.Modules {
-		mod := &proj.Modules[mi]
+	for _, mod := range proj.ModulesWithQuick() {
 		for ii := range mod.Items {
 			it := &mod.Items[ii]
+			if m.isQuickDraft(it.ID) {
+				continue
+			}
 			if it.Kind == store.KindFolder {
 				label := mod.Name + " / " + it.Name
 				if query == "" || strings.Contains(strings.ToLower(label), query) {

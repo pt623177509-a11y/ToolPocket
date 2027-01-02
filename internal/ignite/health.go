@@ -76,7 +76,13 @@ func cleanHealthURL(raw string) string {
 func (e *Engine) healthProcessActive(rt *Runtime, pid int) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	return rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid && rt.status != StatusStopping
+	if rt.status == StatusStopping {
+		return false
+	}
+	if rt.pid == pid {
+		return true
+	}
+	return rt.pid == 0 && rt.cmd != nil && rt.cmd.Process != nil && rt.cmd.Process.Pid == pid
 }
 
 func probeTarget(ctx context.Context, t healthTarget) HealthState {

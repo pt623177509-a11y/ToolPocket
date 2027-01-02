@@ -32,6 +32,19 @@ type listItem struct {
 	project Project
 }
 
+const (
+	// Parsed transcripts kept in memory for quick switching back to a recently
+	// opened session. Large sessions are left out so the cache stays small.
+	maxCachedTranscripts     = 3
+	maxCachedTranscriptBytes = 8 << 20
+)
+
+type cachedTranscript struct {
+	size    int64
+	modTime int64
+	tr      *Transcript
+}
+
 // Message type filters for the transcript.
 const (
 	typeUser      = "user"
@@ -117,6 +130,11 @@ type Model struct {
 	searching     bool
 	searchGen     int
 	searchCancel  context.CancelFunc
+	searchCache   *searchCache
+	searchMu      sync.Mutex
+
+	transcriptCache map[string]cachedTranscript
+	transcriptOrder []string
 
 	findQuery    string
 	findMatches  []FindMatch
@@ -166,22 +184,23 @@ func NewWithRoots(roots Roots, cachePath, prefsPath string, post func(func()), i
 		}
 	}
 	m := &Model{
-		root:           root,
-		sources:        sources,
-		rootsHint:      strings.Join(hints, "、"),
-		cachePath:      cachePath,
-		prefsPath:      prefsPath,
-		post:           post,
-		invalidate:     invalidate,
-		expanded:       map[string]bool{},
-		subagents:      map[string]*Transcript{},
-		subagentEr:     map[string]string{},
-		projectSplit:   ui.SplitterState{Pos: 220},
-		listSplit:      ui.SplitterState{Pos: 300},
-		highlightEntry: -1,
-		jumpEntry:      -1,
-		jumpBlock:      -1,
-		hiddenTypes:    map[string]bool{},
+		root:            root,
+		sources:         sources,
+		rootsHint:       strings.Join(hints, "、"),
+		cachePath:       cachePath,
+		prefsPath:       prefsPath,
+		post:            post,
+		invalidate:      invalidate,
+		expanded:        map[string]bool{},
+		subagents:       map[string]*Transcript{},
+		subagentEr:      map[string]string{},
+		projectSplit:    ui.SplitterState{Pos: 220},
+		listSplit:       ui.SplitterState{Pos: 300},
+		highlightEntry:  -1,
+		jumpEntry:       -1,
+		jumpBlock:       -1,
+		hiddenTypes:     map[string]bool{},
+		transcriptCache: map[string]cachedTranscript{},
 	}
 	m.prefs = loadPrefs(prefsPath)
 	if m.prefs.ProjectSort != projectSortNameAsc && m.prefs.ProjectSort != projectSortNameDesc {
@@ -303,7 +322,14 @@ func (m *Model) Activate() {
 	if needScan {
 		m.startScan()
 	}
-	if m.scanned && m.selectedID == "" && m.prefs.LastSession != "" {
+	if m.scanned {
+		m.restoreLastSession()
+	}
+}
+
+// restoreLastSession loads the previously opened session when none is selected.
+func (m *Model) restoreLastSession() {
+	if m.selectedID == "" && m.prefs.LastSession != "" {
 		if meta, ok := m.findMeta(m.prefs.LastSession, m.prefs.ProjectDir); ok {
 			m.startLoad(meta, -1, -1)
 		}
@@ -318,6 +344,17 @@ func (m *Model) ReloadSync() error {
 	}
 	m.applyProjects(projects, "")
 	return nil
+}
+
+// applyCachedProjects shows the list rebuilt from the index cache while a full
+// scan is still running in the background.
+func (m *Model) applyCachedProjects(projects []Project) {
+	m.allProjects = projects
+	m.scanErr = ""
+	m.scanned = true
+	m.projects = m.allProjects
+	m.sortSidebarProjects()
+	m.rebuildRows()
 }
 
 func (m *Model) applyProjects(projects []Project, errMsg string) {
@@ -395,7 +432,8 @@ func (m *Model) SetAgentFilter(agent string) {
 	}
 	m.rebuildRows()
 	if strings.TrimSpace(m.searchQuery) != "" {
-		m.SearchSync(m.searchQuery)
+		// Searching builds the search cache lazily, so keep it off the click path.
+		m.onSearchChanged()
 	}
 	m.SavePrefs()
 }
@@ -468,6 +506,17 @@ func (m *Model) startScan() {
 	cachePath := m.cachePath
 	sources := m.sources
 	go func() {
+		// Show the last saved list at once; the full scan follows and replaces
+		// it with fresh metadata.
+		if cached := ScanCached(sources, cachePath); len(cached) > 0 {
+			m.postUI(func() {
+				if m.scanGen != gen {
+					return
+				}
+				m.applyCachedProjects(cached)
+				m.restoreLastSession()
+			})
+		}
 		projects, _, err := ScanSources(sources, cachePath)
 		msg := ""
 		if err != nil {
@@ -478,11 +527,7 @@ func (m *Model) startScan() {
 				return
 			}
 			m.applyProjects(projects, msg)
-			if m.selectedID == "" && m.prefs.LastSession != "" {
-				if meta, ok := m.findMeta(m.prefs.LastSession, m.prefs.ProjectDir); ok {
-					m.startLoad(meta, -1, -1)
-				}
-			}
+			m.restoreLastSession()
 		})
 	}()
 }
@@ -560,22 +605,77 @@ func (m *Model) SelectSync(meta SessionMeta) error {
 	m.subagentEr = map[string]string{}
 	m.findMatches = nil
 	m.findPos = 0
-	tr, err := ParseSessionAgent(meta.Agent, meta.Path)
-	if err != nil {
-		m.loadErr = err.Error()
-		return err
+	tr := m.cachedTranscript(meta.Path)
+	if tr == nil {
+		var err error
+		tr, err = ParseSessionAgent(meta.Agent, meta.Path)
+		if err != nil {
+			m.loadErr = err.Error()
+			return err
+		}
+		m.storeTranscript(meta.Path, tr)
 	}
-	if tr.Title == "" && meta.Title != "" {
-		tr.Title = meta.Title
+	m.jumpPending = false
+	m.highlightEntry = -1
+	m.applyLoadedTranscript(tr, meta.Title)
+	m.transcriptList.ScrollTo(0, ui.ListStart)
+	return nil
+}
+
+// cachedTranscript returns the parsed transcript kept in memory for path when
+// the file has not changed since it was parsed.
+func (m *Model) cachedTranscript(path string) *Transcript {
+	if path == "" || m.transcriptCache == nil {
+		return nil
+	}
+	ent, ok := m.transcriptCache[path]
+	if !ok {
+		return nil
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Size() != ent.size || st.ModTime().UnixNano() != ent.modTime {
+		delete(m.transcriptCache, path)
+		return nil
+	}
+	return ent.tr
+}
+
+// storeTranscript keeps a small parsed transcript in memory so switching back
+// to a recently opened session is instant.
+func (m *Model) storeTranscript(path string, tr *Transcript) {
+	if path == "" || tr == nil || m.transcriptCache == nil {
+		return
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Size() > maxCachedTranscriptBytes {
+		return
+	}
+	if _, ok := m.transcriptCache[path]; !ok {
+		m.transcriptOrder = append(m.transcriptOrder, path)
+	}
+	m.transcriptCache[path] = cachedTranscript{size: st.Size(), modTime: st.ModTime().UnixNano(), tr: tr}
+	for len(m.transcriptOrder) > maxCachedTranscripts {
+		oldest := m.transcriptOrder[0]
+		m.transcriptOrder = m.transcriptOrder[1:]
+		if oldest != path {
+			delete(m.transcriptCache, oldest)
+		}
+	}
+}
+
+// applyLoadedTranscript installs a parsed transcript and refreshes the derived
+// views. It runs on the window thread.
+func (m *Model) applyLoadedTranscript(tr *Transcript, metaTitle string) {
+	if tr.Title == "" && metaTitle != "" {
+		tr.Title = metaTitle
 	}
 	m.transcript = tr
 	m.rebuildVisible()
 	m.recomputeFind()
-	m.jumpPending = false
-	m.highlightEntry = -1
-	m.transcriptList.ScrollTo(0, ui.ListStart)
+	if m.jumpPending {
+		m.applyJump()
+	}
 	m.SavePrefs()
-	return nil
 }
 
 func (m *Model) startLoad(meta SessionMeta, jumpEntry, jumpBlock int) {
@@ -601,6 +701,11 @@ func (m *Model) startLoad(meta SessionMeta, jumpEntry, jumpBlock int) {
 	path := meta.Path
 	agent := meta.Agent
 	metaTitle := meta.Title
+	if tr := m.cachedTranscript(path); tr != nil {
+		m.loadingTranscript = false
+		m.applyLoadedTranscript(tr, metaTitle)
+		return
+	}
 	go func() {
 		tr, err := ParseSessionAgent(agent, path)
 		m.postUI(func() {
@@ -612,16 +717,8 @@ func (m *Model) startLoad(meta SessionMeta, jumpEntry, jumpBlock int) {
 				m.loadErr = err.Error()
 				return
 			}
-			if tr.Title == "" && metaTitle != "" {
-				tr.Title = metaTitle
-			}
-			m.transcript = tr
-			m.rebuildVisible()
-			m.recomputeFind()
-			if m.jumpPending {
-				m.applyJump()
-			}
-			m.SavePrefs()
+			m.storeTranscript(path, tr)
+			m.applyLoadedTranscript(tr, metaTitle)
 		})
 	}()
 }
@@ -901,9 +998,41 @@ func (m *Model) SearchSync(query string) {
 		m.searching = false
 		return
 	}
-	m.searchResults = SearchAll(m.filteredProjects(), q, 80)
+	m.searchResults = m.runSearch(context.Background(), m.filteredProjects(), q, 80)
 	m.searched = true
 	m.searching = false
+}
+
+// runSearch attaches the lazily built search text to a private copy of the
+// projects and searches it. The search cache file is read once per model and
+// only refreshed for sessions whose file changed since it was written.
+func (m *Model) runSearch(ctx context.Context, projects []Project, query string, limit int) []SearchHit {
+	projects = cloneProjectsForSearch(projects)
+	m.searchMu.Lock()
+	defer m.searchMu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if m.searchCache == nil {
+		c, _ := loadSearchCache(m.cachePath)
+		m.searchCache = c
+	}
+	if attachSearchCache(projects, m.searchCache) {
+		saveSearchCache(m.cachePath, m.searchCache)
+	}
+	return SearchAllContext(ctx, projects, query, limit)
+}
+
+// cloneProjectsForSearch copies the project and session slices so attaching
+// search text never writes into the model's slices while the page reads them.
+func cloneProjectsForSearch(projects []Project) []Project {
+	out := make([]Project, len(projects))
+	for i, p := range projects {
+		out[i] = p
+		out[i].Sessions = slices.Clone(p.Sessions)
+		out[i].Agents = slices.Clone(p.Agents)
+	}
+	return out
 }
 
 func (m *Model) onSearchChanged() {
@@ -930,7 +1059,7 @@ func (m *Model) onSearchChanged() {
 			return
 		case <-timer.C:
 		}
-		res := SearchAllContext(ctx, projects, q, 80)
+		res := m.runSearch(ctx, projects, q, 80)
 		if ctx.Err() != nil {
 			return
 		}

@@ -73,6 +73,92 @@ type Project struct {
 	// into Tabs and clears it.
 	OpenTabs  []string `json:"openTabs,omitempty"`
 	ActiveTab string   `json:"activeTab,omitempty"`
+	// Quick is the 快捷调用 bench: requests saved on the fly, kept out of the
+	// project's Modules until the user moves one into a module with
+	// PromoteRequest. Nil until the bench is first used.
+	Quick *Module `json:"quick,omitempty"`
+}
+
+// QuickModuleName is the display name of the quick-call bench.
+const QuickModuleName = "快捷调用"
+
+// EnsureQuickModule returns the project's quick-call bench, creating an empty
+// one when the project has none.
+func (p *Project) EnsureQuickModule() *Module {
+	if p == nil {
+		return nil
+	}
+	if p.Quick == nil {
+		p.Quick = &Module{ID: NewID("mod"), Name: QuickModuleName, Auth: Auth{Type: AuthNone}}
+	}
+	return p.Quick
+}
+
+// ModulesWithQuick returns a pointer to every module of the project plus the
+// quick-call bench when it exists, for read-only walks that should see both.
+func (p *Project) ModulesWithQuick() []*Module {
+	if p == nil {
+		return nil
+	}
+	out := make([]*Module, 0, len(p.Modules)+1)
+	for i := range p.Modules {
+		out = append(out, &p.Modules[i])
+	}
+	if p.Quick != nil {
+		out = append(out, p.Quick)
+	}
+	return out
+}
+
+// ModuleByID returns the project's module with the given ID, or the quick
+// bench when the ID names it. It is nil when the ID is neither.
+func (p *Project) ModuleByID(id string) *Module {
+	if p == nil || id == "" {
+		return nil
+	}
+	for i := range p.Modules {
+		if p.Modules[i].ID == id {
+			return &p.Modules[i]
+		}
+	}
+	if p.Quick != nil && p.Quick.ID == id {
+		return p.Quick
+	}
+	return nil
+}
+
+// PromoteRequest moves a request out of the quick bench into the module
+// moduleID, appended to that module's root. parentID is ignored unless it
+// names a folder of the destination module (empty means the module root). It
+// returns the moved item, or nil when the request or the destination is
+// missing.
+func (w *Workspace) PromoteRequest(quickModuleID, requestID, moduleID, parentID string) *Item {
+	src := w.FindModule(quickModuleID)
+	if src == nil || moduleID == "" || moduleID == quickModuleID {
+		return nil
+	}
+	dst := w.FindModule(moduleID)
+	if dst == nil {
+		return nil
+	}
+	idx := -1
+	for i := range src.Items {
+		if src.Items[i].ID == requestID && src.Items[i].Kind == KindRequest {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	it := src.Items[idx]
+	src.Items = append(src.Items[:idx], src.Items[idx+1:]...)
+	if parentID != "" && !dst.isFolder(parentID) {
+		parentID = ""
+	}
+	it.ParentID = parentID
+	dst.Items = append(dst.Items, it)
+	return &dst.Items[len(dst.Items)-1]
 }
 
 // Tab is one open tab instance. CaseID is empty for an interface tab.
@@ -516,49 +602,24 @@ func (w *Workspace) Normalize() {
 			w.Projects[i].Name = "未命名项目"
 		}
 		for mi := range w.Projects[i].Modules {
-			mod := &w.Projects[i].Modules[mi]
-			if mod.Auth.Type == "" {
-				mod.Auth.Type = AuthNone
+			normalizeModule(&w.Projects[i].Modules[mi], oldVersion)
+		}
+		if q := w.Projects[i].Quick; q != nil {
+			// A hand-edited or older bench may miss its ID or name; keep it
+			// addressable. Its ID never clashes with a module of the project.
+			if q.ID == "" {
+				q.ID = NewID("mod")
 			}
-			for ii := range mod.Items {
-				it := &mod.Items[ii]
-				switch it.Kind {
-				case KindFolder:
-					if it.Auth == nil {
-						it.Auth = &Auth{Type: AuthInherit}
-					} else if it.Auth.Type == "" {
-						it.Auth.Type = AuthInherit
-					}
-				case KindRequest:
-					if it.Request != nil {
-						// Authentication inherits by default (from folder chain or
-						// module). Workspaces written before version 3 stored the
-						// old default "none"; migrate those to inherit as well.
-						if it.Request.Auth.Type == "" || (oldVersion < 3 && it.Request.Auth.Type == AuthNone) {
-							it.Request.Auth.Type = AuthInherit
-						}
-						// Older workspaces did not store path parameters; pick
-						// them up from the {{name}} placeholders in the path.
-						ParseURLIntoPathParams(it.Request)
-					}
-					for ci := range it.Cases {
-						cs := &it.Cases[ci]
-						if cs.ID == "" {
-							cs.ID = NewID("case")
-						}
-						if cs.Name == "" {
-							cs.Name = "用例"
-						}
-						if cs.Request.Auth.Type == "" {
-							cs.Request.Auth.Type = AuthInherit
-						}
-						if cs.Request.Body.Type == "" {
-							cs.Request.Body.Type = BodyNone
-						}
-						ParseURLIntoPathParams(&cs.Request)
-					}
+			if q.Name == "" {
+				q.Name = QuickModuleName
+			}
+			for mi := range w.Projects[i].Modules {
+				if w.Projects[i].Modules[mi].ID == q.ID {
+					q.ID = NewID("mod")
+					break
 				}
 			}
+			normalizeModule(q, oldVersion)
 		}
 	}
 	if w.FindProject(w.ActiveProjectID) == nil {
@@ -634,6 +695,53 @@ func (w *Workspace) Normalize() {
 	w.Version = Version
 }
 
+// normalizeModule repairs one module's auth, items, cases and path params so a
+// workspace written by an older version loads whole.
+func normalizeModule(mod *Module, oldVersion int) {
+	if mod.Auth.Type == "" {
+		mod.Auth.Type = AuthNone
+	}
+	for ii := range mod.Items {
+		it := &mod.Items[ii]
+		switch it.Kind {
+		case KindFolder:
+			if it.Auth == nil {
+				it.Auth = &Auth{Type: AuthInherit}
+			} else if it.Auth.Type == "" {
+				it.Auth.Type = AuthInherit
+			}
+		case KindRequest:
+			if it.Request != nil {
+				// Authentication inherits by default (from folder chain or
+				// module). Workspaces written before version 3 stored the
+				// old default "none"; migrate those to inherit as well.
+				if it.Request.Auth.Type == "" || (oldVersion < 3 && it.Request.Auth.Type == AuthNone) {
+					it.Request.Auth.Type = AuthInherit
+				}
+				// Older workspaces did not store path parameters; pick
+				// them up from the {{name}} placeholders in the path.
+				ParseURLIntoPathParams(it.Request)
+			}
+			for ci := range it.Cases {
+				cs := &it.Cases[ci]
+				if cs.ID == "" {
+					cs.ID = NewID("case")
+				}
+				if cs.Name == "" {
+					cs.Name = "用例"
+				}
+				if cs.Request.Auth.Type == "" {
+					cs.Request.Auth.Type = AuthInherit
+				}
+				if cs.Request.Body.Type == "" {
+					cs.Request.Body.Type = BodyNone
+				}
+				ParseURLIntoPathParams(&cs.Request)
+			}
+		}
+	}
+}
+
 func appendUnique(list []string, id string) []string {
 	for _, existing := range list {
 		if existing == id {
@@ -648,9 +756,9 @@ func requestInProject(p *Project, requestID string) bool {
 }
 
 func requestItemInProject(p *Project, requestID string) *Item {
-	for mi := range p.Modules {
-		for ii := range p.Modules[mi].Items {
-			it := &p.Modules[mi].Items[ii]
+	for _, mod := range p.ModulesWithQuick() {
+		for ii := range mod.Items {
+			it := &mod.Items[ii]
 			if it.Kind == KindRequest && it.ID == requestID {
 				return it
 			}
@@ -778,34 +886,57 @@ func (w *Workspace) MoveProject(id string, dir int) bool {
 	return true
 }
 
-// FindModule returns the module with the given ID in any project.
+// FindModule returns the module with the given ID in any project. The quick
+// bench of a project answers too: it behaves as a module while it is open.
 func (w *Workspace) FindModule(id string) *Module {
 	if id == "" {
 		return nil
 	}
 	for pi := range w.Projects {
-		mods := w.Projects[pi].Modules
-		for mi := range mods {
-			if mods[mi].ID == id {
-				return &w.Projects[pi].Modules[mi]
-			}
+		if mod := w.Projects[pi].ModuleByID(id); mod != nil {
+			return mod
 		}
 	}
 	return nil
 }
 
+// ProjectOfModule returns the project that owns a module or a quick bench.
+func (w *Workspace) ProjectOfModule(moduleID string) *Project {
+	if moduleID == "" {
+		return nil
+	}
+	for pi := range w.Projects {
+		if w.Projects[pi].ModuleByID(moduleID) != nil {
+			return &w.Projects[pi]
+		}
+	}
+	return nil
+}
+
+// IsQuickModule reports whether moduleID names the quick bench of a project.
+func (w *Workspace) IsQuickModule(moduleID string) bool {
+	if moduleID == "" {
+		return false
+	}
+	for pi := range w.Projects {
+		if q := w.Projects[pi].Quick; q != nil && q.ID == moduleID {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureActiveModule picks the first module of the active project when none is
-// selected or the selected one no longer exists there.
+// selected or the selected one no longer exists there. The quick bench counts
+// as a selection of the active project while it is open.
 func (w *Workspace) EnsureActiveModule() {
 	p := w.ActiveProject()
 	if p == nil {
 		w.ActiveModuleID = ""
 		return
 	}
-	for i := range p.Modules {
-		if p.Modules[i].ID == w.ActiveModuleID {
-			return
-		}
+	if p.ModuleByID(w.ActiveModuleID) != nil {
+		return
 	}
 	w.ActiveModuleID = ""
 	if len(p.Modules) > 0 {
@@ -813,29 +944,25 @@ func (w *Workspace) EnsureActiveModule() {
 	}
 }
 
-// ActiveModule returns the currently selected module of the active project.
+// ActiveModule returns the currently selected module of the active project;
+// while the quick bench is open it is that bench.
 func (w *Workspace) ActiveModule() *Module {
 	p := w.ActiveProject()
 	if p == nil || w.ActiveModuleID == "" {
 		return nil
 	}
-	for i := range p.Modules {
-		if p.Modules[i].ID == w.ActiveModuleID {
-			return &p.Modules[i]
-		}
-	}
-	return nil
+	return p.ModuleByID(w.ActiveModuleID)
 }
 
-// FindRequest returns the request item with the given ID across all projects.
+// FindRequest returns the request item with the given ID across all projects,
+// the quick benches included.
 func (w *Workspace) FindRequest(id string) *Item {
 	for pi := range w.Projects {
-		mods := w.Projects[pi].Modules
-		for mi := range mods {
-			items := mods[mi].Items
+		for _, mod := range w.Projects[pi].ModulesWithQuick() {
+			items := mod.Items
 			for i := range items {
 				if items[i].Kind == KindRequest && items[i].ID == id {
-					return &w.Projects[pi].Modules[mi].Items[i]
+					return &items[i]
 				}
 			}
 		}
@@ -844,16 +971,12 @@ func (w *Workspace) FindRequest(id string) *Item {
 }
 
 // FindItem returns any item (folder or request) with the given ID and its
-// module.
+// module; a quick bench item answers with the bench as its module.
 func (w *Workspace) FindItem(id string) (*Module, *Item) {
 	for pi := range w.Projects {
-		mods := w.Projects[pi].Modules
-		for mi := range mods {
-			items := mods[mi].Items
-			for i := range items {
-				if items[i].ID == id {
-					return &w.Projects[pi].Modules[mi], &w.Projects[pi].Modules[mi].Items[i]
-				}
+		for _, mod := range w.Projects[pi].ModulesWithQuick() {
+			if it := mod.FindItem(id); it != nil {
+				return mod, it
 			}
 		}
 	}

@@ -130,6 +130,9 @@ func (m *model) closeOwnShortcut() bool {
 // the objects it replaces.
 func (m *model) restoreWorkspace(ws *store.Workspace) {
 	m.ws = ws
+	if m.quickDraftID != "" && m.ws.FindRequest(m.quickDraftID) == nil {
+		m.clearQuickDraft()
+	}
 	m.bodyKey, m.jsonKey, m.jsonRoot, m.jsonErr = "", "", nil, ""
 	m.urlEditKey = ""
 	m.reqTabKey = ""

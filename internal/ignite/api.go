@@ -24,10 +24,20 @@ func New(dataDir string, inv *app.Invalidator) *App {
 // Ignite tab is active.
 func (a *App) View() { a.m.page() }
 
-// OnClosed saves UI state and stops running services.
+// OnClosed saves UI state; running services are left running unless the
+// "退出时保留服务运行" setting is off.
 func (a *App) OnClosed() {
-	a.m.saveUIState()
-	a.eng.StopAllSync()
+	a.m.onExit()
+}
+
+// OnSignalExit saves UI state on SIGINT/SIGTERM, honoring the same setting.
+func (a *App) OnSignalExit() {
+	a.m.onExit()
+}
+
+// SettingsView is Ignite's settings page in ToolPocket's settings dialog.
+func (a *App) SettingsView(t gfx.Theme) {
+	a.m.SettingsView(t)
 }
 
 // StopAllSync stops every service started by Ignite.

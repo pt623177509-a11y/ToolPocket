@@ -202,8 +202,8 @@ func (m *Model) autoSidebarWidth() float32 {
 			width = w
 		}
 		for _, v := range g.Views {
-			// row margin 12 + left indent 26 + right pad 8 (hierarchy line sits at the group chevron, 14)
-			w := float32(46) + canvas.TextWidthStyle(m.DisplayName(v), nameStyle)
+			// row margin 12 + left indent 34 + right pad 8 (hierarchy line sits under the group name text, 26)
+			w := float32(54) + canvas.TextWidthStyle(m.DisplayName(v), nameStyle)
 			if w > width {
 				width = w
 			}
@@ -319,13 +319,13 @@ func (m *Model) viewRow(t gfx.Theme, v DataView, groupKey string, continues bool
 	vid := ui.ID()
 	drag := dragItem{kind: "view", group: groupKey, title: v.Title}
 	m.dragTargets[vid] = drag
-	row := ui.Row().FillWidth().PadY(6).PadLeft(26).PadRight(8).Gap(8).Items(ui.Center).
+	row := ui.Row().FillWidth().PadY(6).PadLeft(34).PadRight(8).Gap(8).Items(ui.Center).
 		Radius(skin.Radius(6)).MarginX(6).Background(bg).Hit(vid, "数据视图 "+v.Title).
 		Draw(func(d *ui.DrawContext) {
 			// Like Ignite's folder rows: a vertical guide under the group's
-			// chevron marks which group the view belongs to; the last view
+			// name text marks which group the view belongs to; the last view
 			// ends in a rounded elbow.
-			uistyle.TreeGuide(d, d.Rect.X+14, d.Rect.X+24, continues, t.Border)
+			uistyle.TreeGuide(d, d.Rect.X+26, d.Rect.X+32, continues, t.Border)
 		}).Children(func() {
 		ui.Text(m.DisplayName(v)).FontSize(13).Grow(1).Ellipsis()
 	})
@@ -568,18 +568,33 @@ func (m *Model) resultsCard(t gfx.Theme) {
 			ui.Text(msg).FontSize(12).Color(t.MutedForeground).Pad(16)
 			return
 		}
-		ui.Scroll().Grow(1).FillWidth().Children(func() {
-			for i, h := range m.hits {
-				m.resultRow(t, i, h)
+		m.hitList.Label = func(i int) string {
+			if i < 0 || i >= len(m.hits) {
+				return ""
 			}
-		})
+			return "日志 " + m.hits[i].ID
+		}
+		m.hitList.NoTypeahead = true
+		ui.List(&m.hitList, len(m.hits), func(row ui.ListRow) {
+			m.resultRow(t, row)
+		}).Label("日志列表").Grow(1)
+		if m.hitList.Changed() {
+			if sel := m.hitList.Selected(); sel >= 0 && sel < len(m.hits) {
+				ui.After(func() { m.SelectHit(sel) })
+			}
+		}
 	})
 }
 
 // resultRow is one table row: a time cell and a message cell, separated by a
 // real drawn column border. The message cell is selectable text; right-click
 // (on either cell) opens the detail / around-documents menu.
-func (m *Model) resultRow(t gfx.Theme, i int, h Hit) {
+func (m *Model) resultRow(t gfx.Theme, row ui.ListRow) {
+	i := row.Index
+	if i < 0 || i >= len(m.hits) {
+		return
+	}
+	h := m.hits[i]
 	selected := m.selectedHit == i
 	center := m.aroundMode && i == m.aroundCenter
 	bg := gfx.Color{}
@@ -589,23 +604,33 @@ func (m *Model) resultRow(t gfx.Theme, i int, h Hit) {
 	case selected:
 		bg = accentSoft(t, 0.10)
 	}
-	ui.KeyInt(i)
-	row := ui.Row().FillWidth().Background(bg).Hover(ui.Look{}.Background(t.Hover)).
-		Hit(ui.ID(), "日志 "+h.ID).Children(func() {
+	timeText := hitTime(h.Timestamp)
+	if i < len(m.hitTimes) {
+		timeText = m.hitTimes[i]
+	}
+	row.Element.FillWidth().Background(bg).Hover(ui.Look{}.Background(t.Hover)).Children(func() {
 		ui.Column().Width(timeColWidth).Shrink(0).PadSides(8, 10, 6, 12).Justify(ui.Center).Children(func() {
 			if center {
 				ui.Row().Gap(4).Items(ui.Center).Children(func() {
 					ui.Text("▶").FontSize(10).Color(t.Primary).Shrink(0)
-					ui.Text(hitTime(h.Timestamp)).FontSize(12).Mono().Weight(600).Color(t.Primary).Ellipsis()
+					ui.Text(timeText).FontSize(12).Mono().Weight(600).Color(t.Primary).Ellipsis()
 				})
 			} else {
-				ui.Text(hitTime(h.Timestamp)).FontSize(12).Mono().Color(t.MutedForeground).Ellipsis()
+				ui.Text(timeText).FontSize(12).Mono().Color(t.MutedForeground).Ellipsis()
 			}
 		})
 		ui.Column().Width(1).Shrink(0).FillHeight().Background(t.Border)
 		if i < len(m.rowViews) {
 			idx := i
 			msg := rowMessage(h)
+			if i < len(m.hitMessages) {
+				msg = m.hitMessages[i]
+			}
+			var ranges [][2]int
+			precomputed := i < len(m.hitRanges)
+			if precomputed {
+				ranges = m.hitRanges[i]
+			}
 			terms := m.highlightTerms
 			m.rowViews[i].Declare(textview.Spec{
 				Label:      "日志内容 " + h.ID,
@@ -618,16 +643,21 @@ func (m *Model) resultRow(t gfx.Theme, i int, h Hit) {
 				Selection:  accentSoft(t, 0.24),
 				Menu:       func(menu *ui.MenuItems) { m.hitMenu(menu, idx) },
 				Spans: func(_ int, text string, dst []textview.Span) []textview.Span {
+					if precomputed {
+						return highlightSpansForRanges(t, ranges, dst)
+					}
 					return highlightSpans(t, terms, text, dst)
 				},
 			}).Grow(1).MinWidth(0)
 		}
 	})
-	ui.ContextMenu(row, func(menu *ui.MenuItems) { m.hitMenu(menu, i) })
-	if row.Clicked() {
-		ui.After(func() { m.SelectHit(i) })
-	}
-	ui.Divider()
+	ui.ContextMenu(row.Element, func(menu *ui.MenuItems) { m.hitMenu(menu, i) })
+	row.Element.DrawOver(func(d *ui.DrawContext) {
+		if d.Rect.Height < 1 {
+			return
+		}
+		d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height - 1, Width: d.Rect.Width, Height: 1}, t.Border)
+	})
 }
 
 // hitMenu fills the right-click menu of one result row.

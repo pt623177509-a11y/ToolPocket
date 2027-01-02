@@ -3,6 +3,7 @@ package pdmaner
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,6 +286,107 @@ func TestTabsOpenSwitchAndClose(t *testing.T) {
 	m.closeTab(0) // overview cannot be closed
 	if len(m.tabs) != 2 {
 		t.Fatalf("overview should stay: %+v", m.tabs)
+	}
+}
+
+func TestPathShownAsTooltipOnFileRow(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.pdma.json")
+	b := filepath.Join(dir, "b.pdma.json")
+	for _, p := range []string{a, b} {
+		if err := os.WriteFile(p, []byte(samplePDMA), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := OpenPath(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both files are in the recent list; a is the current one.
+	if err := m.openFile(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	findHit := func(label string) (gfx.Hit, bool) {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range driver.Snapshot().Hits {
+			if !h.IsLabel && h.Label == label {
+				return h, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+
+	if _, ok := findHit("文件路径"); ok {
+		t.Fatal("顶部不应再显示文件路径文本框")
+	}
+	if _, ok := findHit("打开"); ok {
+		t.Fatal("去掉路径框后不应再显示「打开」按钮")
+	}
+	if _, ok := findHit("打开文件…"); !ok {
+		t.Fatal("「打开文件…」按钮应保留")
+	}
+	row, ok := findHit("当前文件 a")
+	if !ok {
+		t.Fatal("左侧当前文件行应标记为当前文件")
+	}
+	if err := driver.Move(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Advance(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var tips []string
+	for _, l := range driver.Snapshot().Labels {
+		if l.Layer == ui.TooltipLayer {
+			tips = append(tips, l.Value)
+		}
+	}
+	if got := strings.Join(tips, ""); got != a {
+		t.Fatalf("悬浮左侧文件名应显示完整路径 %q，实际 %q", a, got)
+	}
+
+	// Clicking another file row still switches to it.
+	other, ok := findHit("打开文件 b")
+	if !ok {
+		t.Fatal("找不到左侧文件 b")
+	}
+	if err := driver.Click(other.Bounds.X+other.Bounds.Width/2, other.Bounds.Y+other.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.path != b {
+		t.Fatalf("点击左侧文件未切换: %q", m.path)
+	}
+
+	// Clicking the already-open file does nothing: it must not reload the
+	// file and drop open tabs or unsaved edits.
+	m.openTab(selEntity, "E1")
+	m.dirty = true
+	row, ok = findHit("当前文件 b")
+	if !ok {
+		t.Fatal("找不到当前文件 b")
+	}
+	if err := driver.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.tabs) != 2 || m.activeTabRef().Kind != selEntity || !m.dirty {
+		t.Fatalf("点击当前文件行不应重新加载: tabs=%+v dirty=%v", m.tabs, m.dirty)
 	}
 }
 
@@ -1276,5 +1378,766 @@ func TestFieldSearchHighlightsAndRevealsRightDetailField(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("搜索字段后右侧未定位并高亮匹配字段（可能未滚动到可见区域）")
+	}
+}
+
+const diagramSamplePDMA = `{
+  "name": "关系图示例", "describe": "", "avatar": "", "version": "4.7.0",
+  "createdTime": "", "updatedTime": "", "dbConns": [],
+  "profile": {"default": {"db": "DB-MYSQL", "entityInitFields": []}, "dataTypeSupports": [{"defKey": "MYSQL", "id": "DB-MYSQL"}]},
+  "entities": [
+    {"defKey": "T_ORDER", "defName": "订单", "comment": "订单表", "fields": [
+      {"defKey": "ORDER_ID", "defName": "订单号", "type": "VARCHAR2", "len": "32", "primaryKey": true, "notNull": true, "id": "F1"},
+      {"defKey": "STATUS", "defName": "状态", "type": "VARCHAR2", "len": "8", "id": "F2"},
+      {"defKey": "CREATED_AT", "defName": "创建时间", "type": "DATE", "id": "F5", "hideInGraph": true}
+    ], "correlations": [], "id": "E1", "type": "P"},
+    {"defKey": "T_ITEM", "defName": "明细", "comment": "", "fields": [
+      {"defKey": "ITEM_ID", "defName": "明细号", "type": "VARCHAR2", "len": "32", "primaryKey": true, "id": "F3"},
+      {"defKey": "ORDER_ID", "defName": "订单号", "type": "VARCHAR2", "len": "32", "id": "F4"}
+    ], "correlations": [], "id": "E2", "type": "P"}
+  ],
+  "views": [], "dicts": [], "viewGroups": [], "dataTypeMapping": {"mappings": []}, "domains": [],
+  "diagrams": [{"defKey": "DG", "defName": "订单关系图", "comment": "订单与明细", "id": "DG1", "relationType": "field",
+    "canvasData": {"cells": [
+      {"id": "c1", "shape": "table", "position": {"x": 100, "y": 100}, "size": {"width": 360, "height": 120}, "originKey": "E1", "count": 0},
+      {"id": "c2", "shape": "table", "position": {"x": 600, "y": 160}, "size": {"width": 340, "height": 100}, "originKey": "E2"},
+      {"id": "r1", "shape": "erdRelation", "source": {"cell": "c1", "port": "F2%out"}, "target": {"cell": "c2", "port": "F4%in"}, "relation": "1:n",
+        "labels": [{"attrs": {"text": {"text": "包含"}}, "position": {"distance": 0.5}}]}
+    ]}}
+  ]}`
+
+func writeDiagramSample(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "diagram.pdma.json")
+	if err := os.WriteFile(path, []byte(diagramSamplePDMA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func snapshotLabels(driver *app.Driver) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range driver.Snapshot().Labels {
+		out[l.Value] = true
+	}
+	return out
+}
+
+func snapshotHit(driver *app.Driver, label string) (gfx.Hit, bool) {
+	for _, h := range driver.Snapshot().Hits {
+		if !h.IsLabel && h.Label == label {
+			return h, true
+		}
+	}
+	return gfx.Hit{}, false
+}
+
+func TestDiagramViewerRendersAndOpensEntity(t *testing.T) {
+	m, err := OpenPath(writeDiagramSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := snapshotHit(driver, "选择 订单关系图")
+	if !ok {
+		t.Fatal("中间栏找不到关系图条目")
+	}
+	if err := driver.Click(row.Bounds.X+row.Bounds.Width/2, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := snapshotLabels(driver)
+	for _, want := range []string{
+		"订单关系图", "T_ORDER[订单]", "T_ITEM[明细]", "ORDER_ID", "STATUS", "ITEM_ID",
+		"PK", "FK", "1", "n", "包含", "2 张表 · 1 条关系",
+	} {
+		if !labels[want] {
+			t.Fatalf("关系图画布缺少文字 %q；已有：%v", want, labels)
+		}
+	}
+	if labels["CREATED_AT"] {
+		t.Fatal("hideInGraph 的字段不应画在关系图上")
+	}
+	canvasHit, ok := snapshotHit(driver, "关系图画布")
+	if !ok {
+		t.Fatal("找不到关系图画布控件")
+	}
+	_ = canvasHit
+	v := m.diagView
+	if v.zoom <= 0 || v.rect.Width <= 0 {
+		t.Fatalf("关系图未完成布局与适配: zoom=%v rect=%+v", v.zoom, v.rect)
+	}
+	if v.zoom != 1 {
+		t.Fatalf("小图应适配为 100%%，实际 %v", v.zoom)
+	}
+	// Clicking the first table opens its entity tab.
+	sc := m.sceneByID("DG1")
+	if len(sc.tables) != 2 {
+		t.Fatalf("场景表节点数量错误: %d", len(sc.tables))
+	}
+	tb := sc.tables[0]
+	cx := v.rect.X + v.panX + (tb.x+tb.w/2)*v.zoom
+	cy := v.rect.Y + v.panY + (tb.y+tb.h/2)*v.zoom
+	if err := driver.Click(cx, cy); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.diagSelKind != "table" || m.diagSelID != tb.cellID {
+		t.Fatalf("单击表节点应选中它，实际 %q %q", m.diagSelKind, m.diagSelID)
+	}
+	if tab := m.activeTabRef(); tab.Kind != selDiagram {
+		t.Fatalf("单击表节点不应切换标签: %+v", tab)
+	}
+	if err := driver.DoubleClick(cx, cy); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if tab := m.activeTabRef(); tab.Kind != selEntity || tab.ID != "E1" {
+		t.Fatalf("双击表节点应打开实体标签页，实际 %+v", tab)
+	}
+}
+
+func TestDiagramPanZoomControls(t *testing.T) {
+	m, err := OpenPath(writeDiagramSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selDiagram, "DG1")
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	for i := 0; i < 3; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseZoom := m.diagView.zoom
+	if baseZoom <= 0 {
+		t.Fatal("关系图未适配")
+	}
+	clickButton := func(label string) {
+		t.Helper()
+		h, ok := snapshotHit(driver, label)
+		if !ok {
+			t.Fatalf("找不到按钮 %q", label)
+		}
+		if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clickButton("放大")
+	if m.diagView.zoom <= baseZoom {
+		t.Fatalf("点「放大」后缩放应增大: %v -> %v", baseZoom, m.diagView.zoom)
+	}
+	clickButton("放大")
+	clickButton("缩小")
+	clickButton("适应画布")
+	if diff := m.diagView.zoom - baseZoom; diff > 0.001 || diff < -0.001 {
+		t.Fatalf("「适应画布」应回到初始缩放: %v -> %v", baseZoom, m.diagView.zoom)
+	}
+	// Wheel zooms around the pointer.
+	rect := m.diagView.rect
+	cx, cy := rect.X+rect.Width/2, rect.Y+rect.Height/2
+	if err := driver.Scroll(gfx.ScrollEvent{X: cx, Y: cy, DeltaY: -120, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if m.diagView.zoom <= baseZoom {
+		t.Fatalf("向上滚轮应放大视图: %v -> %v", baseZoom, m.diagView.zoom)
+	}
+	// Dragging empty canvas pans the view and opens no tab.
+	panX, panY := m.diagView.panX, m.diagView.panY
+	startX, startY := rect.X+rect.Width-40, rect.Y+rect.Height-40
+	if err := driver.Press(startX, startY, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(startX-70, startY-30); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(startX-70, startY-30, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if diff := m.diagView.panX - panX; diff > -69 || diff < -71 {
+		t.Fatalf("拖动应平移画布 x: %v -> %v", panX, m.diagView.panX)
+	}
+	if diff := m.diagView.panY - panY; diff > -29 || diff < -31 {
+		t.Fatalf("拖动应平移画布 y: %v -> %v", panY, m.diagView.panY)
+	}
+	if tab := m.activeTabRef(); tab.Kind != selDiagram {
+		t.Fatalf("拖动平移不应打开其它标签: %+v", tab)
+	}
+}
+
+func TestDiagramEditAddMoveRelationAndSave(t *testing.T) {
+	path := writeDiagramSample(t)
+	m, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	clickLabel := func(label string) {
+		t.Helper()
+		h, ok := snapshotHit(driver, label)
+		if !ok {
+			t.Fatalf("找不到可点击项 %q", label)
+		}
+		if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	// Create a new diagram from the navigation category header.
+	clickLabel("新建关系图")
+	if len(m.diagrams) != 2 {
+		t.Fatalf("新建关系图后数量应为 2，实际 %d", len(m.diagrams))
+	}
+	dg := m.diagrams[1]
+	if tab := m.activeTabRef(); tab.Kind != selDiagram || tab.ID != dg.ID {
+		t.Fatalf("新建后应打开新关系图标签，实际 %+v", tab)
+	}
+	if !m.dirty {
+		t.Fatal("新建关系图应标记为已修改")
+	}
+	// Rename it through the detail text field.
+	if h, ok := snapshotHit(driver, "关系图名称"); !ok {
+		t.Fatal("找不到关系图名称输入框")
+	} else if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.SelectText(0, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("订单ER"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if dg.DefName != "订单ER" {
+		t.Fatalf("修改关系图名称未写回: %q", dg.DefName)
+	}
+
+	// Add two tables through the modal.
+	clickLabel("添加表")
+	clickLabel("添加表 T_ORDER[订单]")
+	if len(dg.Canvas.Cells) != 1 || dg.Canvas.Cells[0].Shape != "table" || dg.Canvas.Cells[0].OriginKey != "E1" {
+		t.Fatalf("添加第一张表失败: %+v", dg.Canvas.Cells)
+	}
+	clickLabel("添加表")
+	clickLabel("添加表 T_ITEM[明细]")
+	if len(dg.Canvas.Cells) != 2 || dg.Canvas.Cells[1].OriginKey != "E2" {
+		t.Fatalf("添加第二张表失败: %+v", dg.Canvas.Cells)
+	}
+
+	// Drag the first table node: its cell position changes and the document
+	// becomes dirty.
+	v := m.diagView
+	if v.zoom <= 0 {
+		t.Fatal("关系图未适配")
+	}
+	orderCell := &dg.Canvas.Cells[0]
+	x0, y0 := orderCell.Position.X, orderCell.Position.Y
+	// Pick a point inside the first node that the second (shifted) node does
+	// not cover.
+	wx, wy := x0+10, y0+10
+	sx := v.rect.X + v.panX + wx*v.zoom
+	sy := v.rect.Y + v.panY + wy*v.zoom
+	if err := driver.Press(sx, sy, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(sx+60, sy+40); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(sx+60, sy+40, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantX := float32(math.Round(float64(x0 + 60/v.zoom)))
+	wantY := float32(math.Round(float64(y0 + 40/v.zoom)))
+	if orderCell.Position.X != wantX || orderCell.Position.Y != wantY {
+		t.Fatalf("拖动表节点位置错误: (%v,%v) -> (%v,%v)，期望 (%v,%v)",
+			x0, y0, orderCell.Position.X, orderCell.Position.Y, wantX, wantY)
+	}
+	if m.diagSelKind != "table" || m.diagSelID != orderCell.ID {
+		t.Fatalf("拖动后应选中该表节点: %q %q", m.diagSelKind, m.diagSelID)
+	}
+
+	// Add a relation between the two tables (defaults: first two tables and
+	// their primary keys).
+	clickLabel("添加关系")
+	clickLabel("确定添加")
+	if len(dg.Canvas.Cells) != 3 {
+		t.Fatalf("添加关系后应有 3 个单元格，实际 %d", len(dg.Canvas.Cells))
+	}
+	relCell := dg.Canvas.Cells[2]
+	if relCell.Shape != "erdRelation" || relCell.Relation != "1:n" || relCell.Source.Cell != dg.Canvas.Cells[0].ID || relCell.Target.Cell != dg.Canvas.Cells[1].ID {
+		t.Fatalf("新关系单元格内容错误: %+v", relCell)
+	}
+	if !strings.Contains(relCell.Source.Port, "F1%out") || !strings.Contains(relCell.Target.Port, "F3%in") {
+		t.Fatalf("新关系应连接两张表的主键字段: %+v", relCell)
+	}
+	if m.diagSelKind != "edge" || m.diagSelID != relCell.ID {
+		t.Fatalf("添加关系后应选中新关系: %q %q", m.diagSelKind, m.diagSelID)
+	}
+	// Change its relation type through the model action the toolbar Select uses.
+	m.setDiagramEdgeRelation(dg, relCell.ID, "n:1")
+	if got := dg.Canvas.Cells[2].Relation; got != "n:1" {
+		t.Fatalf("修改关系类型失败: %q", got)
+	}
+	m.undo()
+	// Undo restored the project from JSON; locate the new diagram again.
+	if len(m.diagrams) != 2 {
+		t.Fatalf("撤回后关系图数量错误: %d", len(m.diagrams))
+	}
+	dg = m.diagrams[1]
+	if got := dg.Canvas.Cells[2].Relation; got != "1:n" {
+		t.Fatalf("撤回修改关系类型后应恢复 1:n，实际 %q", got)
+	}
+	_ = driver.Paint()
+
+	// Open the diagram again and delete the selected relation via the toolbar.
+	m.openTab(selDiagram, dg.ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	m.selectDiagramCell("edge", dg.Canvas.Cells[2].ID)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel("删除关系")
+	if len(dg.Canvas.Cells) != 2 {
+		t.Fatalf("删除关系后应剩 2 个单元格，实际 %d", len(dg.Canvas.Cells))
+	}
+	// Add it again for the saved file.
+	clickLabel("添加关系")
+	clickLabel("确定添加")
+	if len(dg.Canvas.Cells) != 3 {
+		t.Fatalf("重新添加关系失败: %d", len(dg.Canvas.Cells))
+	}
+
+	// Save and verify the new diagram, cells and edits are in the file.
+	if err := m.saveFile(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	diags, _ := doc["diagrams"].([]any)
+	if len(diags) != 2 {
+		t.Fatalf("保存后 diagrams 应有 2 项，实际 %v", diags)
+	}
+	saved := diags[1].(map[string]any)
+	if saved["defName"] != "订单ER" {
+		t.Fatalf("保存的关系图名称错误: %v", saved["defName"])
+	}
+	savedCells := saved["canvasData"].(map[string]any)["cells"].([]any)
+	if len(savedCells) != 3 {
+		t.Fatalf("保存的关系图单元格数量错误: %d", len(savedCells))
+	}
+	first := savedCells[0].(map[string]any)
+	if _, ok := first["position"]; !ok {
+		t.Fatal("保存后表节点缺少 position")
+	}
+	if _, ok := first["size"]; !ok {
+		t.Fatal("保存后表节点缺少 size")
+	}
+	reopened, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.diagrams) != 2 || len(reopened.diagrams[1].Canvas.Cells) != 3 {
+		t.Fatalf("重新打开后关系图未保留: %d 图, 单元格 %v", len(reopened.diagrams), reopened.diagrams[1].Canvas.Cells)
+	}
+	if got := reopened.diagrams[1].Canvas.Cells[2].Relation; got != "1:n" {
+		t.Fatalf("重新打开后关系类型错误: %q", got)
+	}
+}
+
+func TestDiagramDeleteNodeCascadeAndDiagramUndo(t *testing.T) {
+	m, err := OpenPath(writeDiagramSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selDiagram, "DG1")
+	page := ui.NewPage(ui.PageConfig{View: m.View})
+	driver, err := app.NewDriver(desktop.Configure(page, app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	for i := 0; i < 2; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dg := m.diagramByID("DG1")
+	if dg == nil || len(dg.Canvas.Cells) != 3 {
+		t.Fatalf("示例关系图解析错误: %+v", dg)
+	}
+	// Select the first table node and delete it: its relation goes too.
+	v := m.diagView
+	cell0 := dg.Canvas.Cells[0]
+	cx := v.rect.X + v.panX + (cell0.Position.X+cell0.Size.Width/2)*v.zoom
+	cy := v.rect.Y + v.panY + (cell0.Position.Y+cell0.Size.Height/2)*v.zoom
+	if err := driver.Click(cx, cy); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := snapshotHit(driver, "删除表节点")
+	if !ok {
+		t.Fatal("选中表节点后应出现「删除表节点」按钮")
+	}
+	if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(dg.Canvas.Cells) != 1 || dg.Canvas.Cells[0].ID != "c2" {
+		t.Fatalf("删除表节点应同时删除相连关系，剩余 %+v", dg.Canvas.Cells)
+	}
+	if m.diagSelKind != "" {
+		t.Fatalf("删除后应清除选择: %q", m.diagSelKind)
+	}
+	m.undo()
+	dg = m.diagramByID("DG1")
+	if dg == nil || len(dg.Canvas.Cells) != 3 {
+		t.Fatalf("撤回后关系图应恢复 3 个单元格，实际 %+v", dg)
+	}
+	// Delete the whole diagram with the confirm-then-delete button.
+	m.openTab(selDiagram, "DG1")
+	for i := 0; i < 2; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	del, ok := snapshotHit(driver, "删除关系图")
+	if !ok {
+		t.Fatal("找不到「删除关系图」按钮")
+	}
+	if err := driver.Click(del.Bounds.X+del.Bounds.Width/2, del.Bounds.Y+del.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	confirm, ok := snapshotHit(driver, "确认")
+	if !ok {
+		t.Fatal("第一下删除后应显示「确认」")
+	}
+	if err := driver.Click(confirm.Bounds.X+confirm.Bounds.Width/2, confirm.Bounds.Y+confirm.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(m.diagrams) != 0 {
+		t.Fatalf("确认删除后关系图应清空，实际 %d", len(m.diagrams))
+	}
+	if tab := m.activeTabRef(); tab.Kind == selDiagram && tab.ID == "DG1" {
+		t.Fatal("删除后应关闭该关系图标签")
+	}
+	m.undo()
+	if len(m.diagrams) != 1 || m.diagrams[0].ID != "DG1" {
+		t.Fatalf("撤回删除后应恢复关系图，实际 %+v", m.diagrams)
+	}
+}
+
+func TestDiagramRoundTripPreservesUnknown(t *testing.T) {
+	raw := strings.Replace(diagramSamplePDMA,
+		`{"id": "c1", "shape": "table", "position": {"x": 100, "y": 100}, "size": {"width": 360, "height": 120}, "originKey": "E1", "count": 0}`,
+		`{"id": "c1", "shape": "table", "position": {"x": 100, "y": 100}, "size": {"width": 360, "height": 120, "minHeight": 20}, "originKey": "E1", "count": 0, "fillColor": "#DDE5FF", "ports": {"groups": {"in": {"position": {"name": "left"}}}}}`,
+		1)
+	raw = strings.Replace(raw,
+		`"relation": "1:n",
+        "labels": [{"attrs": {"text": {"text": "包含"}}, "position": {"distance": 0.5}}]}`,
+		`"relation": "1:n", "vertices": [{"x": 300, "y": 90}], "fillColor": "#ACDAFC", "router": {"name": "manhattan"}, "connector": {"name": "normal"}, "attrs": {"line": {"strokeDasharray": ""}},
+        "labels": [{"attrs": {"text": {"text": "包含"}, "rect": {}}, "position": {"distance": 0.394, "offset": 9.4, "angle": 0}}]}`,
+		1)
+	path := filepath.Join(t.TempDir(), "unknown.pdma.json")
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Touch the diagram as the editor would, then save.
+	dg := m.diagramByID("DG1")
+	if dg == nil {
+		t.Fatal("关系图未解析")
+	}
+	dg.DefName = "改名后的关系图"
+	m.markDirty()
+	if err := m.saveFile(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(saved, &doc); err != nil {
+		t.Fatal(err)
+	}
+	cells := doc["diagrams"].([]any)[0].(map[string]any)["canvasData"].(map[string]any)["cells"].([]any)
+	if len(cells) != 3 {
+		t.Fatalf("保存后单元格数量错误: %d", len(cells))
+	}
+	c1 := cells[0].(map[string]any)
+	if c1["fillColor"] != "#DDE5FF" {
+		t.Fatalf("表节点 fillColor 丢失: %v", c1)
+	}
+	if _, ok := c1["ports"]; !ok {
+		t.Fatalf("表节点 ports 丢失: %v", c1)
+	}
+	if got := c1["size"].(map[string]any)["minHeight"]; got != float64(20) {
+		t.Fatalf("size.minHeight 丢失: %v", c1["size"])
+	}
+	r1 := cells[2].(map[string]any)
+	for _, key := range []string{"router", "connector", "attrs", "vertices"} {
+		if _, ok := r1[key]; !ok {
+			t.Fatalf("关系单元格 %s 丢失: %v", key, r1)
+		}
+	}
+	label := r1["labels"].([]any)[0].(map[string]any)
+	pos := label["position"].(map[string]any)
+	if pos["offset"] != 9.4 || pos["angle"] != float64(0) || pos["distance"] != 0.394 {
+		t.Fatalf("关系标签 position 未完整保留: %v", pos)
+	}
+	if _, ok := label["attrs"].(map[string]any)["rect"]; !ok {
+		t.Fatalf("关系标签 attrs.rect 丢失: %v", label)
+	}
+}
+
+func TestPinnedTabsSurviveFileSwitch(t *testing.T) {
+	dir := t.TempDir()
+	prefs := filepath.Join(dir, "pdma-files.json")
+	a := filepath.Join(dir, "a.pdma.json")
+	b := filepath.Join(dir, "b.pdma.json")
+	for _, p := range []string{a, b} {
+		if err := os.WriteFile(p, []byte(samplePDMA), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewWithPrefs(prefs)
+	if err := m.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	entity := tabRef{Kind: selEntity, ID: "E1"}
+	dict := tabRef{Kind: selDict, ID: "D1"}
+	m.openTab(entity.Kind, entity.ID)
+	m.openTab(dict.Kind, dict.ID)
+	m.setTabPinned(dict, true)
+	m.activateTab(1)
+
+	// Switching to another file starts it with only the overview tab.
+	if err := m.openFile(b); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.tabs) != 1 || m.tabs[0].Kind != selOverview {
+		t.Fatalf("other file should start with overview only: %+v", m.tabs)
+	}
+
+	// Coming back restores the tabs, the active one and the pinned flag.
+	if err := m.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.tabs) != 3 || m.tabs[1].Kind != selEntity || m.tabs[2].Kind != selDict {
+		t.Fatalf("tabs after switching back = %+v", m.tabs)
+	}
+	if !m.tabs[2].Pinned {
+		t.Fatalf("pinned tab lost after switching files: %+v", m.tabs)
+	}
+	if m.activeTab != 1 {
+		t.Fatalf("active tab after switching back = %d, want 1", m.activeTab)
+	}
+
+	// The sessions are persisted per file: leave on b and restart, then switch
+	// to a — the pinned tab is still there.
+	if err := m.openFile(b); err != nil {
+		t.Fatal(err)
+	}
+	m.OnClosed()
+	m2 := NewWithPrefs(prefs)
+	if m2.path != b || len(m2.tabs) != 1 {
+		t.Fatalf("restart should reopen b with overview: path=%q tabs=%+v", m2.path, m2.tabs)
+	}
+	if err := m2.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(m2.tabs) != 3 || !m2.tabs[2].Pinned || m2.tabs[2].Kind != selDict {
+		t.Fatalf("pinned tab not persisted across restart: %+v", m2.tabs)
+	}
+
+	// Restarting on a restores its tabs from the saved session directly.
+	m3 := NewWithPrefs(prefs)
+	if err := m3.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	m3.OnClosed()
+	m4 := NewWithPrefs(prefs)
+	if m4.path != a || len(m4.tabs) != 3 || !m4.tabs[2].Pinned || m4.activeTab != 1 {
+		t.Fatalf("restart on a lost pinned tab: path=%q tabs=%+v active=%d", m4.path, m4.tabs, m4.activeTab)
+	}
+
+	// Tabs whose item no longer exists in the file are dropped on restore.
+	m4.tabs = []tabRef{{Kind: selOverview}, {Kind: selEntity, ID: "MISSING"}, dict}
+	m4.activeTab = 2
+	if err := m4.openFile(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := m4.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(m4.tabs) != 2 || m4.tabs[1].Kind != selDict || m4.activeTab != 1 {
+		t.Fatalf("missing tab should be dropped: %+v active=%d", m4.tabs, m4.activeTab)
+	}
+}
+
+func TestOldPrefsTabsStillRestored(t *testing.T) {
+	dir := t.TempDir()
+	prefsPath := filepath.Join(dir, "pdma-files.json")
+	doc := filepath.Join(dir, "old.pdma.json")
+	if err := os.WriteFile(doc, []byte(samplePDMA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.MarshalIndent(prefsState{
+		Files:     []string{doc},
+		LastFile:  doc,
+		Tabs:      []tabRef{{Kind: selOverview}, {Kind: selEntity, ID: "E1"}, {Kind: selDict, ID: "D1", Pinned: true}},
+		ActiveTab: 1,
+	}, "", "  ")
+	if err := os.WriteFile(prefsPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithPrefs(prefsPath)
+	if len(m.tabs) != 3 || !m.tabs[2].Pinned || m.activeTab != 1 {
+		t.Fatalf("old prefs tabs not restored: %+v active=%d", m.tabs, m.activeTab)
+	}
+}
+
+func TestPinnedTabKeptWhenSwitchingFilesInUI(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.pdma.json")
+	b := filepath.Join(dir, "b.pdma.json")
+	for _, p := range []string{a, b} {
+		if err := os.WriteFile(p, []byte(samplePDMA), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := OpenPath(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.openFile(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.openFile(a); err != nil {
+		t.Fatal(err)
+	}
+	m.openTab(selEntity, "E1")
+	m.openTab(selDict, "D1")
+	m.setTabPinned(tabRef{Kind: selDict, ID: "D1"}, true)
+	driver, err := app.NewDriver(desktop.Configure(ui.NewPage(ui.PageConfig{View: m.View}), app.Config{Title: "Pdma", Width: 1360, Height: 900}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Close()
+	findHit := func(label string) (gfx.Hit, bool) {
+		t.Helper()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range driver.Snapshot().Hits {
+			if !h.IsLabel && h.Label == label {
+				return h, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+	clickHit := func(label string) {
+		t.Helper()
+		h, ok := findHit(label)
+		if !ok {
+			t.Fatalf("找不到控件 %q", label)
+		}
+		if err := driver.Click(h.Bounds.X+h.Bounds.Width/2, h.Bounds.Y+h.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clickHit("打开文件 b")
+	if m.path != b {
+		t.Fatalf("未切换到文件 b: %q", m.path)
+	}
+	if _, ok := findHit("切换到 状态"); ok {
+		t.Fatal("文件 b 不应显示文件 a 的标签")
+	}
+	clickHit("打开文件 a")
+	if m.path != a {
+		t.Fatalf("未切换回文件 a: %q", m.path)
+	}
+	if _, ok := findHit("切换到 状态"); !ok {
+		t.Fatalf("切回文件 a 后固定的字典标签丢失: tabs=%+v", m.tabs)
+	}
+	if si := m.tabIndex(tabRef{Kind: selDict, ID: "D1"}); si < 0 || !m.tabs[si].Pinned {
+		t.Fatalf("切回文件 a 后固定状态丢失: tabs=%+v", m.tabs)
 	}
 }
